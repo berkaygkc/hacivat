@@ -4729,3 +4729,92 @@ critical test failed before its fix.)
 - **Row-level security (carry C-M5-8 → Task 25, M8, catalog introspection):** R-M5-74 keeps a plain table read pinned, which assumes the read runs no session-changing stored code. In PostgreSQL a read of a table with row-level security enabled (reader not the owner, no BYPASSRLS) runs the policy's USING expression, which may call a function that runs `set_config('client_encoding' | 'search_path', …, false)`. `RelInfo` does not record `relrowsecurity`/`relforcerowsecurity` today, so an RLS table can't be told from a plain one. Required: record both flags in `RelInfo`; treat a read of a table with RLS enabled, or with RLS status unknown, as stored code (R-M5-74's `Pinning::Nothing` for later statements). Until then the facade assumes no session-changing policy functions on plain reads.
 - **Operator shadowing (with SAFE-03):** if the pinned path puts a user schema before `pg_catalog`, a user operator (`=`, `~`, …) can run on a plain read; the same rule applies once operators are resolved.
 - User base types' output functions run when a column of that type is read (C only in practice); foreign-table partitions or inheritance children run FDW code (postgres_fdw restores the GUCs it changes). Both are noted, not acted on in M5.
+
+## m5-t20-fr2 — first CI evidence: oracle fixes and the dangerous rows' grammar fixes
+
+(Task 20 fix round 2, from CI run 46853892527: `docker-full` on `7cc73850`, MySQL 8.0.46 and
+8.4.13, MariaDB 10.6.28, 10.11.19 and 11.4.13. Named exceptions: `sql-parser/src/parser.rs`
+(two flags), `sql-parser/src/expr.rs` (the `INTERVAL` place, `REGEXP … ESCAPE`),
+`src/grammar/mysql/{expr,select,dml,ddl,utility,compound,mod}.rs`, the T15/T16 probe files
+(`# ## m5-t20-fr2` blocks and the flipped rows below), the `mysql8.0` probe dialect in
+`sql-parser/tests/{mysql_query.rs,support/mysql_stmt.rs}` and `sql-safety/tests/own_coverage.rs`,
+the `-- version: 8.0.40` header of `golden/mysql/utility/lock_tables.txt`.)
+
+### The two oracle-safety findings
+
+- **`Com_admin_commands` moved on every line** (5,160–5,708). It counts protocol commands
+  (`COM_PING` among them), never an SQL statement (each statement kind counts in its own
+  `Com_<statement>`). The MySQL driver sends exactly one `COM_PING` after every server error
+  (`hacivat-driver-mysql/src/exec.rs` `settle`, to read the transaction status again), and the
+  run's errors are its failed `PREPARE`s, twins and check `DEALLOCATE`s. Fix: the oracle counts
+  the server errors it received (`common::t20::Oracle::server_errors`), and
+  `prepare_is_never_executed` requires `Com_admin_commands` to move by **exactly** that number
+  (one more would be a command the harness did not send); every other counter keeps its
+  allowlist. No execution: no `Com_<statement>` counter moved on any line.
+- **`PREPARE` answered OK but kept no statement** (MySQL 8.0 and 8.4, 16 statements each: every
+  one a `SET GLOBAL|PERSIST|PERSIST_ONLY …` or `SET @@global|@@persist.…`, as `hv_ro`, which
+  holds no SYSTEM_VARIABLES_ADMIN; MariaDB answers those with an error). The first `DEALLOCATE`
+  found nothing (1243), so nothing was left — the opposite of a leak — and `Com_set_option` did
+  not move, so nothing ran. The cause inside the server is not determined (clean room: no server
+  source); the facts are observed. Fix: such a `PREPARE` answers `OK-not-kept`, which is no `OK`:
+  the broken twin decides (1064 ⇒ accepts, listed in `<line>-accepted-on-error.tsv`; anything
+  else ⇒ not comparable), and it is not a leftover.
+
+### The dangerous rows: grammar fixes (each with probe rows per product or version)
+
+Every row of the five dangerous buckets (28 on 8.0, 34 on 8.4, 50 on each MariaDB) is fixed in
+the grammar from the server's answer (1064 on the lines named), never by a listing:
+
+- **Every line:** `SELECT INTERVAL 1 DAY` (an `INTERVAL expr unit` stands only as `+`/`-`'s right
+  operand, `DATE_ADD|DATE_SUB|ADDDATE|SUBDATE`'s interval argument, before `+`, or in a window
+  frame bound: `Parser::allow_interval`, `check_interval_place`); `COUNT (*)` (without
+  IGNORE_SPACE a built-in aggregate's name with a space before `(` is a plain function name: no
+  `*`, no `DISTINCT`); `ROW_NUMBER()`/`RANK()` and every window function without `OVER`;
+  `REGEXP|RLIKE … ESCAPE` (only `LIKE` has one); `X'…'` with an odd number of digits (a lexer
+  error; `0xABC` stays a number); `a COLLATE binary` (the reserved word; a quoted `binary`
+  reads).
+- **MySQL 8.0 and 8.4:** `JSON_ARRAYAGG(DISTINCT …)`; `DEFAULT (SELECT 1)` (on MariaDB too, where
+  it answered early); `PAGE_CHECKSUM`, `TRANSACTIONAL` and `PARTITION BY SYSTEM_TIME` (MariaDB's);
+  `IDENTIFIED BY PASSWORD '<hash>'` and the `PASSWORD()` function (removed in MySQL 8; MariaDB's);
+  `KILL HARD|SOFT|USER|QUERY ID`, `FLUSH USER_STATISTICS` (and the other `*_STATISTICS`),
+  `INSTALL|UNINSTALL SONAME`, `RESET QUERY CACHE` (MariaDB's).
+- **MySQL by version:** `SHOW BINARY LOG STATUS` is 8.2+ (`mysql_since`); MySQL 8.4 removed `SHOW
+  MASTER STATUS`, `SHOW SLAVE STATUS`, `RESET MASTER`, `PURGE MASTER LOGS` and `LOCK … LOW_PRIORITY
+  WRITE` (`mysql_before(8, 4, 0)`: MariaDB keeps them; an unknown MySQL version is
+  classifier-unsupported, fail closed, as every gate).
+- **MariaDB 10.6, 10.11 and 11.4:** `ALTER TABLE … DROP CHECK`; `REPLACE 'old'` and `RETAIN CURRENT
+  PASSWORD` (ALTER USER, SET PASSWORD); functional key parts `((a + 1))`; several roles in `CREATE
+  ROLE` and in a role `GRANT`; the account options `DEFAULT ROLE`, `FAILED_LOGIN_ATTEMPTS`,
+  `PASSWORD_LOCK_TIME`, `COMMENT`, `ATTRIBUTE`, `IDENTIFIED BY RANDOM PASSWORD`, `IDENTIFIED WITH
+  plugin BY`; `INSTALL|UNINSTALL COMPONENT`, `RESET PERSIST`, `SHOW EXTENDED …`, `SHOW REPLICAS`
+  (MySQL 8.0.22+), `XA RECOVER CONVERT XID`; a derived table without an alias or with a column
+  list; the cast types `DOUBLE PRECISION`, `JSON`, `REAL`, `YEAR`, `FLOAT(n)`; `LAG|LEAD` with a
+  default (three arguments); `VALUES(col)` outside `ON DUPLICATE KEY UPDATE` (`Parser::odku`);
+  `DEFAULT 1 + 1` (MariaDB's `DEFAULT` takes one primary too).
+- **Stored programs:** `HANDLER` in any body (a procedure holding one answered
+  ER_SP_BADSTATEMENT, 1314, early on every line; it was refused in functions and triggers only).
+
+Probe rows changed with this evidence (they were Inferred): `CREATE USER u DEFAULT ROLE r COMMENT
+'x'`, `CREATE ROLE r, 'w'@'%'`, `GRANT r1, r2 TO u` (now MySQL `ok`, MariaDB `err`); `SHOW MASTER
+STATUS`, `SHOW SLAVE STATUS`, `RESET MASTER`, the `LOW_PRIORITY WRITE` `LOCK TABLES` (MariaDB and
+`mysql8.0` `ok`, `mysql8.4` `err`; the new `mysql8.0` probe dialect is MySQL 8.0.40); the procedure
+holding `HANDLER` (`err`).
+
+### The early answers (`early-answers.tsv`, I2)
+
+The 17 statements we accept whose server answered early on some line are listed with their codes
+(1415, 1319, 1308 on every line; MariaDB's 1901, 1128, 4161, 1273, 1791, 1272, 1289), each a check
+after the grammar's own rules (a label, a condition, a plugin, a collation, a data type, a format,
+a result set from a function). The listings carry codes, not messages: each row was checked
+against its code's documented message. `DEFAULT (SELECT 1)` and the `HANDLER` procedure left the
+list: the grammar now refuses them.
+
+### Not done here (the next dispatch decides)
+
+- The listings are not pinned yet: this branch changed the grammar and the probes, so the first
+  run's sets no longer hold; the next `docker-full` writes them, and they are committed from its
+  artifact after review (with `<line>-sqlparser-gaps.tsv`: Task 23's opinion is real now).
+- The rate gate: 937/933 ‰ on MySQL and 927 ‰ on MariaDB under R-M5-73 at `7cc73850` (the
+  we-reject listings are the worklist: `JSON_TABLE`, ALTER TABLE forms, account and SHOW forms the
+  grammar does not read). The fixes above move rows from the dangerous bucket to agree-reject;
+  they do not close gaps.

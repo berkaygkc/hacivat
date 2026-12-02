@@ -27,6 +27,7 @@ pub(crate) fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     match p.current() {
         K::NUMBER | K::HEX_STRING | K::BIT_STRING => {
             let m = p.start();
+            odd_hex_string(p);
             p.bump();
             Some(m.complete(p, K::LITERAL))
         }
@@ -53,6 +54,20 @@ pub(crate) fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         K::QUOTED_IDENT | K::UNICODE_QUOTED_IDENT => Some(name_or_call(p)),
         K::WORD => word(p),
         _ => None,
+    }
+}
+
+/// ## m5-t20-fr2: at a hex string token: `X'…'` with an odd number of digits is the servers'
+/// lexer error (`SELECT x'4'` and `X'ABC'` answer 1064 on every MySQL and MariaDB line of Task
+/// 20's differential); `0xABC` stays a number (the servers read it).
+fn odd_hex_string(p: &mut Parser<'_>) {
+    if p.current() != K::HEX_STRING {
+        return;
+    }
+    let t = p.current_text();
+    let quoted = t.len() >= 3 && matches!(t.as_bytes()[0], b'x' | b'X') && t.as_bytes()[1] == b'\'';
+    if quoted && (t.len() - 3) % 2 == 1 {
+        p.error(E::LexError);
     }
 }
 
@@ -113,6 +128,7 @@ fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         let m = p.start();
         let i = p.start();
         p.bump_remap(K::IDENT);
+        odd_hex_string(p);
         p.bump();
         i.complete(p, K::INTRODUCER);
         if p.at(K::STRING) {
@@ -280,7 +296,7 @@ const DISTINCT_AGGREGATES: &[&str] = &[
     "JSON_ARRAYAGG",
 ];
 
-/// The window functions (`OVER` required by the server; not checked here).
+/// The window functions (`OVER` required by the server; checked since `m5-t20-fr2`).
 const WINDOW_FUNCTIONS: &[&str] = &[
     "CUME_DIST",
     "DENSE_RANK",
@@ -293,6 +309,29 @@ const WINDOW_FUNCTIONS: &[&str] = &[
     "PERCENT_RANK",
     "RANK",
     "ROW_NUMBER",
+];
+
+/// ## m5-t20-fr2: the built-ins MySQL's lexer reads as function names only when `(` follows at
+/// once (the reference manual's "Function Name Parsing and Resolution" list, the ones this
+/// grammar treats specially; data); with a space they are plain names.
+const SPACE_SENSITIVE: &[&str] = &[
+    "BIT_AND",
+    "BIT_OR",
+    "BIT_XOR",
+    "COUNT",
+    "GROUP_CONCAT",
+    "JSON_ARRAYAGG",
+    "JSON_OBJECTAGG",
+    "MAX",
+    "MIN",
+    "STD",
+    "STDDEV",
+    "STDDEV_POP",
+    "STDDEV_SAMP",
+    "SUM",
+    "VARIANCE",
+    "VAR_POP",
+    "VAR_SAMP",
 ];
 
 fn listed(list: &[&str], w: &str) -> bool {
@@ -314,6 +353,21 @@ fn name_or_call(p: &mut Parser<'_>) -> CompletedMarker {
             String::new()
         };
         let check = !(parts == 1 && callable_reserved(p, &fname));
+        // ## m5-t20-fr2: without IGNORE_SPACE (the servers' default `sql_mode`, the only one
+        // Task 20 measures) a built-in the lexer reads as a function only before an adjacent
+        // `(` is a plain name when a space follows: `COUNT (*)` calls a stored function `count`
+        // (no `*`, no `DISTINCT`), 1064 on every line of Task 20.
+        let fname = if parts == 1 && !p.is_joint(0) && listed(SPACE_SENSITIVE, &fname) {
+            String::new()
+        } else {
+            fname
+        };
+        // ## m5-t20-fr2: MariaDB reads `VALUES(col)` only inside `ON DUPLICATE KEY UPDATE`
+        // (`SELECT VALUES(a) FROM t` answers 1064 on MariaDB 10.6, 10.11 and 11.4; MySQL reads
+        // it anywhere).
+        if is_mariadb(p) && fname.eq_ignore_ascii_case("VALUES") && !p.odku() {
+            p.error(E::UnsupportedFeature);
+        }
         qualified_name(p, 2, check);
         arg_list(p, &fname);
         if p.at_kw(kw::OVER) {
@@ -321,6 +375,10 @@ fn name_or_call(p: &mut Parser<'_>) -> CompletedMarker {
                 p.error(E::UnexpectedToken);
             }
             over(p);
+        } else if listed(WINDOW_FUNCTIONS, &fname) {
+            // ## m5-t20-fr2: `ROW_NUMBER()`/`RANK()` without `OVER` answer 1064 on every
+            // MySQL and MariaDB line of Task 20 (the servers' grammars require the window).
+            p.error(E::UnexpectedToken);
         }
         return m.complete(p, K::CALL_EXPR);
     }
@@ -355,7 +413,10 @@ fn arg_list(p: &mut Parser<'_>, fname: &str) {
         if p.at_kw(kw::DISTINCT) || p.at_kw(kw::ALL) {
             distinct = p.at_kw(kw::DISTINCT);
             let ok = if distinct {
+                // ## m5-t20-fr2: MySQL's `JSON_ARRAYAGG` takes no `DISTINCT` (1064 on 8.0 and
+                // 8.4 in Task 20's differential); MariaDB's does.
                 listed(DISTINCT_AGGREGATES, fname)
+                    && !(fname.eq_ignore_ascii_case("JSON_ARRAYAGG") && !is_mariadb(p))
             } else {
                 listed(AGGREGATES, fname)
             };
@@ -366,10 +427,16 @@ fn arg_list(p: &mut Parser<'_>, fname: &str) {
         }
         let count = fname.eq_ignore_ascii_case("COUNT");
         let group_concat = fname.eq_ignore_ascii_case("GROUP_CONCAT");
+        let interval_arg = listed(INTERVAL_ARG, fname);
+        let mut args = 0usize;
         if !p.at(K::R_PAREN) {
             let mut first = true;
             loop {
                 let a = p.start();
+                // ## m5-t20-fr2: `DATE_ADD(d, INTERVAL 1 DAY)`.
+                if interval_arg && !first && p.at_kw(kw::INTERVAL) {
+                    p.allow_interval();
+                }
                 if count && first && !distinct && at_op(p, "*") && p.nth(1) == K::R_PAREN {
                     let s = p.start();
                     p.bump();
@@ -378,11 +445,21 @@ fn arg_list(p: &mut Parser<'_>, fname: &str) {
                     expr_or_missing(p);
                 }
                 a.complete(p, K::ARG);
+                let _ = p.take_interval_ok(); // never past its argument
+                args += 1;
                 first = false;
                 if !p.eat(K::COMMA) {
                     break;
                 }
             }
+        }
+        // ## m5-t20-fr2: MariaDB's `LAG`/`LEAD` take an offset but no default (`LAG(a, 1, 0)`
+        // answers 1064 on MariaDB 10.6, 10.11 and 11.4; MySQL reads three arguments).
+        if args > 2
+            && is_mariadb(p)
+            && (fname.eq_ignore_ascii_case("LAG") || fname.eq_ignore_ascii_case("LEAD"))
+        {
+            p.error(E::UnsupportedFeature);
         }
         if group_concat {
             if p.at_kw(kw::ORDER) {
@@ -631,6 +708,18 @@ pub(crate) fn cast_type(p: &mut Parser<'_>) {
     };
     let maria_int =
         is_mariadb(p) && (w.eq_ignore_ascii_case("INT") || w.eq_ignore_ascii_case("INTEGER"));
+    // ## m5-t20-fr2: MariaDB's cast types have no `DOUBLE PRECISION`, `JSON`, `REAL`, `YEAR`
+    // and no `FLOAT(n)` (each answers 1064 on MariaDB 10.6, 10.11 and 11.4 in Task 20's
+    // differential; MySQL 8.0 and 8.4 read them).
+    let maria_no = is_mariadb(p)
+        && ((nth_word(p, 1, "PRECISION") && w.eq_ignore_ascii_case("DOUBLE"))
+            || ["JSON", "REAL", "YEAR"]
+                .iter()
+                .any(|t| w.eq_ignore_ascii_case(t))
+            || (w.eq_ignore_ascii_case("FLOAT") && p.nth(1) == K::L_PAREN));
+    if maria_no {
+        p.error(E::UnsupportedFeature);
+    }
     if w.eq_ignore_ascii_case("DOUBLE") && nth_word(p, 1, "PRECISION") {
         p.bump();
         p.bump();
@@ -691,6 +780,9 @@ pub(crate) fn check_bin_op(p: &mut Parser<'_>, tokens: usize) {
     }
     if at_op(p, ":=") {
         p.error(E::UnexpectedToken);
+    } else if (at_op(p, "+") || at_op(p, "-")) && p.nth_at_kw(tokens, kw::INTERVAL) {
+        // ## m5-t20-fr2: `d + INTERVAL 1 DAY`, `d - INTERVAL …`.
+        p.allow_interval();
     } else if super::at_word(p, "MEMBER") && nth_word(p, 1, "OF") {
         if is_mariadb(p) {
             p.error(E::UnsupportedFeature);
@@ -700,6 +792,23 @@ pub(crate) fn check_bin_op(p: &mut Parser<'_>, tokens: usize) {
     }
 }
 
+/// ## m5-t20-fr2 (server evidence, Task 20's differential: `SELECT INTERVAL 1 DAY` answers 1064
+/// on MySQL 8.0/8.4 and MariaDB 10.6/10.11/11.4): after an `INTERVAL expr unit` was read, it
+/// stands where the server's grammar has one: allowed by the rule that read it (`allowed`: the
+/// right operand of `+`/`-`, `DATE_ADD(d, INTERVAL …)` and its kin, a window frame bound), or
+/// the leading form `INTERVAL 1 DAY + d`. Anywhere else it is an error.
+#[inline(never)]
+pub(crate) fn check_interval_place(p: &mut Parser<'_>, allowed: bool) {
+    if !crate::grammar::core::is_mysql(p) || allowed || at_op(p, "+") {
+        return;
+    }
+    p.error(E::UnexpectedToken);
+}
+
+/// The functions whose second argument is an `INTERVAL expr unit` (MySQL's `date_add_interval`
+/// and `ADDDATE|SUBDATE(d, INTERVAL …)`).
+const INTERVAL_ARG: &[&str] = &["DATE_ADD", "DATE_SUB", "ADDDATE", "SUBDATE"];
+
 /// ## m5-t15: at `IS [NOT] DISTINCT FROM`'s `DISTINCT`: neither MySQL nor MariaDB has it.
 #[inline(never)]
 pub(crate) fn no_is_distinct(p: &mut Parser<'_>) {
@@ -708,15 +817,17 @@ pub(crate) fn no_is_distinct(p: &mut Parser<'_>) {
     }
 }
 
-/// ## m5-t15: MySQL's collation after `COLLATE`: one name (an identifier, a non-reserved word or
-/// `binary`), never a dotted name and never a clause word (`SELECT 1 COLLATE FROM t` is an
+/// ## m5-t15: MySQL's collation after `COLLATE`: one name (an identifier or a non-reserved word;
+/// `m5-t20-fr2`: not the bare word `binary`), never a dotted name and never a clause word (`SELECT 1 COLLATE FROM t` is an
 /// error, not a collation named `FROM`). A string (`COLLATE 'utf8mb4_bin'`) is not read (fail
 /// closed). Answers whether one was read.
 #[inline(never)]
 pub(crate) fn collation(p: &mut Parser<'_>) -> bool {
     let ok = match p.current() {
         K::QUOTED_IDENT | K::UNICODE_QUOTED_IDENT => true,
-        K::WORD => p.at_kw(kw::BINARY) || super::nth_name_ok(p, 0),
+        // ## m5-t20-fr2: an unquoted `binary` is the reserved word there (`a COLLATE binary`
+        // answers 1064 on every MySQL and MariaDB line of Task 20; a quoted name reads).
+        K::WORD => super::nth_name_ok(p, 0),
         _ => false,
     };
     if !ok {

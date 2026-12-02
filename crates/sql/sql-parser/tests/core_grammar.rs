@@ -92,12 +92,16 @@ fn select_core_clauses_parse_in_every_dialect() {
         accepts(text, StmtKind::Select, &all());
     }
     // ## m5-t17 (named exception): SQLite has no derived-table column aliases (Task 17's grammar).
+    // ## m5-t20-fr2 (named exception; server evidence, Task 20's differential): nor has MariaDB (1064 on 10.6, 10.11 and 11.4).
     accepts(
         "SELECT x.a FROM (SELECT a FROM t) AS x(a)",
         StmtKind::Select,
-        &[pg(), mysql(), mariadb()],
+        &[pg(), mysql()],
     );
-    rejects("SELECT x.a FROM (SELECT a FROM t) AS x(a)", &[sqlite()]);
+    rejects(
+        "SELECT x.a FROM (SELECT a FROM t) AS x(a)",
+        &[sqlite(), mariadb()],
+    );
     // Parameters: `$n` on PostgreSQL (where `?` is an operator character), `?` elsewhere.
     accepts("SELECT a FROM t WHERE b = $1", StmtKind::Select, &[pg()]);
     accepts(

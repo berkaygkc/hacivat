@@ -242,6 +242,10 @@ const NEVER_IN_A_BODY: &[StmtKind] = &[
     StmtKind::Lock,
     StmtKind::Unlock,
     StmtKind::LoadData,
+    // ## m5-t20-fr2: `HANDLER` in any stored program (Task 20's differential: a procedure
+    // holding `HANDLER t OPEN` answers ER_SP_BADSTATEMENT, 1314, on every MySQL and MariaDB
+    // line, before its parse ends).
+    StmtKind::Handler,
 ];
 
 /// The kinds a function or a trigger may not hold: transaction control and the statements that
@@ -273,9 +277,8 @@ const NEVER_IN_A_FUNCTION: &[StmtKind] = &[
     StmtKind::Execute,
     StmtKind::Deallocate,
     // ## m5-t16-fr1: `ANALYZE TABLE` commits implicitly; `HANDLER` is refused in functions and
-    // triggers (ER_SP_BADSTATEMENT).
+    // triggers (ER_SP_BADSTATEMENT; `m5-t20-fr2`: in every body, `NEVER_IN_A_BODY`).
     StmtKind::Analyze,
-    StmtKind::Handler,
 ];
 
 /// An ordinary statement inside a body, read by its own dispatch row's rule as a child statement

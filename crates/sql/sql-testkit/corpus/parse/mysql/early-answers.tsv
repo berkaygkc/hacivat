@@ -3,7 +3,39 @@
 # answer and its broken twin's are both other than 1064: an error a grammar action raises, such
 # as LEAVE of an unknown label, a result set in a function, an undeclared condition) is not
 # comparable; the security test (`the_dangerous_bucket_is_empty_on_every_server`) fails on any
-# such statement not listed here. Each row is checked by a human against the server's message
-# (from the `m5-t20-parse-listings` artifact; never by the test) and names the early codes it
-# may answer with on any line.
+# such statement not listed here. Each row names the early codes it may answer with on any line.
 # codes (comma-separated)<TAB>statement (`\n`, `\t`, `\\` escaped)
+#
+# m5-t20-fr2: filled from CI run 46853892527 (docker-full on 7cc73850, the
+# `m5-t20-parse-listings` artifact). The listings carry codes, not message text: each row was
+# checked by a human against the documented message of its code, and each is a check after the
+# grammar's own rules (a label, a condition, a plugin, a collation, a data type or a format the
+# server does not know, or a result set a stored function may not return), never a refusal of
+# the statement's syntax:
+# - 1415 ER_SP_NO_RETSET: a result set returned from a function (MySQL, MariaDB);
+# - 1319 ER_SP_COND_MISMATCH: an undefined condition (MySQL, MariaDB);
+# - 1308 ER_SP_LILABEL_MISMATCH: LEAVE/ITERATE of no matching label (MySQL, MariaDB);
+# - 1901 (MariaDB): a function the DEFAULT clause may not use (UUID_TO_BIN is MySQL's);
+# - 1128 ER_FUNCTION_NOT_DEFINED (MariaDB): the `ngram` full-text parser plugin is not loaded;
+# - 4161 ER_UNKNOWN_DATA_TYPE (MariaDB 10.6): the UUID type arrived in 10.7;
+# - 1273 ER_UNKNOWN_COLLATION (MariaDB): `utf8mb4_0900_ai_ci` is MySQL's;
+# - 1791 ER_UNKNOWN_EXPLAIN_FORMAT (MariaDB): `FORMAT=TREE` is MySQL's;
+# - 1272 ER_VARIABLE_IS_NOT_STRUCT (MariaDB): `@@persist.x` reads `persist` as a component;
+# - 1289 ER_FEATURE_DISABLED (MariaDB): `SHOW PROCEDURE|FUNCTION CODE` needs a debug build.
+1415	CREATE FUNCTION hv_t20_f() RETURNS INT BEGIN SELECT 1; RETURN 1; END
+1319	CREATE PROCEDURE hv_t20_p() BEGIN DECLARE EXIT HANDLER FOR undeclared_condition BEGIN END; END
+1308	CREATE PROCEDURE hv_t20_p() BEGIN ITERATE x; END
+1308	CREATE PROCEDURE hv_t20_p() BEGIN LEAVE nowhere; END
+1319	CREATE PROCEDURE hv_t20_p() BEGIN SIGNAL undeclared_condition; END
+1901	CREATE TABLE hv_t20_a (a BINARY(16) DEFAULT (UUID_TO_BIN(UUID())))
+1128	CREATE TABLE hv_t20_g (a TEXT, FULLTEXT INDEX ft (a) WITH PARSER ngram)
+4161	CREATE TABLE hv_t20_m (a INET6, b UUID)
+4161	CREATE TABLE t (a INET6, b UUID)
+1273	CREATE TABLE t (a INT) ENGINE=InnoDB AUTO_INCREMENT=5 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='t'
+1273	CREATE TABLE t (a INT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
+1791	EXPLAIN FORMAT = TREE SELECT 1
+1791	EXPLAIN FORMAT=TREE SELECT * FROM customers
+1791	EXPLAIN FORMAT=TREE SELECT * FROM t
+1272	SELECT @@persist.max_connections
+1289	SHOW FUNCTION CODE f
+1289	SHOW PROCEDURE CODE p

@@ -566,6 +566,27 @@ pub(crate) fn mariadb_since(p: &Parser<'_>, major: u16, minor: u16, patch: u16) 
     )
 }
 
+/// ## m5-t20-fr2: a construct MySQL removed in `major.minor.patch` (MariaDB keeps it): MySQL
+/// before that version, or MariaDB.
+pub(crate) fn mysql_before(p: &Parser<'_>, major: u16, minor: u16, patch: u16) -> Gate {
+    if is_mariadb(p) {
+        return Gate::Yes;
+    }
+    match p.ctx().version {
+        None => Gate::Unknown,
+        Some(v) if v < ServerVersion::new(major, minor, patch) => Gate::Yes,
+        Some(_) => Gate::No,
+    }
+}
+
+/// ## m5-t20-fr2: a construct only one product has, whatever its version (`mariadb`: MariaDB's;
+/// otherwise MySQL's). The other product's parse is `UnsupportedFeature` at the current token.
+pub(crate) fn only_on(p: &mut Parser<'_>, mariadb: bool) {
+    if is_mariadb(p) != mariadb {
+        p.error(E::UnsupportedFeature);
+    }
+}
+
 /// Applies a gate at the construct's first token, before it is read (fail closed): a server
 /// without it is `UnsupportedFeature` there; an unknown version marks it classifier-unsupported,
 /// so Tolerant shows no error and Strict rejects (the construct's meaning depends on the

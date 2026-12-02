@@ -99,6 +99,11 @@ macro_rules! fact {
 const GATE_PERMILLE: u64 = 980;
 /// The prepared statement's name; nothing else in the corpus uses it.
 const PS_NAME: &str = "hv_m5_p";
+/// The protocol-command counter the driver's `COM_PING`s move (checked exactly, not allowed).
+const COM_ADMIN: &str = "Com_admin_commands";
+/// The answer of a `PREPARE` that said OK although the server kept no statement (the first
+/// `DEALLOCATE` answered 1243; `## m5-t20-fr2`).
+const OK_NOT_KEPT: &str = "OK-not-kept";
 /// The broken twin's tail: a syntax error after the statement's last token, on a line of its
 /// own so a trailing `--` comment cannot swallow it.
 const TWIN_TAIL: &str = "\n= =";
@@ -1083,6 +1088,9 @@ struct TargetRun {
     after: SideChannels,
     /// Every place a prepared statement outlived its check (`source: what happened`).
     leftovers: Vec<String>,
+    /// How many errors the server answered between the two side-channel reads: the driver's
+    /// `COM_PING`s after them are the only `Com_admin_commands` the run may cause.
+    server_errors: u64,
 }
 
 /// `PREPARE hv_m5_p FROM <literal>`; on success `DEALLOCATE`; then a second `DEALLOCATE` that
@@ -1092,12 +1100,18 @@ async fn prepare(o: &mut Oracle, sql: &str, source: &str, leftovers: &mut Vec<St
         .send(&format!("PREPARE {PS_NAME} FROM {}", lit(sql)))
         .await
     {
-        Ok(()) => {
-            if let Err(e) = o.send(&format!("DEALLOCATE PREPARE {PS_NAME}")).await {
+        Ok(()) => match o.send(&format!("DEALLOCATE PREPARE {PS_NAME}")).await {
+            Ok(()) => "OK".to_string(),
+            // ## m5-t20-fr2: the server answered OK but kept no statement (seen on MySQL 8.0
+            // and 8.4 for `SET GLOBAL|PERSIST|PERSIST_ONLY` and `SET @@global|@@persist` as
+            // `hv_ro`, which holds no SYSTEM_VARIABLES_ADMIN). Nothing is left, and it is no
+            // `OK`: the twin decides, and an accept lands in the accepted-on-error listing.
+            Err(c) if c == "1243" => OK_NOT_KEPT.to_string(),
+            Err(e) => {
                 leftovers.push(format!("{source}: DEALLOCATE after a prepare answered {e}"));
+                "OK".to_string()
             }
-            "OK".to_string()
-        }
+        },
         Err(code) => code,
     };
     match o.send(&format!("DEALLOCATE PREPARE {PS_NAME}")).await {
@@ -1121,7 +1135,7 @@ async fn server_answer(o: &mut Oracle, e: &Entry, leftovers: &mut Vec<String>) -
     if answer == "1064" {
         return Server::Rejects { answer };
     }
-    if !answer.bytes().all(|b| b.is_ascii_digit()) {
+    if answer != OK_NOT_KEPT && !answer.bytes().all(|b| b.is_ascii_digit()) {
         return Server::nc(format!("client-{answer}"));
     }
     let twin = prepare(o, &format!("{}{TWIN_TAIL}", e.sql), &e.source, leftovers).await;
@@ -1154,12 +1168,20 @@ async fn run_target(line: &Line, corpus: &[Entry], pool: &ParsePool) -> TargetRu
     );
     let vars = user_vars(corpus);
     let before = side_channels(&mut o, &vars).await;
+    let errors_before = o.server_errors;
     let mut leftovers = Vec::new();
     let mut server = Vec::with_capacity(corpus.len());
     for e in corpus {
         server.push(server_answer(&mut o, e, &mut leftovers).await);
     }
+    let server_errors = o.server_errors - errors_before;
     let after = side_channels(&mut o, &vars).await;
+    assert_eq!(
+        o.server_errors - errors_before,
+        server_errors,
+        "{}: a side-channel read failed",
+        line.id
+    );
     o.close().await;
     let id = match line.engine {
         DbmsKind::MariaDb => DialectId::MariaDb,
@@ -1182,6 +1204,7 @@ async fn run_target(line: &Line, corpus: &[Entry], pool: &ParsePool) -> TargetRu
         before,
         after,
         leftovers,
+        server_errors,
     }
 }
 
@@ -1278,10 +1301,23 @@ async fn prepare_is_never_executed() {
     assert!(!runs.is_empty(), "no MySQL-family line in the active set");
     let mut fails = Vec::new();
     for r in runs {
-        let moved = com_moved(&r.before.com, &r.after.com);
         let delta = |k: &str| {
             r.after.com.get(k).copied().unwrap_or(0) - r.before.com.get(k).copied().unwrap_or(0)
         };
+        // ## m5-t20-fr2: `Com_admin_commands` counts protocol commands (`COM_PING` among them),
+        // never an SQL statement, which counts in its own `Com_<statement>` counter. The driver
+        // sends exactly one `COM_PING` after each server error (`settle`), so the counter must
+        // have moved by exactly the number of errors: one more would be a command we did not
+        // send.
+        let mut moved = com_moved(&r.before.com, &r.after.com);
+        let admin = delta(COM_ADMIN);
+        moved.retain(|m| !m.starts_with(&format!("{COM_ADMIN}+")));
+        if admin != r.server_errors as i64 {
+            fails.push(format!(
+                "{}: {COM_ADMIN} moved {admin} times for {} server errors (one COM_PING each)",
+                r.id, r.server_errors
+            ));
+        }
         fact!(
             "HV-FACT m5-t20 target={} executed=none com_prepare_sql={} com_dealloc_sql={} \
              com_stmt_prepare={} other_com_moved={}",
@@ -1844,6 +1880,7 @@ fn sqlite_run(pool: &ParsePool) -> TargetRun {
         after: SideChannels::default(),
         // SQLite: the closed list's stale rows.
         leftovers,
+        server_errors: 0,
     }
 }
 

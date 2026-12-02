@@ -3689,6 +3689,11 @@ pub mod t20 {
     pub struct Oracle {
         pub id: String,
         live: Option<LiveConnection>,
+        /// How many statements the server answered with an error (`## m5-t20-fr2`): after
+        /// each one the MySQL driver sends one `COM_PING` to read the transaction status again
+        /// (`hacivat-driver-mysql/src/exec.rs` `settle`), which the server counts in
+        /// `Com_admin_commands`.
+        pub server_errors: u64,
     }
 
     impl Oracle {
@@ -3732,6 +3737,7 @@ pub mod t20 {
             Oracle {
                 id: line.id.clone(),
                 live: Some(live),
+                server_errors: 0,
             }
         }
 
@@ -3742,7 +3748,11 @@ pub mod t20 {
         /// Sends `sql` as one `COM_QUERY` (every result dropped): `Ok`, the server's code
         /// (`"1064"`), or `kind:<the error kind>` when no server message came back.
         pub async fn send(&mut self, sql: &str) -> Result<(), String> {
-            self.live().raw().batch(sql).await.map_err(|e| {
+            let r = self.live().raw().batch(sql).await;
+            r.map_err(|e| {
+                if e.server.is_some() {
+                    self.server_errors += 1;
+                }
                 code_of(e.server.as_ref()).unwrap_or_else(|| format!("kind:{:?}", e.kind))
             })
         }

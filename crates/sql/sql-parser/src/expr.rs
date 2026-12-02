@@ -331,6 +331,9 @@ fn prefix(p: &mut Parser<'_>, op: OpMatch<'_>) -> CompletedMarker {
         p.bump(); // the operator
     }
     if op.row.form == Form::Interval {
+        // ## m5-t20-fr2: MySQL/MariaDB read `INTERVAL expr unit` only as `+`/`-`'s right
+        // operand, `DATE_ADD`'s interval argument, before `+`, or in a window frame bound.
+        let allowed = p.take_interval_ok();
         nested_operand(p, 0);
         // `INTERVAL_UNIT { 'ident' ('TO' 'ident')? }`: `DAY`, `HOUR_MINUTE`, …
         if p.at(K::WORD) {
@@ -344,6 +347,7 @@ fn prefix(p: &mut Parser<'_>, op: OpMatch<'_>) -> CompletedMarker {
         } else {
             p.error(E::ExpectedIdentifier);
         }
+        crate::grammar::mysql::expr::check_interval_place(p, allowed);
         return m.complete(p, K::INTERVAL_EXPR);
     }
     nested_operand(p, op.row.bp());
@@ -482,6 +486,12 @@ fn in_expr(p: &mut Parser<'_>, lhs: CompletedMarker, op: Op<'_>) -> CompletedMar
 fn like(p: &mut Parser<'_>, t: &PrecTable, lhs: CompletedMarker, op: Op<'_>) -> CompletedMarker {
     let m = lhs.precede(p);
     let similar = p.nth_kw(usize::from(op.negated)) == Some(kw::SIMILAR);
+    // ## m5-t20-fr2: MySQL/MariaDB's `REGEXP`/`RLIKE` take no `ESCAPE` (1064 on every line of
+    // Task 20's differential; only `LIKE` has one).
+    let no_escape = crate::grammar::core::is_mysql(p)
+        && !p
+            .nth_text(usize::from(op.negated))
+            .eq_ignore_ascii_case("LIKE");
     form_tokens(p, op);
     // ## m5-t13: PostgreSQL `LIKE|ILIKE ANY|ALL|SOME (array or subquery)` (not `SIMILAR TO`,
     // and without `ESCAPE`).
@@ -498,6 +508,9 @@ fn like(p: &mut Parser<'_>, t: &PrecTable, lhs: CompletedMarker, op: Op<'_>) -> 
     }
     last_operand(p, t, op);
     if p.at_kw(kw::ESCAPE) {
+        if no_escape {
+            p.error(E::UnexpectedToken);
+        }
         p.bump();
         last_operand(p, t, op);
     }

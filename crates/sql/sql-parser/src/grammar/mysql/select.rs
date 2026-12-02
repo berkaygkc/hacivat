@@ -665,6 +665,18 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
                 select_stmt_node(p);
                 expect_r_paren(p);
             });
+            // ## m5-t20-fr2: MariaDB's derived table needs an alias and takes no column list
+            // (`FROM (SELECT 1)` and `FROM (SELECT 1, 2) AS d (a, b)` answer 1064 on MariaDB
+            // 10.6, 10.11 and 11.4 in Task 20's differential; MySQL reads both, the first
+            // refused after its parse).
+            if is_mariadb(p) {
+                let has_as = p.at_kw(kw::AS);
+                let alias = has_as || nth_name_ok(p, 0);
+                let columns = alias && p.nth(if has_as { 2 } else { 1 }) == K::L_PAREN;
+                if !alias || columns {
+                    p.error(E::UnsupportedFeature);
+                }
+            }
             table_alias(p, true);
             return Some(m.complete(p, K::SUBQUERY_REF));
         }
@@ -925,7 +937,12 @@ fn frame_bound(p: &mut Parser<'_>) {
         p.bump();
         p.bump();
     } else {
+        // ## m5-t20-fr2: `RANGE INTERVAL 1 DAY PRECEDING` (see `check_interval_place`).
+        if p.at_kw(kw::INTERVAL) {
+            p.allow_interval();
+        }
         bit_operand(p);
+        let _ = p.take_interval_ok(); // never past the bound
         if !(p.eat_kw(kw::PRECEDING) || p.eat_kw(kw::FOLLOWING)) {
             p.expect_kw(kw::PRECEDING);
         }

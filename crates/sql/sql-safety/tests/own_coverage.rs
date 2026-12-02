@@ -79,6 +79,8 @@ fn corpus() -> Vec<(DialectId, Option<ServerVersion>, String)> {
                 "mysql" => &[(DialectId::MySql, None)],
                 "mariadb" => &[(DialectId::MariaDb, None)],
                 "mysql8.4" => &[(DialectId::MySql, Some(ServerVersion::new(8, 4, 0)))],
+                // ## m5-t20-fr2: MySQL 8.0 (the forms 8.4 removed).
+                "mysql8.0" => &[(DialectId::MySql, Some(ServerVersion::new(8, 0, 40)))],
                 "mariadb11.4" => &[(DialectId::MariaDb, Some(ServerVersion::new(11, 4, 0)))],
                 _ => &[(DialectId::MySql, None), (DialectId::MariaDb, None)],
             };

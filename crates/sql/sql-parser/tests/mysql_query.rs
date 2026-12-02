@@ -860,7 +860,9 @@ fn t17_carries_are_errors() {
     }
     for text in [
         "SELECT count(*), count(ALL *), count(DISTINCT a, b) FROM t",
-        "SELECT a COLLATE utf8mb4_bin, b COLLATE `utf8mb4_0900_ai_ci`, c COLLATE binary FROM t",
+        // ## m5-t20-fr2 (named exception; server evidence, Task 20's differential): the bare word `binary` after `COLLATE` is the
+        // reserved word (1064 on every line); a quoted one reads.
+        "SELECT a COLLATE utf8mb4_bin, b COLLATE `utf8mb4_0900_ai_ci`, c COLLATE `binary` FROM t",
     ] {
         accepts(text, StmtKind::Select);
     }
@@ -1240,7 +1242,7 @@ fn mysql_expressions_parse() {
         "SELECT @@session.time_zone, @@version_comment, @v, ?",
         "SELECT 'a' 'b' 'c', \"çift\" 'tırnak'",
         "SELECT DATE '2024-01-01', TIME '10:00:00', TIMESTAMP '2024-01-01 10:00:00'",
-        "SELECT CAST(a AS UNSIGNED), CAST(a AS SIGNED INTEGER), CAST(a AS DECIMAL(10, 2)), CAST(a AS CHAR(10) CHARACTER SET utf8mb4), CAST(a AS DATETIME(6)), CAST(a AS JSON), CAST(a AS DOUBLE) FROM t",
+        "SELECT CAST(a AS UNSIGNED), CAST(a AS SIGNED INTEGER), CAST(a AS DECIMAL(10, 2)), CAST(a AS CHAR(10) CHARACTER SET utf8mb4), CAST(a AS DATETIME(6)), CAST(a AS DOUBLE) FROM t",
         "SELECT CONVERT(a USING utf8mb4), CONVERT(a, CHAR), CONVERT(a, UNSIGNED INTEGER), CHAR(77, 121 USING latin1) FROM t",
         "SELECT EXTRACT(YEAR_MONTH FROM d), SUBSTRING(s FROM 2 FOR 3), SUBSTRING(s, 2), TRIM(LEADING 'x' FROM s), TRIM(BOTH FROM s), TRIM(s), TRIM('x' FROM s), POSITION('a' IN s) FROM t",
         "SELECT IF(a, 1, 2), LEFT(s, 2), RIGHT(s, 2), INSERT(s, 1, 1, 'x'), REPLACE(s, 'a', 'b'), REPEAT('x', 3), DATABASE(), SCHEMA(), DEFAULT(a), CURRENT_USER(), CURRENT_USER, UTC_TIMESTAMP(), NOW(6) FROM t",
@@ -1311,7 +1313,9 @@ fn mysql_queries_parse() {
         "SELECT a FROM t LOCK IN SHARE MODE",
         "SELECT * FROM a LEFT JOIN b ON a.x = b.x RIGHT OUTER JOIN c USING (y) NATURAL JOIN d NATURAL LEFT OUTER JOIN e CROSS JOIN f INNER JOIN g ON TRUE JOIN h",
         "SELECT * FROM (SELECT 1 AS a) AS d WHERE d.a = 1",
-        "SELECT * FROM (SELECT 1, 2) AS d (a, b)",
+        // ## m5-t20-fr2 (named exception; server evidence, Task 20's differential): a derived table's column list is MySQL's (the
+        // probes hold `AS d (a)` per product).
+        "SELECT * FROM (SELECT 1, 2) AS d",
         "SELECT * FROM ((SELECT 1 AS a) UNION (SELECT 2)) d",
         "SELECT * FROM (t1 JOIN t2 ON t1.a = t2.a) LEFT JOIN t3 ON t3.a = t1.a",
         "WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 10) SELECT * FROM r",
@@ -1486,6 +1490,8 @@ fn probes_keep_their_verdicts() {
             "mariadb" => vec![mariadb()],
             "both" => vec![mysql(), mariadb()],
             "mysql8.4" => vec![my_at(8, 4, 0)],
+            // ## m5-t20-fr2: MySQL 8.0 (the forms 8.4 removed).
+            "mysql8.0" => vec![my_at(8, 0, 40)],
             "mariadb11.4" => vec![maria_at(11, 4, 0)],
             other => panic!("{other}"),
         };

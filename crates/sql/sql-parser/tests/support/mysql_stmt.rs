@@ -268,6 +268,8 @@ pub fn probe_ctxs(dialect: &str) -> Vec<DialectCtx> {
         "mariadb" => vec![mariadb()],
         "both" => vec![mysql(), mariadb()],
         "mysql8.4" => vec![my_at(8, 4, 0)],
+        // ## m5-t20-fr2: MySQL 8.0 (the forms 8.4 removed).
+        "mysql8.0" => vec![my_at(8, 0, 40)],
         "mariadb11.4" => vec![maria_at(11, 4, 0)],
         other => panic!("{other}"),
     }
