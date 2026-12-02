@@ -238,7 +238,7 @@ pub(crate) fn delete_children(p: &mut Parser<'_>) {
     if is_mariadb(p) && nth_word(p, 0, "HISTORY") && p.nth_at_kw(1, kw::FROM) {
         // `DELETE HISTORY FROM t [BEFORE SYSTEM_TIME …]` removes a system-versioned table's
         // history: not read (fail closed), never a multi-table DELETE of a table `history`.
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
     }
     if !p.at_kw(kw::FROM) {
         // `DELETE t1, t2 FROM refs [WHERE]`.
@@ -306,7 +306,7 @@ pub(crate) fn delete_children(p: &mut Parser<'_>) {
 /// Known older is an error; unknown is read (an alias changes no effect, so no mark).
 fn mysql_delete_alias(p: &Parser<'_>) -> Gate {
     match mysql_since(p, 8, 0, 16) {
-        Gate::No => Gate::No,
+        g @ (Gate::No | Gate::Older(..)) => g,
         _ => Gate::Yes,
     }
 }
@@ -315,7 +315,7 @@ fn mysql_delete_alias(p: &Parser<'_>) -> Gate {
 fn delete_target(p: &mut Parser<'_>) {
     if expect_qualified_name(p, 2).is_some() && p.at(K::DOT) {
         // `t.*`: the same target (not read here: fail closed).
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
     }
 }
 

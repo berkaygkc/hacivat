@@ -1778,7 +1778,7 @@ fn create_matview(p: &mut Parser<'_>) -> StmtKind {
     }
     if p.at_kw(kw::TABLESPACE) {
         // A materialized view's tablespace has no place in the tree.
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
         p.bump();
         if nth_is_name(p, 0) {
             p.bump();
@@ -1807,7 +1807,7 @@ fn create_index(p: &mut Parser<'_>) -> StmtKind {
     }
     if p.expect_kw(kw::ON) {
         if p.eat_kw(kw::ONLY) && p.at(K::L_PAREN) {
-            p.error(E::UnsupportedFeature);
+            p.error(E::NotModelled);
         }
         relation_name(p);
     }
@@ -1993,7 +1993,7 @@ fn sequence_option(p: &mut Parser<'_>) -> bool {
             || (p.at_kw(kw::SEQUENCE) && p.nth_at_kw(1, kw::NAME))
         {
             // Options the tree has no place for.
-            p.error(E::UnsupportedFeature);
+            p.error(E::NotModelled);
         }
         return false;
     }
@@ -3950,7 +3950,7 @@ pub(crate) fn truncate_statement(p: &mut Parser<'_>) -> StmtKind {
     loop {
         let only = p.eat_kw(kw::ONLY);
         if only && p.at(K::L_PAREN) {
-            p.error(E::UnsupportedFeature);
+            p.error(E::NotModelled);
         }
         relation_name(p);
         if !only && at_op(p, "*") {

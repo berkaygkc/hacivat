@@ -118,7 +118,7 @@ fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         if p.at(K::STRING) {
             // `_latin1'a' 'b'` continues the string on the server; the tree has no place for
             // it (it would read as an alias): not read (fail closed).
-            p.error(E::UnsupportedFeature);
+            p.error(E::NotModelled);
         }
         return Some(m.complete(p, K::LITERAL));
     }

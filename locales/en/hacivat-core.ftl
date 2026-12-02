@@ -2044,6 +2044,15 @@ sql-parse-unknown-statement = { $word } doesn't start a statement this database 
 # Variables:
 #   $word (String) - the statement's first word as written, e.g. CLUSTER.
 sql-parse-not-checked = Hacivat doesn't check { $word } statements.
+# ## m5-t35-fr1 (R-M5-88): an error on a construct the connected server's version does not have yet.
+# Variables:
+#   $product (String) - the database product, e.g. PostgreSQL.
+#   $version (String) - the first version that has the construct, e.g. 15.
+sql-parse-version-gate = This needs { $product } { $version } or later.
+# A part of a statement Hacivat's checker doesn't read (shown as sql-parse-not-checked on its word); kept for any caller that meets it.
+sql-parse-not-modelled = Hacivat doesn't check this part of the statement.
+# A note when PostgreSQL's own parser accepts the statement but Hacivat's checker couldn't read all of it, so some of its checks (such as the warning for DELETE without WHERE) didn't run.
+sql-parse-not-fully-checked = Hacivat couldn't read all of this statement, so not every check ran on it.
 # The first error PostgreSQL's own parser (libpg_query) reports in the statement.
 # Variables:
 #   $detail (String) - the parser's message, exactly as it wrote it, e.g. syntax error at or near "FRM".
@@ -2187,6 +2196,8 @@ sql-hover-row-key = Key
 sql-hover-row-collation = Collation
 # The table a column or an alias belongs to.
 sql-hover-row-table = Table
+# The WITH query an alias names (the value is the CTE's name).
+sql-hover-row-cte = CTE
 # How many columns the table or view has.
 sql-hover-row-columns = Columns
 # The catalog's estimate of the table's row count.

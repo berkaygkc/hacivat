@@ -7629,3 +7629,91 @@ SQLite. `sql-ide/src/diagnostics.rs` `unread_heads`; test
   `PRAGMA`, `ATTACH`, `SAVEPOINT`, …) never warned; DELIMITER lines and executable comments
   silent; the PG oracle's Rejects/Accepts/no answer. Mutations (the executable-comment and
   DELIMITER guards, the keyword gate, the whole pass) each fail a test.
+
+## m5-t35-fr1 — review fix round 1 (supersedes the m5-t35 and m5-t35-r87 points named below)
+
+(Review of `98dea61b`: no Critical. Tests: the `## m5-t35-fr1` parts of
+`sql-ide/tests/{diagnostics,hover}.rs`.)
+
+- **I2 → R-M5-88 (controller): the parser's `UnsupportedFeature` split** (named exception in
+  `sql-parser`, minimal; supersedes `## m5-t35`'s "`parse.unsupported-feature`" reading).
+  - `ParseErrorCode` gains two variants (the enum is `#[non_exhaustive]`; appended):
+    - **`VersionGate`**: a construct a newer server version has, on a known older server. The
+      gate helpers report it with two arguments, the product and the first version
+      (`grammar::version_gate`: `[Sql("PostgreSQL"), Sql("15")]`, `MySQL 8.0.19`, `SQLite
+      3.35`, `MariaDB 10.6`): SQLite's `gate`, PostgreSQL's `since` and `old_new_gate`, and
+      MySQL/MariaDB's `Gate`, which gains `Older(product, version)` (the same product, a known
+      older version; `No` stays "the other product").
+    - **`NotModelled`**: a statement, clause or subcommand the dialect has that this grammar does
+      not read. The sites whose own comments say so ("not read (fail closed)", "has no place in
+      the tree", "not in the shared node") and the reviewer's MySQL/MariaDB list: MySQL `SET
+      ROLE`, `SET DEFAULT ROLE`, `SET RESOURCE GROUP`, MariaDB `SET STATEMENT … FOR`, `START
+      REPLICA|SLAVE|GROUP_REPLICATION`, `LOAD XML|INDEX`, `EXECUTE IMMEDIATE`, the unmatched
+      `SHOW` forms (MariaDB `SHOW EXPLAIN FOR`), `EXPLAIN EXTENDED|PARTITIONS|FOR CONNECTION`,
+      `GRANT|REVOKE PROXY`, `REVOKE IF EXISTS`, `COLLATE DEFAULT`, the `ALTER`/`CREATE`/`DROP`
+      objects not read (`ALTER INSTANCE`, `CREATE TABLESPACE`, …), `ALTER TABLE` subcommands not
+      read, `MODIFY IF EXISTS`, `DEFAULT ENCRYPTION`, loadable functions (`… SONAME`), `IDENTIFIED
+      VIA a OR b`, `ALTER USER USER()`, `DELETE HISTORY`, a multi-table DELETE's `t.*`,
+      `_cs'a' 'b'`, MariaDB `FOR` loops and `ANALYZE stmt`, the histogram and `PERSISTENT FOR`
+      tails of `ANALYZE TABLE` (one note, then an `ERROR` node without a second error,
+      `core::finish_not_modelled`), MariaDB's `sql_mode=ORACLE` statements, the JSON column types
+      not read; PostgreSQL `ONLY (t)` (FROM, UPDATE/DELETE, MERGE, LOCK, TRUNCATE, CREATE INDEX),
+      `MERGE INTO t *`, `int ARRAY` (now taken with its bounds, so no second error follows),
+      `COPY BINARY t`, a materialized view's tablespace, `CREATE TABLE`'s `LOGGED|UNLOGGED|
+      SEQUENCE NAME` options, PG 18's `VACUUM ONLY`.
+    - Everything else stays `UnsupportedFeature`: a construct the dialect lacks or refuses there
+      (MariaDB `TABLE t`, MySQL `PERSIST` on MariaDB, `OR REPLACE` on MySQL, a check option on a
+      recursive view, …).
+  - **Strict acceptance is unchanged**: Strict refuses any recorded error (`strict.rs`), so both
+    new kinds refuse exactly where `UnsupportedFeature` did; the tree shapes are unchanged but at
+    two places (`int ARRAY` takes its keyword into the type node; `ANALYZE TABLE … PERSISTENT FOR`
+    loses its second `UnexpectedToken`), both still refused. Checked: the `sql-parser` suites
+    (six assertions renamed to the new codes, named exceptions in `tests/{mysql_ddl,mysql_query,
+    mysql_t16b,pg_dml,sqlite}.rs`), `sql-safety`, `sql-sema`, `sql-lint`, and
+    `pg_accept_differential` on REL_17_2 and REL_18_6 with the ignored ≥ 980 ‰ rate tests
+    (`--include-ignored`) unchanged.
+  - `sql-sema` maps them to `parse.version-gate` and `parse.not-modelled` (named exception in
+    `queries.rs::parse_code`).
+  - `sql-ide`: `parse.version-gate` is an `Error` (`$product`, `$version`: "This needs PostgreSQL
+    15 or later."); `parse.not-modelled` is shown as R-M5-87's `parse.not-checked` (`Info`, the
+    token as written as `$word`), so a head the dialect has gives one item per token, never an
+    error.
+- **I1: version gates survive libpg_query's `Accepts`.** libpg_query reads PostgreSQL 18's
+  grammar, so it accepts what an older server in force refuses; a gate is reported only for a
+  known older server, so it stays (supersedes "Accepts drops our syntax errors" for gates).
+  Tests: PG 14 `MERGE`, PG 15 `JSON_OBJECT(… : …)` and `JSON_TABLE`; nothing on PG 18.
+- **I3: `parse.not-fully-checked`.** Under `Accepts`, when our own reading had syntax items
+  there (dropped: errors, the R-M5-87 and R-M5-88 notes, a hidden `parse.not-implemented`), one
+  `Info` note stays at the first of them: the rules that skip statements with syntax errors (the
+  destructive lint among them) did not run. `DELETE FROM customers RETURNING 1::int ARRAY` under
+  `Accepts` is that note alone; `DELETE FROM customers` under `Accepts` keeps its lint warning
+  and gets no note. (The `## m5-t35-r87` test's PG `CREATE ROLE` under `Accepts` now carries it.)
+- **I4: `hover_with(a, file, at, Option<&dyn PgFirstError>)`.** The card's problems come from
+  `diagnostics_with` with the same oracle (`hover` = `hover_with(…, None)`), so the card never
+  disagrees with the squiggles; tested under `Accepts` and `Rejects` against the diagnostics at
+  the caret. Carry → T36/T39: call `hover_with` with the document's oracle.
+- **Minors.**
+  - A column qualifier names a CTE only when a `WITH` clause whose query holds the qualifier
+    defines it (no CTE of another query).
+  - A `FROM` alias of a CTE has the row `hover.row.cte` ("CTE"), never `hover.row.table`.
+  - Signatures: the forms the call's argument count fits come first (stable; defaults and
+    `VARIADIC` counted).
+  - Comments: lines end at `\n`, `\r\n`, a lone `\r`, U+2028 and U+2029; a line is cut at
+    `MAX_COMMENT_LINE_CHARS` = 200 characters and ends in `…`.
+  - MySQL/MariaDB: a compound statement's label (`lbl: BEGIN NOT ATOMIC …`, `lbl: LOOP …`) and an
+    `END …` piece the editor's split leaves are no unknown heads (no item).
+  - Every `sql-*` message of the EN and TR catalogs is a code's (`every_sql_message_is_a_code`).
+  - New FTL: `sql-parse-version-gate`, `sql-parse-not-modelled`, `sql-parse-not-fully-checked`,
+    `sql-hover-row-cte` (EN, TR "Review: PO"); `diagnostics::CODES` 32, `hover::CODES` 57.
+
+### Carries (added)
+
+- **T39:** bidi override characters in verbatim SQL, server messages and comments (render them
+  so they cannot reorder the card's text).
+- **T16c:** MySQL `CREATE SPATIAL REFERENCE SYSTEM …` gets parse errors (the grammar reads
+  `CREATE SPATIAL INDEX` there).
+- **T38/T39:** INSERT target columns and UPDATE `SET` columns have no hover (the resolver does not
+  enumerate them as names).
+- **Controller (splitter):** a labelled MariaDB block at top level is cut at its first `;` by the
+  editor-mode split (`lbl: LOOP SELECT 1; END LOOP lbl`); diagnostics no longer flag the pieces,
+  but completion and folds see two statements.

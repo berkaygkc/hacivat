@@ -791,7 +791,7 @@ fn from_primary_inner(p: &mut Parser<'_>, aliased: &mut bool) -> Option<Complete
         p.bump(); // ONLY
         if p.at(K::L_PAREN) {
             // `ONLY (t)` has no place in the tree.
-            p.error(E::UnsupportedFeature);
+            p.error(E::NotModelled);
         }
         relation_name(p);
         table_alias(p);

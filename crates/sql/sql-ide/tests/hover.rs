@@ -290,8 +290,9 @@ fn signatures_are_capped_and_counted() {
     assert_eq!(h.kind, HoverKind::Function);
     assert_eq!(h.signatures.len(), MAX_SIGNATURES);
     assert_eq!(h.signature_count, 7);
-    assert_eq!(&*h.signatures[0], "f() RETURNS int");
-    assert_eq!(&*h.signatures[1], "f(a0 int) RETURNS int");
+    // ## m5-t35-fr1: the form `f(1)` fits comes first, then the others in catalog order.
+    assert_eq!(&*h.signatures[0], "f(a0 int) RETURNS int");
+    assert_eq!(&*h.signatures[1], "f() RETURNS int");
     let m = h.signatures_msg().expect("a count");
     assert_eq!(&*m.code, "hover.signatures");
     assert_eq!(m.args.as_slice(), [DiagArg::Int(5), DiagArg::Int(7)]);
@@ -388,4 +389,199 @@ fn hover_is_codes_and_args_only() {
             );
         }
     }
+}
+
+// ## m5-t35-fr1 ---------------------------------------------------------------------------------
+
+/// A libpg_query that answers one verdict for every statement.
+struct Always(sql_ide::diagnostics::PgVerdict);
+
+impl sql_ide::diagnostics::PgFirstError for Always {
+    fn first_error(
+        &self,
+        _: &sql_ide::diagnostics::PgStatement<'_>,
+    ) -> sql_ide::diagnostics::PgVerdict {
+        self.0.clone()
+    }
+}
+
+/// The hover at `┃` with libpg_query answering `verdict`, and the diagnostics holding the
+/// caret from the same aggregation.
+fn hover_and_diags(
+    text: &str,
+    verdict: Option<sql_ide::diagnostics::PgVerdict>,
+) -> (Option<HoverInfo>, Vec<sql_syntax::Diag>) {
+    let at = text.find('┃').expect("a caret");
+    let clean = text.replacen('┃', "", 1);
+    big(move || {
+        let mut db = SqlDb::new();
+        db.set_catalog(ConnId(0), Arc::new(MemCatalog::from_json(SEED).unwrap()));
+        let config = FileConfig {
+            connection: Some(ConnId(0)),
+            lint: Arc::new(LintConfig {
+                budget: std::time::Duration::from_secs(10),
+                ..LintConfig::default()
+            }),
+            ..FileConfig::default()
+        };
+        db.open(
+            FileId(0),
+            Arc::from(clean.as_str()),
+            pg(),
+            ClientFlavor::Psql,
+            &config,
+        );
+        let a = db.analysis();
+        let oracle = verdict.map(Always);
+        let pg = oracle
+            .as_ref()
+            .map(|o| o as &dyn sql_ide::diagnostics::PgFirstError);
+        let at = TextSize::from(at as u32);
+        let h = sql_ide::hover::hover_with(&a, FileId(0), at, pg).expect("not cancelled");
+        let all = sql_ide::diagnostics::diagnostics_with(
+            &a,
+            FileId(0),
+            sql_text::TextRange::up_to(TextSize::of(clean.as_str())),
+            pg,
+        )
+        .expect("not cancelled")
+        .into_items();
+        let mut here: Vec<sql_syntax::Diag> = all
+            .into_iter()
+            .filter(|d| d.range.contains_inclusive(at))
+            .collect();
+        here.sort_by_key(|d| std::cmp::Reverse(d.severity));
+        (h, here)
+    })
+}
+
+/// fr1 I4: the card's problems are the squiggles' (the same aggregation, libpg_query's verdict
+/// included), under `Accepts` and `Rejects`.
+#[test]
+fn hover_problems_agree_with_the_diagnostics() {
+    use sql_ide::diagnostics::PgVerdict;
+    let text = "DELETE FROM customers RETURNING 1::int ┃ARRAY";
+    let (h, here) = hover_and_diags(text, Some(PgVerdict::Accepts));
+    let h = h.expect("a card");
+    assert_eq!(h.problems, here);
+    assert_eq!(
+        h.problems.iter().map(|d| &*d.code).collect::<Vec<_>>(),
+        ["parse.not-fully-checked"]
+    );
+    // Without libpg_query, our own note.
+    let (h, here) = hover_and_diags(text, None);
+    let h = h.expect("a card");
+    assert_eq!(h.problems, here);
+    assert!(h.problems.iter().any(|d| &*d.code == "parse.not-checked"));
+    // Rejects: libpg_query's error is the card's problem, ours are gone.
+    let text = "SELECT * ┃FRM t";
+    let (h, here) = hover_and_diags(
+        text,
+        Some(PgVerdict::Rejects {
+            message: Arc::from("syntax error at or near \"FRM\""),
+            at: Some(TextSize::from(9)),
+        }),
+    );
+    let h = h.expect("a card");
+    assert_eq!(h.problems, here);
+    assert_eq!(
+        h.problems.iter().map(|d| &*d.code).collect::<Vec<_>>(),
+        ["parse.pg-oracle"]
+    );
+    // Accepts there: no problem at all.
+    let (h, here) = hover_and_diags(text, Some(PgVerdict::Accepts));
+    assert!(
+        here.iter()
+            .all(|d| d.severity == sql_syntax::Severity::Info)
+    );
+    if let Some(h) = h {
+        assert_eq!(h.problems, here);
+    }
+}
+
+/// fr1 minors: a CTE of another query is not in scope; an alias of a CTE names a CTE.
+#[test]
+fn cte_scope_and_cte_aliases() {
+    // The second `d` is the derived table; the CTE `d` belongs to the scalar subquery only.
+    let h = seed("SELECT (WITH d AS (SELECT 1 AS k) SELECT k FROM d), ┃d.k FROM (SELECT 2 AS k) d");
+    assert_eq!(h.kind, HoverKind::DerivedTable);
+    let h = seed("WITH d AS (SELECT 1 AS k) SELECT ┃d.k FROM d");
+    assert_eq!(h.kind, HoverKind::Cte);
+    // `FROM x a`: an alias of the CTE `x`.
+    let h = seed("WITH x AS (SELECT 1 AS k) SELECT a.k FROM x ┃a");
+    assert_eq!(h.kind, HoverKind::Alias);
+    assert_eq!(row(&h, "hover.row.cte"), Some(&sql("x")));
+    assert_eq!(row(&h, "hover.row.table"), None);
+}
+
+/// fr1 minors: the forms the call's argument count fits come first; comments break at every
+/// line end and long lines are cut.
+#[test]
+fn fitting_overloads_first_and_comment_lines_clipped() {
+    let overloads: Vec<String> = (0..7)
+        .map(|i| {
+            let args: Vec<String> = (0..i)
+                .map(|k| format!(r#"{{ "name": "a{k}", "type": "int" }}"#))
+                .collect();
+            format!(
+                r#"{{ "name": "f", "kind": "function", "args": [{}], "returns": "int" }}"#,
+                args.join(", ")
+            )
+        })
+        .collect();
+    let long = "x".repeat(300);
+    let catalog = format!(
+        r#"{{ "dialect": "postgres", "encoding": "UTF8", "databases": ["postgres"],
+          "search_path": ["public"],
+          "schemas": [ {{ "name": "public",
+            "relations": [ {{ "name": "t", "comment": "a\r\nb\rc d",
+              "columns": [ {{ "name": "a", "type": "int" }} ] }},
+              {{ "name": "u", "comment": "{long} y",
+              "columns": [ {{ "name": "a", "type": "int" }} ] }} ] ,
+            "functions": [ {} ] }} ] }}"#,
+        overloads.join(", ")
+    );
+    let h = hover_in(
+        Some(&catalog),
+        pg(),
+        ResolveMode::Playground,
+        "SELECT ┃f(1, 2)",
+    )
+    .expect("a hover");
+    assert_eq!(&*h.signatures[0], "f(a0 int, a1 int) RETURNS int");
+    assert_eq!(h.signature_count, 7);
+    let h = hover_in(
+        Some(&catalog),
+        pg(),
+        ResolveMode::Playground,
+        "SELECT ┃f(1, 2, 3, 4, 5, 6)",
+    )
+    .expect("a hover");
+    assert_eq!(
+        &*h.signatures[0],
+        "f(a0 int, a1 int, a2 int, a3 int, a4 int, a5 int) RETURNS int"
+    );
+    let h = hover_in(
+        Some(&catalog),
+        pg(),
+        ResolveMode::Playground,
+        "SELECT a FROM ┃t",
+    )
+    .expect("a hover");
+    assert_eq!(h.comment.as_deref(), Some("a\nb\nc"));
+    let h = hover_in(
+        Some(&catalog),
+        pg(),
+        ResolveMode::Playground,
+        "SELECT a FROM ┃u",
+    )
+    .expect("a hover");
+    let c = h.comment.expect("a comment");
+    let first = c.split('\n').next().unwrap();
+    assert_eq!(
+        first.chars().count(),
+        sql_ide::hover::MAX_COMMENT_LINE_CHARS + 1
+    );
+    assert!(first.ends_with('…'));
+    assert!(c.ends_with("\ny"));
 }

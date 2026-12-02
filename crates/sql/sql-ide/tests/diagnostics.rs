@@ -195,13 +195,15 @@ fn pg_first_error_supersedes_ours_in_that_statement() {
         .filter(|d| at(text, "SELECT (1;").contains_range(d.range))
         .collect();
     assert_eq!(s2.iter().collect::<Vec<_>>(), own_2);
-    // Without the oracle, statements 1 and 3 have our own errors; with it, 3 has none.
+    // Without the oracle, statements 1 and 3 have our own errors; with it, 3 has none of them,
+    // only the note that our reading stopped (## m5-t35-fr1 I3).
     assert!(
         own.iter()
             .any(|d| at(text, "SELECT 2 +").contains_range(d.range))
     );
-    assert!(
-        out.statements[3].items.is_empty(),
+    assert_eq!(
+        codes(&out.statements[3].items),
+        ["parse.not-fully-checked"],
         "{:?}",
         out.statements[3]
     );
@@ -712,11 +714,240 @@ fn unknown_statement_heads_are_warnings_and_unmodelled_ones_notes() {
         ],
     );
     let items = out.unwrap().into_items();
-    assert_eq!(codes(&items), [PG_ORACLE_CODE], "{items:?}");
+    // ## m5-t35-fr1 (I3): where libpg_query accepts what our grammar does not read, one note
+    // says the statement was not fully checked.
+    assert_eq!(
+        codes(&items),
+        [PG_ORACLE_CODE, "parse.not-fully-checked"],
+        "{items:?}"
+    );
+    assert_eq!(items[1].severity, Severity::Info);
     // Without an answer, ours stand.
     let (out, _) = with_oracle(pg(), ClientFlavor::Psql, text, Vec::new());
     assert_eq!(
         codes(&out.unwrap().into_items()),
         ["parse.unknown-statement", "parse.not-checked"]
     );
+}
+
+// ## m5-t35-fr1 ---------------------------------------------------------------------------------
+
+fn pg_at(major: u16) -> DialectCtx {
+    DialectCtx::new(DialectId::Postgres, Some(ServerVersion::new(major, 0, 0)))
+}
+
+fn sql_args(d: &Diag) -> Vec<&str> {
+    d.args
+        .iter()
+        .map(|a| match a {
+            DiagArg::Sql(s) => &**s,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// R-M5-88 (I2): statements and subcommands of MySQL and MariaDB this grammar does not read
+/// are `Info` notes, never errors; a construct the dialect lacks stays an error.
+#[test]
+fn vendor_statements_we_do_not_read_are_notes_never_errors() {
+    let maria114 = DialectCtx::new(DialectId::MariaDb, Some(ServerVersion::new(11, 4, 0)));
+    let cases: [(DialectCtx, &str); 18] = [
+        (mysql(), "SET ROLE r"),
+        (mysql(), "SET DEFAULT ROLE r TO u"),
+        (mysql(), "SET RESOURCE GROUP g"),
+        (mysql(), "START REPLICA"),
+        (mysql(), "START SLAVE"),
+        (mysql(), "START GROUP_REPLICATION"),
+        (mysql(), "LOAD XML INFILE 'x' INTO TABLE t"),
+        (mysql(), "LOAD INDEX INTO CACHE t"),
+        (mysql(), "ALTER INSTANCE ROTATE INNODB MASTER KEY"),
+        (mariadb(), "SHOW EXPLAIN FOR 1"),
+        (mariadb(), "EXECUTE IMMEDIATE 'SELECT 1'"),
+        (mariadb(), "START SLAVE"),
+        (mariadb(), "SET STATEMENT max_statement_time=1 FOR SELECT 1"),
+        (mariadb(), "SET ROLE r"),
+        (mariadb(), "ANALYZE TABLE t PERSISTENT FOR ALL"),
+        (maria114, "EXECUTE IMMEDIATE 'SELECT 1'"),
+        (maria114, "SET STATEMENT max_statement_time=1 FOR SELECT 1"),
+        (maria114, "ANALYZE SELECT 1"),
+    ];
+    for (d, text) in cases {
+        let ds = diags(None, d, text);
+        assert!(
+            ds.iter().all(|x| x.severity <= Severity::Info),
+            "{d:?} {text}: {ds:?}"
+        );
+        assert!(
+            ds.iter().any(|x| &*x.code == "parse.not-checked"),
+            "{d:?} {text}: {ds:?}"
+        );
+        // One item per token.
+        let mut ranges: Vec<TextRange> = ds.iter().map(|x| x.range).collect();
+        let n = ranges.len();
+        ranges.dedup();
+        assert_eq!(ranges.len(), n, "{text}: {ds:?}");
+    }
+    // The word as written is the note's argument.
+    let ds = diags(None, mysql(), "start replica");
+    assert_eq!(codes(&ds), ["parse.not-checked"]);
+    assert_eq!(sql_args(&ds[0]), ["start"]);
+    // MariaDB has no TABLE statement: still an error.
+    let ds = diags(None, mariadb(), "TABLE t");
+    assert!(
+        ds.iter()
+            .any(|x| &*x.code == "parse.unsupported-feature" && x.severity == Severity::Error),
+        "{ds:?}"
+    );
+}
+
+/// R-M5-88: a construct a newer server has is an error naming the product and the version.
+#[test]
+fn version_gates_name_the_version_they_need() {
+    let cases: [(DialectCtx, &str, [&str; 2]); 4] = [
+        (
+            DialectCtx::new(DialectId::MySql, Some(ServerVersion::new(8, 0, 18))),
+            "INSERT INTO t (a, b) VALUES (1, 2) AS new ON DUPLICATE KEY UPDATE b = new.b",
+            ["MySQL", "8.0.19"],
+        ),
+        (
+            DialectCtx::new(DialectId::Sqlite, Some(ServerVersion::new(3, 34, 1))),
+            "DELETE FROM t RETURNING a",
+            ["SQLite", "3.35"],
+        ),
+        (
+            pg_at(14),
+            "MERGE INTO customers c USING orders o ON c.id = o.customer_id WHEN MATCHED THEN DELETE",
+            ["PostgreSQL", "15"],
+        ),
+        (
+            DialectCtx::new(DialectId::MariaDb, Some(ServerVersion::new(10, 5, 9))),
+            "SELECT * FROM t ORDER BY a OFFSET 1 ROWS",
+            ["MariaDB", "10.6"],
+        ),
+    ];
+    for (d, text, want) in cases {
+        let ds = diags(None, d, text);
+        let gates: Vec<&Diag> = ds
+            .iter()
+            .filter(|x| &*x.code == "parse.version-gate")
+            .collect();
+        assert_eq!(gates.len(), 1, "{text}: {ds:?}");
+        assert_eq!(gates[0].severity, Severity::Error);
+        assert_eq!(sql_args(gates[0]), want, "{text}");
+    }
+}
+
+/// fr1 I1: libpg_query reads PostgreSQL 18's grammar, so it accepts what an older server in
+/// force refuses: the version gate stays under its `Accepts`.
+#[test]
+fn version_gates_survive_the_oracles_accepts() {
+    let cases: [(u16, &'static str); 3] = [
+        (
+            14,
+            "MERGE INTO customers c USING orders o ON c.id = o.customer_id WHEN MATCHED THEN DELETE",
+        ),
+        (15, "SELECT JSON_OBJECT('a': 1)"),
+        (
+            15,
+            "SELECT * FROM JSON_TABLE('[]', '$[*]' COLUMNS (a int PATH '$.a')) j",
+        ),
+    ];
+    for (major, text) in cases {
+        let (out, _) = with_oracle(
+            pg_at(major),
+            ClientFlavor::Psql,
+            text,
+            vec![(text, PgVerdict::Accepts)],
+        );
+        let items = out.unwrap().into_items();
+        assert!(
+            items
+                .iter()
+                .any(|x| &*x.code == "parse.version-gate" && x.severity == Severity::Error),
+            "PG {major} {text}: {items:?}"
+        );
+        // A server that has it: nothing.
+        let (out, _) = with_oracle(
+            pg_at(18),
+            ClientFlavor::Psql,
+            text,
+            vec![(text, PgVerdict::Accepts)],
+        );
+        let items = out.unwrap().into_items();
+        assert!(items.is_empty(), "PG 18 {text}: {items:?}");
+    }
+}
+
+/// fr1 I3: where libpg_query accepts a statement our grammar did not fully read, one `Info`
+/// note says so (the lint's destructive rules skip statements with syntax errors).
+#[test]
+fn accepted_but_not_fully_read_statements_carry_one_note() {
+    let text = "DELETE FROM customers RETURNING 1::int ARRAY";
+    let (out, _) = with_oracle(
+        pg(),
+        ClientFlavor::Psql,
+        text,
+        vec![(text, PgVerdict::Accepts)],
+    );
+    let items = out.unwrap().into_items();
+    assert_eq!(codes(&items), ["parse.not-fully-checked"], "{items:?}");
+    assert_eq!(items[0].severity, Severity::Info);
+    assert!(text[usize::from(items[0].range.start())..].starts_with("ARRAY"));
+    // Without an answer: our note on what we do not read, never an error.
+    let ds = diags(None, pg(), text);
+    assert!(ds.iter().all(|x| x.severity <= Severity::Info), "{ds:?}");
+    assert!(ds.iter().any(|x| &*x.code == "parse.not-checked"), "{ds:?}");
+    // A statement we read fully: the lint runs, no note.
+    let text = "DELETE FROM customers";
+    let (out, _) = with_oracle(
+        pg(),
+        ClientFlavor::Psql,
+        text,
+        vec![(text, PgVerdict::Accepts)],
+    );
+    assert_eq!(
+        codes(&out.unwrap().into_items()),
+        ["lint.destructive.delete-without-where"]
+    );
+}
+
+/// fr1 minor: MariaDB's (and MySQL's in programs) labelled compound statements are no
+/// unknown heads, nor is the `END …` tail the split leaves.
+#[test]
+fn labelled_compound_statements_are_not_unknown_heads() {
+    for text in [
+        "lbl: BEGIN NOT ATOMIC SELECT 1; END lbl",
+        "lbl: LOOP SELECT 1; END LOOP lbl",
+    ] {
+        let ds = diags(None, mariadb(), text);
+        assert!(
+            ds.iter()
+                .all(|x| !matches!(&*x.code, "parse.unknown-statement" | "parse.not-checked")),
+            "{text}: {ds:?}"
+        );
+    }
+}
+
+/// Every `sql-*` message of the catalogs is a code's (the reverse of
+/// `diagnostics_are_codes_and_args_only`).
+#[test]
+fn every_sql_message_is_a_code() {
+    let known: Vec<String> = sql_ide::diagnostics::CODES
+        .iter()
+        .chain(sql_ide::hover::CODES.iter())
+        .map(|c| fluent_id(c))
+        .collect();
+    for (lang, ftl) in [("en", EN), ("tr", TR)] {
+        let mut seen = 0;
+        for l in ftl.lines() {
+            let Some((id, _)) = l.split_once(" =") else {
+                continue;
+            };
+            if id.starts_with("sql-") && !id.contains(' ') {
+                assert!(known.iter().any(|k| k == id), "{lang}: {id} is no code");
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, known.len(), "{lang}");
+    }
 }

@@ -88,7 +88,7 @@ pub(crate) fn set_statement(p: &mut Parser<'_>) -> StmtKind {
         || (at_word(p, "RESOURCE") && nth_word(p, 1, "GROUP"))
         || (at_word(p, "STATEMENT") && is_mariadb(p))
     {
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
         p.skip_unknown_statement();
         return StmtKind::Unknown;
     }
@@ -165,7 +165,7 @@ fn set_assignment(p: &mut Parser<'_>) {
             p.bump();
             if p.at_kw(kw::DEFAULT) || p.at(K::STRING) {
                 // `COLLATE DEFAULT` / `COLLATE 'name'`: not in the shared node (fail closed).
-                p.err_and_bump(E::UnsupportedFeature);
+                p.err_and_bump(E::NotModelled);
             } else if !super::expr::collation(p) {
                 let q = p.start();
                 q.complete(p, K::QUALIFIED_NAME);
@@ -370,7 +370,7 @@ pub(crate) fn start_statement(p: &mut Parser<'_>) -> StmtKind {
         return StmtKind::Unknown;
     }
     if !p.nth_at_kw(1, kw::TRANSACTION) {
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
         p.skip_unknown_statement();
         return StmtKind::Unknown;
     }
@@ -809,7 +809,7 @@ pub(crate) fn show_statement(p: &mut Parser<'_>) -> StmtKind {
     }
     let refs: Vec<&str> = words.iter().map(String::as_str).collect();
     let Some((_, taken, index)) = match_show_form(&refs) else {
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
         p.skip_unknown_statement();
         return StmtKind::Unknown;
     };
@@ -993,12 +993,12 @@ pub(crate) fn explain_statement(p: &mut Parser<'_>) -> StmtKind {
         o.complete(p, K::EXPLAIN_OPTIONS);
     } else if at_word(p, "EXTENDED") || at_word(p, "PARTITIONS") {
         // MySQL 5.7's / MariaDB's `EXPLAIN EXTENDED|PARTITIONS`: not read (fail closed).
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
         p.skip_unknown_statement();
         return StmtKind::Unknown;
     } else if p.at_kw(kw::FOR) {
         // `EXPLAIN FOR CONNECTION n`: not read.
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
         p.skip_unknown_statement();
         return StmtKind::Unknown;
     }
@@ -1140,7 +1140,7 @@ pub(crate) fn load_statement(p: &mut Parser<'_>) -> StmtKind {
         return StmtKind::Unknown;
     }
     if !p.nth_at_kw(1, kw::DATA) {
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
         p.skip_unknown_statement();
         return StmtKind::Unknown;
     }
@@ -1218,7 +1218,7 @@ pub(crate) fn grant_statement(p: &mut Parser<'_>) -> StmtKind {
     }
     p.bump(); // GRANT
     if at_word(p, "PROXY") {
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
         p.skip_unknown_statement();
         return StmtKind::Unknown;
     }
@@ -1256,7 +1256,7 @@ pub(crate) fn revoke_statement(p: &mut Parser<'_>) -> StmtKind {
     p.bump(); // REVOKE
     if p.at_kw(kw::IF) || at_word(p, "PROXY") {
         // `REVOKE IF EXISTS` (MySQL 8.0.30), `REVOKE PROXY`: not read.
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
         p.skip_unknown_statement();
         return StmtKind::Unknown;
     }
@@ -1525,7 +1525,7 @@ pub(crate) fn execute_statement(p: &mut Parser<'_>) -> StmtKind {
         return StmtKind::Unknown;
     }
     if nth_word(p, 1, "IMMEDIATE") {
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
         p.skip_unknown_statement();
         return StmtKind::Unknown;
     }
@@ -1574,7 +1574,13 @@ pub(crate) fn analyze_statement(p: &mut Parser<'_>) -> StmtKind {
         p.bump();
     }
     if !(p.at_kw(kw::TABLE) || p.at_kw(kw::TABLES)) {
-        p.error(E::UnsupportedFeature);
+        // ## m5-t35-fr1 (R-M5-88): MariaDB's `ANALYZE stmt` is a statement this grammar does
+        // not read; MySQL has none.
+        if is_mariadb(p) {
+            p.error(E::NotModelled);
+        } else {
+            p.error(E::UnsupportedFeature);
+        }
         p.skip_unknown_statement();
         return StmtKind::Unknown;
     }
@@ -1585,8 +1591,9 @@ pub(crate) fn analyze_statement(p: &mut Parser<'_>) -> StmtKind {
         }
     }
     if !(p.at(K::SEMICOLON) || p.at_eof()) {
-        // `UPDATE HISTOGRAM …`, `DROP HISTOGRAM …`, `PERSISTENT FOR …`.
-        p.error(E::UnsupportedFeature);
+        // `UPDATE HISTOGRAM …`, `DROP HISTOGRAM …`, `PERSISTENT FOR …`. ## m5-t35-fr1: not read
+        // (one note; the rest an `ERROR` node without a second error).
+        crate::grammar::core::finish_not_modelled(p);
     }
     finish_statement(p);
     StmtKind::Analyze

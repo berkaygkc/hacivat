@@ -126,7 +126,7 @@ pub fn fluent_id(code: &str) -> String {
 }
 
 /// Every code this module emits besides lint's (`sql_lint::rules::message_args` names those).
-pub const CODES: [&str; 29] = [
+pub const CODES: [&str; 32] = [
     "parse.expected-expression",
     "parse.expected-identifier",
     "parse.expected-keyword",
@@ -158,7 +158,22 @@ pub const CODES: [&str; 29] = [
     // ## m5-t35-r87 (R-M5-87).
     UNKNOWN_STATEMENT_CODE,
     NOT_CHECKED_CODE,
+    // ## m5-t35-fr1 (R-M5-88): sema's `parse.not-modelled` is shown as `parse.not-checked`; it
+    // keeps a message for any caller that meets it raw.
+    VERSION_GATE_CODE,
+    NOT_FULLY_CHECKED_CODE,
+    "parse.not-modelled",
 ];
+
+// ## m5-t35-fr1 ----------------------------------------------------------------------------------
+
+/// `parse.version-gate` (R-M5-88): the construct needs a newer server than the one in force
+/// (`Error`; arguments `product`, `version`).
+pub const VERSION_GATE_CODE: &str = "parse.version-gate";
+/// `parse.not-fully-checked` (fr1 I3): libpg_query accepts the statement but Hacivat's own
+/// reading of it stopped somewhere, so its own checks (the lint's destructive rules among them)
+/// did not all run (`Info`, at the first place ours stopped).
+pub const NOT_FULLY_CHECKED_CODE: &str = "parse.not-fully-checked";
 
 /// The Fluent variable names of a code's message, in the order of the diagnostic's arguments
 /// (the app passes argument `i` as variable `i`); `None` for a code this module does not emit
@@ -169,6 +184,7 @@ pub fn message_args(code: &str) -> Option<&'static [&'static str]> {
         "parse.reserved-word-as-identifier" => &["name"],
         "parse.lex-error" => &["problem"],
         UNKNOWN_STATEMENT_CODE | NOT_CHECKED_CODE => &["word"],
+        VERSION_GATE_CODE => &["product", "version"],
         PG_ORACLE_CODE => &["detail"],
         c if c.starts_with("resolve.missing") && CODES.contains(&c) => &["name"],
         c if c.starts_with("parse.") && CODES.contains(&c) => &[],
@@ -263,7 +279,19 @@ pub fn diagnostics_with(
     let mut own = a.diagnostics(file, span)?;
     own.extend(a.lint(file, span)?);
     let mut buckets: Vec<Vec<Diag>> = vec![Vec::new(); picked.len()];
-    for d in own {
+    let doc = a.text(file)?;
+    for mut d in own {
+        // ## m5-t35-fr1 (R-M5-88): what the grammar does not read is a note on its token, the
+        // same one R-M5-87 gives an unread statement head (one item per token).
+        if &*d.code == "parse.not-modelled" {
+            let word = doc
+                .as_deref()
+                .and_then(|t| t.get(usize::from(d.range.start())..usize::from(d.range.end())))
+                .unwrap_or("");
+            d.code = Arc::from(NOT_CHECKED_CODE);
+            d.severity = Severity::Info;
+            d.args = SmallVec::from_iter([DiagArg::Sql(Arc::from(word))]);
+        }
         let i = picked
             .iter()
             .position(|&s| ranges[s].contains_range(d.range))
@@ -281,7 +309,7 @@ pub fn diagnostics_with(
         _ => None,
     };
     let text = match ask {
-        Some(_) => a.text(file)?,
+        Some(_) => doc,
         None => None,
     };
     let mut stmts = Vec::with_capacity(picked.len());
@@ -369,10 +397,22 @@ fn unread_heads(root: &SyntaxNode, d: &DialectCtx, base: TextSize, out: &mut Vec
             continue;
         };
         let text = word.text();
+        // fr1 minor: a MySQL/MariaDB compound statement's label (`lbl: BEGIN NOT ATOMIC …`,
+        // `lbl: LOOP …`) and the `END …` tail the editor's split may leave of a labelled block
+        // are no statement heads (MariaDB runs compound statements at top level).
+        let labelled = mysql
+            && word
+                .next_token()
+                .into_iter()
+                .flat_map(|t| std::iter::successors(Some(t), |t| t.next_token()))
+                .find(|t| !t.kind().is_trivia())
+                .is_some_and(|t| t.text() == ":");
         if executable
+            || labelled
             || text.starts_with('\\')
             || text.starts_with('.')
-            || (mysql && text.eq_ignore_ascii_case("DELIMITER"))
+            || (mysql
+                && (text.eq_ignore_ascii_case("DELIMITER") || text.eq_ignore_ascii_case("END")))
         {
             continue;
         }
@@ -511,8 +551,14 @@ fn merge_statement(s: StmtFindings) -> StmtDiagnostics {
         oracle,
     } = s;
     let mut items: Vec<Diag> = Vec::with_capacity(own.len() + 1);
+    // fr1 I3: where libpg_query accepts, the first place our own reading stopped.
+    let mut own_stopped: Option<TextRange> = None;
     for mut d in own {
+        let accepts = matches!(oracle, Oracle::Accepts);
         if &*d.code == "parse.not-implemented" {
+            if accepts {
+                own_stopped.get_or_insert(d.range);
+            }
             continue;
         }
         if d.source == DiagSource::Parse && is_limit(&d.code) {
@@ -520,8 +566,19 @@ fn merge_statement(s: StmtFindings) -> StmtDiagnostics {
         }
         let keep = match &oracle {
             Oracle::NotAsked => true,
-            // Our syntax claims are the server grammar's to make; limit notes stay.
-            Oracle::Accepts => d.source != DiagSource::Parse || is_limit(&d.code),
+            // Our syntax claims are the server grammar's to make; limit notes stay, and so do
+            // version gates (fr1 I1: libpg_query reads PostgreSQL 18's grammar, so it accepts
+            // what an older server in force refuses; a gate is only reported for a known older
+            // server).
+            Oracle::Accepts => {
+                let keep = d.source != DiagSource::Parse
+                    || is_limit(&d.code)
+                    || &*d.code == VERSION_GATE_CODE;
+                if !keep {
+                    own_stopped.get_or_insert(d.range);
+                }
+                keep
+            }
             Oracle::Rejects(_) => match d.source {
                 DiagSource::Parse => is_limit(&d.code),
                 DiagSource::Resolve => false,
@@ -535,6 +592,18 @@ fn merge_statement(s: StmtFindings) -> StmtDiagnostics {
     }
     if let Oracle::Rejects(d) = oracle {
         items.push(d);
+    }
+    // fr1 I3: the server's grammar takes the statement, ours did not read all of it: the rules
+    // that skip statements with syntax errors (the destructive lint among them) did not run.
+    if let Some(at) = own_stopped {
+        items.push(Diag {
+            range: at,
+            severity: Severity::Info,
+            source: DiagSource::Parse,
+            code: Arc::from(NOT_FULLY_CHECKED_CODE),
+            args: SmallVec::new(),
+            fixes: SmallVec::new(),
+        });
     }
     // R-M5-85: one source per unknown name.
     let misses: Vec<(TextRange, Option<String>)> = items

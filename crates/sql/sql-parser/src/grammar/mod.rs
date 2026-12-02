@@ -7,11 +7,37 @@
 //! statement's children and answers its kind; `parser::dispatch` opens and closes the node and
 //! takes the `;` (every row keeps its head and kind).
 
-use sql_dialect::DialectId;
-use sql_syntax::StmtKind;
+use smallvec::SmallVec;
+use sql_dialect::{DialectId, ServerVersion};
+use sql_syntax::{DiagArg, StmtKind};
 
 use crate::ParseErrorCode;
 use crate::parser::Parser;
+
+// ## m5-t35-fr1 (R-M5-88, named exception: Task 1a's file)
+/// A version gate at the current token: `VersionGate` with the product and the first version
+/// that has the construct (a known older server).
+pub(crate) fn version_gate(p: &mut Parser<'_>, product: DialectId, at: ServerVersion) {
+    let name = match product {
+        DialectId::Postgres | DialectId::PgWire(_) => "PostgreSQL",
+        DialectId::MySql => "MySQL",
+        DialectId::MariaDb => "MariaDB",
+        DialectId::Sqlite => "SQLite",
+        _ => "",
+    };
+    let version = match product {
+        // PostgreSQL's versions are major numbers from 10 on.
+        DialectId::Postgres | DialectId::PgWire(_) if at.minor == 0 && at.patch == 0 => {
+            at.major.to_string()
+        }
+        _ if at.patch == 0 => format!("{}.{}", at.major, at.minor),
+        _ => format!("{}.{}.{}", at.major, at.minor, at.patch),
+    };
+    p.error_with(
+        ParseErrorCode::VersionGate,
+        SmallVec::from_iter([DiagArg::Sql(name.into()), DiagArg::Sql(version.into())]),
+    );
+}
 
 pub(crate) mod core;
 pub(crate) mod mysql;

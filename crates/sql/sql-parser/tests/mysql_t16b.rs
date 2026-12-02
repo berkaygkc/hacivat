@@ -315,7 +315,7 @@ fn json_table_version_gate() {
     }
     for ctx in [my_at(8, 0, 3), my_at(5, 7, 44), maria_at(10, 5, 99)] {
         rejects_in(text, ctx);
-        assert!(has_error(&tolerant(text, ctx), E::UnsupportedFeature));
+        assert!(has_error(&tolerant(text, ctx), E::VersionGate));
     }
 }
 

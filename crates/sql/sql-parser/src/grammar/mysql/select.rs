@@ -730,8 +730,9 @@ fn json_table(p: &mut Parser<'_>) -> CompletedMarker {
     } else {
         mysql_since(p, 8, 0, 4)
     };
-    if gate == Gate::No {
-        p.error(E::UnsupportedFeature);
+    // ## m5-t35-fr1 (R-M5-88): a known older server is a version gate.
+    if matches!(gate, Gate::No | Gate::Older(..)) {
+        super::apply_gate(p, gate);
     }
     p.bump(); // JSON_TABLE
     let _ = p.nest(|p| {
@@ -839,7 +840,7 @@ fn json_column_type(p: &mut Parser<'_>) {
             .iter()
             .any(|t| p.current_text().eq_ignore_ascii_case(t))
     {
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
     }
     super::ddl::data_type(p);
 }
@@ -1216,8 +1217,10 @@ fn limit_option(p: &mut Parser<'_>) {
 /// MariaDB 10.6+: `OFFSET_CLAUSE { 'OFFSET' Expr ('ROW' | 'ROWS')? }` and `FETCH_CLAUSE {
 /// 'FETCH' ('FIRST' | 'NEXT') Expr? ('ROW' | 'ROWS') ('ONLY' | 'WITH' 'TIES') }`.
 fn offset_fetch(p: &mut Parser<'_>) {
-    if mariadb_since(p, 10, 6, 0) == Gate::No {
-        p.error(E::UnsupportedFeature);
+    // ## m5-t35-fr1 (R-M5-88): a known older server is a version gate.
+    let gate = mariadb_since(p, 10, 6, 0);
+    if matches!(gate, Gate::No | Gate::Older(..)) {
+        super::apply_gate(p, gate);
     }
     if p.at_kw(kw::OFFSET) {
         let m = p.start();

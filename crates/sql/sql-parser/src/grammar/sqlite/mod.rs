@@ -215,7 +215,7 @@ pub(crate) fn version_at_least(p: &Parser<'_>, min: ServerVersion) -> bool {
 pub(crate) fn gate(p: &mut Parser<'_>, min: ServerVersion) {
     match p.ctx().version {
         Some(v) if v >= min => {}
-        Some(_) => p.error(E::UnsupportedFeature),
+        Some(_) => super::version_gate(p, sql_dialect::DialectId::Sqlite, min),
         None => p.flag_classifier_unsupported(),
     }
 }

@@ -216,7 +216,7 @@ fn every_alg11_pg_dml_construct_has_a_golden() {
 // ---------------------------------------------------------------- the plan's cases
 
 /// PG 18's `RETURNING WITH (OLD AS o, NEW AS n)` and the `old`/`new` row references: a known
-/// older server rejects the clause (`UnsupportedFeature`); an unknown version reads both and
+/// older server rejects the clause (`VersionGate`, R-M5-88); an unknown version reads both and
 /// marks them classifier-unsupported (Strict rejects: the references mean another relation
 /// before 18). A PG-wire product's version is not PostgreSQL's (unknown).
 #[test]
@@ -224,9 +224,9 @@ fn returning_old_new_only_from_pg18() {
     let with = "UPDATE t SET a = a + 1 RETURNING WITH (OLD AS o, NEW AS n) o.a, n.a";
     // Server 17: an error (the clause is PG 18's).
     let p = tolerant(with, pg_at(17));
-    assert!(has_error(&p, E::UnsupportedFeature), "{:?}", p.errors);
+    assert!(has_error(&p, E::VersionGate), "{:?}", p.errors);
     assert_eq!(
-        error_text(&p, with, E::UnsupportedFeature).as_deref(),
+        error_text(&p, with, E::VersionGate).as_deref(),
         Some("WITH")
     );
     assert!(validate_strict(&strict(with, pg_at(17)), &pg_at(17)).is_err());

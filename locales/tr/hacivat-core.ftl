@@ -1423,6 +1423,12 @@ sql-parse-unknown-statement = { $word } bu veritabanının bildiği bir ifadeyi 
 # Review: PO
 sql-parse-not-checked = Hacivat { $word } ifadelerini denetlemiyor.
 # Review: PO
+sql-parse-version-gate = Bunun için { $product } { $version } ya da daha yenisi gerekir.
+# Review: PO
+sql-parse-not-modelled = Hacivat ifadenin bu bölümünü denetlemiyor.
+# Review: PO
+sql-parse-not-fully-checked = Hacivat bu ifadenin tamamını okuyamadı, bu yüzden her denetim çalışmadı.
+# Review: PO
 sql-parse-pg-oracle = PostgreSQL ayrıştırıcısı: { $detail }
 # Review: PO
 sql-resolve-missing-relation = { $name } adında bir tablo ya da görünüm yok.
@@ -1516,6 +1522,8 @@ sql-hover-row-key = Anahtar
 sql-hover-row-collation = Harmanlama
 # Review: PO
 sql-hover-row-table = Tablo
+# Review: PO
+sql-hover-row-cte = CTE
 # Review: PO
 sql-hover-row-columns = Sütunlar
 # Review: PO

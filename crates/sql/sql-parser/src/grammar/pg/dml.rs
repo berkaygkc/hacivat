@@ -106,7 +106,7 @@ pub(crate) fn pg_version(p: &Parser<'_>) -> Option<ServerVersion> {
 /// `UnsupportedFeature`; an unknown version reads it (the server decides).
 pub(crate) fn since(p: &mut Parser<'_>, since: ServerVersion) {
     if pg_version(p).is_some_and(|v| v < since) {
-        p.error(E::UnsupportedFeature);
+        crate::grammar::version_gate(p, DialectId::Postgres, since);
     }
 }
 
@@ -115,7 +115,7 @@ pub(crate) fn since(p: &mut Parser<'_>, since: ServerVersion) {
 fn old_new_gate(p: &mut Parser<'_>) {
     match pg_version(p) {
         Some(v) if v >= OLD_NEW_SINCE => {}
-        Some(_) => p.error(E::UnsupportedFeature),
+        Some(_) => crate::grammar::version_gate(p, DialectId::Postgres, OLD_NEW_SINCE),
         None => p.flag_classifier_unsupported(),
     }
 }
@@ -428,7 +428,7 @@ fn dml_target(p: &mut Parser<'_>) {
     let only = p.eat_kw(kw::ONLY);
     if only && p.at(K::L_PAREN) {
         // `ONLY (t)` has no place in the tree (as in `FROM`, Task 13).
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
     }
     relation_name(p);
     if !only && at_op(p, "*") {
@@ -620,12 +620,12 @@ fn merge(p: &mut Parser<'_>) {
     p.expect_kw(kw::INTO);
     let only = p.eat_kw(kw::ONLY);
     if only && p.at(K::L_PAREN) {
-        p.error(E::UnsupportedFeature);
+        p.error(E::NotModelled);
     }
     relation_name(p);
     if at_op(p, "*") {
         // `MERGE INTO t *`: the target is a name in the tree, with no place for `*`.
-        p.err_and_bump(E::UnsupportedFeature);
+        p.err_and_bump(E::NotModelled);
     }
     target_alias(p);
     if p.expect_kw(kw::USING) && from_item(p).is_none() {

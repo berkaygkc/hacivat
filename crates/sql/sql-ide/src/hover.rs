@@ -45,6 +45,9 @@ use crate::completion::context::path_of;
 pub const MAX_SIGNATURES: usize = 5;
 /// The most lines of a comment a card shows.
 pub const MAX_COMMENT_LINES: usize = 3;
+// ## m5-t35-fr1 (minor)
+/// The most characters of one comment line a card shows (a longer one is cut, ending in `…`).
+pub const MAX_COMMENT_LINE_CHARS: usize = 200;
 
 /// What the card is about (its title's code is `hover.title.<word>`, or `hover.missing.<kind>`
 /// / `hover.unknown.<kind>` for an unresolved name).
@@ -201,7 +204,7 @@ pub fn layer_code(layer: SourceLayer) -> &'static str {
 }
 
 /// Every code a card may name besides the diagnostics' (titles, rows, reasons, layers).
-pub const CODES: [&str; 56] = [
+pub const CODES: [&str; 57] = [
     "hover.title.table",
     "hover.title.view",
     "hover.title.materialized-view",
@@ -241,6 +244,8 @@ pub const CODES: [&str; 56] = [
     "hover.row.key",
     "hover.row.collation",
     "hover.row.table",
+    // ## m5-t35-fr1: an alias of a CTE.
+    "hover.row.cte",
     "hover.row.columns",
     "hover.row.estimate",
     "hover.row.ambiguous",
@@ -308,8 +313,21 @@ fn sql_value(s: impl Into<Arc<str>>) -> HoverValue {
     HoverValue::Sql(s.into())
 }
 
-/// The hover at `at` in `file`.
+/// The hover at `at` in `file` (its problems without libpg_query; [`hover_with`]).
 pub fn hover(a: &Analysis, file: FileId, at: TextSize) -> Result<Option<HoverInfo>, Cancelled> {
+    hover_with(a, file, at, None)
+}
+
+// ## m5-t35-fr1 (I4)
+/// The hover at `at` in `file`, its problems aggregated exactly as
+/// [`crate::diagnostics::diagnostics_with`] gives them with the same `pg` (so the card never
+/// disagrees with the squiggles: libpg_query's verdict decides the statement's syntax here too).
+pub fn hover_with(
+    a: &Analysis,
+    file: FileId,
+    at: TextSize,
+    pg: Option<&dyn crate::diagnostics::PgFirstError>,
+) -> Result<Option<HoverInfo>, Cancelled> {
     let Some(idx) = a.statement_at(file, at)? else {
         return Ok(None);
     };
@@ -338,7 +356,7 @@ pub fn hover(a: &Analysis, file: FileId, at: TextSize) -> Result<Option<HoverInf
         Some(name) => cx.name_card(name, at)?,
         None => cx.definition_card(&names, at)?,
     };
-    let problems = problems_at(a, file, at)?;
+    let problems = problems_at(a, file, at, pg)?;
     let fixes: Vec<Fix> = problems
         .iter()
         .flat_map(|p| p.fixes.iter().cloned())
@@ -369,8 +387,13 @@ pub fn hover(a: &Analysis, file: FileId, at: TextSize) -> Result<Option<HoverInf
 
 /// The aggregated diagnostics whose range holds `at` (ends included), most severe first, with
 /// only their `Safe` fixes.
-fn problems_at(a: &Analysis, file: FileId, at: TextSize) -> Result<Vec<Diag>, Cancelled> {
-    let all = crate::diagnostics::diagnostics(a, file, TextRange::empty(at))?;
+fn problems_at(
+    a: &Analysis,
+    file: FileId,
+    at: TextSize,
+    pg: Option<&dyn crate::diagnostics::PgFirstError>,
+) -> Result<Vec<Diag>, Cancelled> {
+    let all = crate::diagnostics::diagnostics_with(a, file, TextRange::empty(at), pg)?.into_items();
     let mut out: Vec<Diag> = all
         .into_iter()
         .filter(|d| d.range.contains_inclusive(at))
@@ -577,7 +600,7 @@ impl Cx<'_> {
                 }
             }
             Resolved::LocalColumn { .. } => {
-                let kind = if self.is_cte_name(&q) {
+                let kind = if self.is_cte_name(&q, range) {
                     HoverKind::Cte
                 } else {
                     HoverKind::DerivedTable
@@ -590,11 +613,20 @@ impl Cx<'_> {
         Ok(Some(card))
     }
 
-    /// Whether the statement defines a CTE spelled `q` (ASCII-caseless; display only).
-    fn is_cte_name(&self, q: &str) -> bool {
+    /// Whether a CTE spelled `q` is in scope at `at` (document offsets): one of a `WITH` clause
+    /// whose query holds `at` (fr1 minor: never a CTE of another query; ASCII-caseless,
+    /// display only).
+    fn is_cte_name(&self, q: &str, at: TextRange) -> bool {
+        let at = at - self.base;
         self.root
             .descendants()
             .filter(|n| n.kind() == SyntaxKind::COMMON_TABLE_EXPR)
+            .filter(|n| {
+                n.parent()
+                    .filter(|w| w.kind() == SyntaxKind::WITH_CLAUSE)
+                    .and_then(|w| w.parent())
+                    .is_some_and(|query| query.text_range().contains_range(at))
+            })
             .filter_map(|n| n.children().find(|c| c.kind() == SyntaxKind::NAME))
             .any(|n| unquoted(&written_text(&n)).eq_ignore_ascii_case(q))
     }
@@ -668,6 +700,10 @@ impl Cx<'_> {
             && let Some(row) = curated_fn(self.d.id, name)
         {
             sigs = curated_sigs(row, name);
+        }
+        // fr1 minor: the forms the call's argument count fits come first (stable).
+        if let Some(n) = call_arg_count(&w.node) {
+            sigs.sort_by_key(|s| !fits(s, n));
         }
         let title = if schema.is_empty() {
             name.clone()
@@ -769,15 +805,16 @@ impl Cx<'_> {
             return Ok(None);
         };
         let written = written_text(&q);
-        let table: Arc<str> = match &name.resolution {
+        // fr1 minor: a CTE target is named as a CTE, never as a table.
+        let (label, target): (&'static str, Arc<str>) = match &name.resolution {
             Lookup::Found(Resolution {
                 target: Resolved::Relation(rel),
                 ..
-            }) => dotted(&rel.schema, &rel.name),
+            }) => ("hover.row.table", dotted(&rel.schema, &rel.name)),
             Lookup::Found(Resolution {
                 target: Resolved::Local { name: n, .. },
                 ..
-            }) => n.clone(),
+            }) => ("hover.row.cte", n.clone()),
             Lookup::Found(_) => return Ok(None),
             Lookup::Missing(_) => {
                 return Ok(Some(self.card(
@@ -799,7 +836,7 @@ impl Cx<'_> {
             return Ok(None);
         };
         let mut card = self.card(range, HoverKind::Alias, alias);
-        card.rows.push(row("hover.row.table", sql_value(table)));
+        card.rows.push(row(label, sql_value(target)));
         card.source_layer = Some(res.layer);
         Ok(Some(card))
     }
@@ -986,12 +1023,53 @@ fn possible_call(q: &SyntaxNode) -> Option<String> {
     Some(format!("{}({})", written_text(f), rel.join(".")))
 }
 
-/// The first [`MAX_COMMENT_LINES`] lines of a comment, verbatim.
+/// How many arguments the call whose name is `q` passes (`None`: not a call, or one with
+/// `DISTINCT`/`ALL`, a star or `VARIADIC` whose count the forms cannot be fitted to).
+fn call_arg_count(q: &SyntaxNode) -> Option<usize> {
+    let call = q.parent().filter(|c| c.kind() == SyntaxKind::CALL_EXPR)?;
+    let list = call.children().find(|c| c.kind() == SyntaxKind::ARG_LIST)?;
+    Some(
+        list.children()
+            .filter(|c| c.kind() == SyntaxKind::ARG)
+            .count(),
+    )
+}
+
+/// Whether a call with `n` arguments fits the form `s` (a name-only form fits nothing).
+fn fits(s: &FnSig, n: usize) -> bool {
+    let Some(args) = &s.args else {
+        return false;
+    };
+    let inputs = args
+        .iter()
+        .filter(|a| matches!(a.mode, ArgMode::In | ArgMode::InOut | ArgMode::Variadic));
+    let required = inputs
+        .clone()
+        .filter(|a| !a.has_default && a.mode != ArgMode::Variadic)
+        .count();
+    let variadic = inputs.clone().any(|a| a.mode == ArgMode::Variadic);
+    let max = inputs.count();
+    n >= required && (variadic || n <= max)
+}
+
+/// The first [`MAX_COMMENT_LINES`] lines of a comment, verbatim, each at most
+/// [`MAX_COMMENT_LINE_CHARS`] characters (fr1 minor: lines end at `\n`, `\r\n`, a lone `\r`,
+/// U+2028 and U+2029; a longer line is cut and ends in `…`).
 fn clip_comment(c: &str) -> Arc<str> {
-    let lines: Vec<&str> = c
-        .split('\n')
-        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+    // `\r\n` is one break.
+    let c = c.replace("\r\n", "\n");
+    let lines: Vec<String> = c
+        .split(['\n', '\r', '\u{2028}', '\u{2029}'])
         .take(MAX_COMMENT_LINES)
+        .map(|l| {
+            if l.chars().count() > MAX_COMMENT_LINE_CHARS {
+                let mut cut: String = l.chars().take(MAX_COMMENT_LINE_CHARS).collect();
+                cut.push('…');
+                cut
+            } else {
+                l.to_owned()
+            }
+        })
         .collect();
     Arc::from(lines.join("\n"))
 }
