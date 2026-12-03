@@ -8207,3 +8207,21 @@ dangerous rows each, MariaDB 1 on every line, all from Task 16b's forms. Named e
   highest frozen one).
 - `switch_false_denials.tsv`'s side is labelled by the old effects: read MySQL 39, MariaDB 45,
   SQLite 16; write MySQL 49, MariaDB 31, SQLite 11 (before T16c).
+
+## m5-t26-fr5 — fix round 5 (the record is ADR 0005 `## m5-t26`, "Fix round 5")
+
+- The Docker read-only proof (`sql-safety/tests/support/read_only_proof.rs`):
+  - refuses `DELETE`/`UPDATE`/`INSERT`/`REPLACE`/`MERGE`/`CALL`/`DO`/`HANDLER`/`LOAD` anywhere,
+    so a data-modifying CTE is refused;
+  - refuses `.NEXTVAL`/`.CURRVAL`/`.LASTVAL`;
+  - lexes under every server mode reading (MySQL and MariaDB `NO_BACKSLASH_ESCAPES` ×
+    `ANSI_QUOTES`; PostgreSQL `standard_conforming_strings`).
+- Kind `Other` counts as an old read kind only because that proof refuses every DML or routine
+  word first.
+- A `reason_refined` row loses a destructive target only with its kind. The remaining targets
+  must be a subset of the old ones.
+- The golden's third header line records its frozen ids (count and FNV-1a 64). The writer
+  refuses rows that disagree with it.
+- Task 45 carry: after the reference is deleted, `old` comes from the golden (no `writes` or
+  `dest_targets`), so `false_denial` rows and `reason_refined` rows with a remaining pattern
+  fail closed.

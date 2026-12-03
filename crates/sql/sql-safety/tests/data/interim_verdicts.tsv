@@ -1,5 +1,6 @@
 # M5 Task 23 (R-M5-26): the interim verdicts, frozen before the sqlparser code move; Task 26 added the kinds, gates and args columns and Task 20's corpora (t20:), computed by the interim path before the switch. Regenerate only with HACIVAT_GOLDEN_WRITE=1 and a reason in ADR 0005.
 id	fnv1a64	class	effects	flags	reasons	destructive	kinds	gates	args	ReadOnly/Human	ReadOnly/AiAgent	ReadOnly/Automation	ReadOnlyPlusExplain/Human	ReadOnlyPlusExplain/AiAgent	ReadOnlyPlusExplain/Automation	ReadWriteDml/Human	ReadWriteDml/AiAgent	ReadWriteDml/Automation	Ddl/Human	Ddl/AiAgent	Ddl/Automation	Admin/Human	Admin/AiAgent	Admin/Automation
+# frozen ids: 7194, fnv1a64 ecc79f0fe741c205
 safe06:pg:P1	b4ce18e0bffe12a3	Write	00000003	0000	DataModifyingCte	NoWhere	Select	DmlUnsafe	-	D	D	D	D	D	D	C:Destructive	D	C:Destructive	C:Destructive	D	C:Destructive	A	D	A
 safe06:pg:P2	843bc804823701cc	Ddl	0000000b	0000	-	-	CreateTable	DdlOther	-	D	D	D	D	D	D	D	D	D	A	A	A	A	A	A
 safe06:pg:P3	e5d1a128dd6598d8	Write	00000003	0008	-	NoWhere	Explain{analyze:true}	DmlUnsafe	-	D	D	D	D	D	D	C:Destructive	D	C:Destructive	C:Destructive	D	C:Destructive	A	D	A

@@ -14,13 +14,15 @@
 #   unchanged; `proof` names `docker_m5_bypass.rs::relaxed_rows_execute_read_only_on_the_server`,
 #   which runs the row in a read-only transaction on every server of its dialect; its `sql` must
 #   pass the allow-shape of `tests/support/read_only_proof.rs`: one lone SELECT/WITH/VALUES/
-#   TABLE/SHOW, no `:=`/INTO/FOR/SET/LOCK, calls only from a read-safe list; the old report must
+#   TABLE/SHOW, no `:=`/INTO/FOR/SET/LOCK, no DML or routine word anywhere, no `.nextval`,
+#   calls only from a read-safe list, under every server lexing mode; the old report must
 #   have denied by doubt alone (reads, no destructive pattern, no write, read kinds) and the new
 #   one be the plain read; only doubt goes) or
 #   `reason_refined` (a SAFE-07 reason removed by resolution, Task 27: `proof` names at least two
 #   existing tests, `<file>.rs::<fn>`, the fresh-catalog test and Task 27's stale-catalog probe;
-#   it may remove only SAFE-07 destructive patterns, the `Destructive` confirmation, and the gate
-#   and decisions that follow from them);
+#   it may remove only SAFE-07 destructive patterns (a target only with its pattern; the
+#   remaining targets a subset of the old), the `Destructive` confirmation, and the gate and
+#   decisions that follow from them);
 # - `evidence`: what the relaxation is and why it is right;
 # - `relaxes`: exactly the weakenings the property names for the case (`live: …`, `golden: …`),
 #   each parsed back structurally; an entry no case needs is refused;

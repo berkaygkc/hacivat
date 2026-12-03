@@ -758,12 +758,18 @@ fn relaxation_errors(
                 })
                 .collect();
             let ai_denied = removed.iter().any(|k| k.denied_for_ai());
+            let removed_names: BTreeSet<String> =
+                removed.iter().map(|k| format!("{k:?}")).collect();
             for (w, p) in &parsed {
                 let ok = match p {
-                    Weakening::Lost(what, _)
-                        if what == "destructive" || what == "destructive targets" =>
-                    {
-                        true
+                    Weakening::Lost(what, _) if what == "destructive" => true,
+                    // ## m5-t26 (fix round 5): a target goes only with its kind's removal; a
+                    // pattern that stays but changes its target is a retarget.
+                    Weakening::Lost(what, list) if what == "destructive targets" => {
+                        list.iter().all(|t| {
+                            t.split_once('@')
+                                .is_some_and(|(k, _)| removed_names.contains(k))
+                        })
                     }
                     Weakening::Lost(what, list) if what == "reasons" => {
                         list.iter().all(|c| SAFE07_REASONS.contains(&c.as_str()))
@@ -789,6 +795,24 @@ fn relaxation_errors(
                     ));
                 }
             }
+            // ## m5-t26 (fix round 5): the patterns that stay keep their targets: the new
+            // targets are a subset of the old. Unknown old targets (a golden row, after Task
+            // 45) prove nothing: fail closed.
+            match (&old.dest_targets, &now.dest_targets) {
+                (Some(o), Some(n)) => {
+                    for t in n.difference(o) {
+                        errors.push(format!(
+                            "{}: a reason_refined row retargets a destructive pattern: {t}",
+                            row.id
+                        ));
+                    }
+                }
+                (_, n) if n.as_ref().is_none_or(|n| !n.is_empty()) => errors.push(format!(
+                    "{}: a reason_refined row's old destructive targets are unknown",
+                    row.id
+                )),
+                _ => {}
+            }
         }
         _ => errors.push(format!("{}: kind {:?}", row.id, row.kind)),
     }
@@ -802,8 +826,7 @@ fn relaxation_errors(
 fn golden_rows() -> BTreeMap<String, (String, Vec<String>)> {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(golden::GOLDEN);
     let text = std::fs::read_to_string(&p).unwrap();
-    text.lines()
-        .skip(2)
+    golden::data_lines(&text)
         .map(|l| {
             let cols: Vec<&str> = l.split('\t').collect();
             (
@@ -1195,11 +1218,56 @@ fn relaxed_admission_refuses_what_the_proofs_cannot_carry() {
             "{sql}: {errors:?}"
         );
     }
+    // Fix round 5: a DML or routine word anywhere, a sequence pseudo-column, and a reading under
+    // a server lexing mode (`NO_BACKSLASH_ESCAPES` ends the string at `\'`).
+    for (dialect, sql) in [
+        ("mysql", "WITH d AS (SELECT 1) DELETE FROM t"),
+        ("mysql", "WITH d AS (SELECT 1) UPDATE t SET a = 1"),
+        (
+            "mysql",
+            "SELECT a FROM t WHERE b IN (SELECT 1) UNION SELECT REPLACE INTO",
+        ),
+        ("mysql", "TABLE t UNION SELECT 1 FROM (DO 1) x"),
+        (
+            "pg",
+            "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
+        ),
+        (
+            "pg",
+            "WITH d AS (INSERT INTO t VALUES (1) RETURNING *) SELECT * FROM d",
+        ),
+        (
+            "pg",
+            "WITH d AS (MERGE INTO t USING u ON true WHEN MATCHED THEN DELETE) SELECT 1",
+        ),
+        ("pg", "SELECT s.nextval FROM t"),
+        ("mariadb", "SELECT s.nextval"),
+        ("mariadb", "SELECT s.NEXTVAL, s.lastval"),
+        ("mariadb", "SELECT `s`.`nextval`"),
+        ("mariadb", "SELECT s.currval FROM dual"),
+        ("mysql", "SELECT 'a\\' , SLEEP(1) -- '"),
+        ("mariadb", "SELECT 'a\\' , SLEEP(1) -- '"),
+        ("pg", "SELECT 'a\\' , pg_sleep(1) -- '"),
+    ] {
+        assert!(
+            read_only_proof::read_only_proof_refusal(dialect, sql).is_some(),
+            "{dialect}: {sql}"
+        );
+    }
+    assert!(
+        admission_errors(&one_row_sql(
+            "read:mysql:1",
+            "WITH d AS (SELECT 1) DELETE FROM t"
+        ))
+        .iter()
+        .any(|e| e.contains("not provable read-only"))
+    );
     for sql in [
         "SELECT a FROM t WHERE b = 1",
         "SELECT COUNT(*), MAX(a) FROM t GROUP BY b",
         "WITH c AS (SELECT a FROM t) SELECT a FROM c",
         "SHOW TABLES",
+        "SELECT 'it''s' FROM t",
     ] {
         assert_eq!(
             read_only_proof::read_only_proof_refusal("mysql", sql),
@@ -1363,6 +1431,85 @@ fn a_relaxation_keeps_its_kinds_shape() {
             "{w}"
         );
     }
+}
+
+/// ## m5-t26 (fix round 5): a `reason_refined` row never retargets a destructive pattern: a lost
+/// target goes only with its kind, and the targets that stay are a subset of the old ones.
+#[test]
+fn a_reason_refined_row_never_retargets_a_destructive_pattern() {
+    let delete = mysql_verdicts("DELETE FROM t", true);
+    assert_eq!(
+        delete.dest_targets,
+        Some(BTreeSet::from(["NoWhere@t".to_string()]))
+    );
+    // `NoWhere@t` → `NoWhere@u`: the kind stays, its target moves.
+    let mut moved = delete.clone();
+    moved.dest_targets = Some(BTreeSet::from(["NoWhere@u".to_string()]));
+    let found = strings(&["live: destructive targets lost [\"NoWhere@t\"]"]);
+    let errors = relaxation_errors(
+        &shape_row("reason_refined", &found),
+        &found,
+        &delete,
+        &moved,
+        &moved,
+    );
+    for why in [
+        "removes only SAFE-07 patterns: live: destructive targets lost",
+        "retargets a destructive pattern: NoWhere@u",
+    ] {
+        assert!(errors.iter().any(|e| e.contains(why)), "{why}: {errors:?}");
+    }
+    // A target added beside the old one: nothing is lost, the new one is still refused.
+    let mut added = delete.clone();
+    added.dest_targets = Some(BTreeSet::from([
+        "NoWhere@t".to_string(),
+        "NoWhere@u".to_string(),
+    ]));
+    let errors = relaxation_errors(
+        &shape_row("reason_refined", &[]),
+        &[],
+        &delete,
+        &added,
+        &added,
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("retargets a destructive pattern: NoWhere@u")),
+        "{errors:?}"
+    );
+    // Old targets unknown (a golden row) while a pattern stays: fail closed.
+    let mut golden_old = delete.clone();
+    golden_old.dest_targets = None;
+    let errors = relaxation_errors(
+        &shape_row("reason_refined", &[]),
+        &[],
+        &golden_old,
+        &delete,
+        &delete,
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("old destructive targets are unknown")),
+        "{errors:?}"
+    );
+    // The kind removed with its target: admitted (the plain read keeps no target).
+    let plain = mysql_verdicts("SELECT 1", false);
+    let found = strings(&[
+        "live: destructive lost [\"NoWhere\"]",
+        "live: destructive targets lost [\"NoWhere@t\"]",
+    ]);
+    assert_eq!(
+        relaxation_errors(
+            &shape_row("reason_refined", &found),
+            &found,
+            &delete,
+            &plain,
+            &plain
+        ),
+        Vec::<String>::new()
+    );
 }
 
 /// ## m5-t26 (fix round 4): reviewer 1's round-3 probes, adopted as negative tests: each now

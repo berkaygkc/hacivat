@@ -36,6 +36,32 @@ use sql_safety::{Actor, ClassifyCtx, Expect, Profile, SafetyReport, Verdict, dec
 /// The golden file, relative to the crate.
 pub const GOLDEN: &str = "tests/data/interim_verdicts.tsv";
 
+/// ## m5-t26 (fix round 5): the golden's third header line, after [`render`]'s two: how many ids
+/// the golden froze and the FNV-1a 64 of them (sorted, each ended by `\n`). The append-only
+/// writer (`second_opinion.rs`) refuses a golden whose rows disagree with it, so a frozen row
+/// deleted by hand is never regenerated.
+pub const FROZEN_PREFIX: &str = "# frozen ids: ";
+
+/// The frozen-id record of `ids`.
+pub fn frozen_record<'a>(ids: impl IntoIterator<Item = &'a str>) -> String {
+    let ids: BTreeSet<&str> = ids.into_iter().collect();
+    let mut joined = String::new();
+    for id in &ids {
+        joined.push_str(id);
+        joined.push('\n');
+    }
+    format!(
+        "{FROZEN_PREFIX}{}, fnv1a64 {:016x}",
+        ids.len(),
+        fnv1a(&joined)
+    )
+}
+
+/// A golden text's row lines: the `#` header lines and the column header skipped.
+pub fn data_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter(|l| !l.starts_with('#')).skip(1)
+}
+
 /// One case: an id unique over every corpus, the text and its context.
 pub struct Case {
     pub id: String,

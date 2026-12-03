@@ -2751,3 +2751,54 @@ below tightens the `relaxed.toml` shape check, and every round-3 probe is now a 
   | write | 49 | 31 | 11 |
 
 - **Nit:** the guard scan also forbids `pg_backend_hooks` in product code.
+
+### Fix round 5 (the minors both approvals of `47fc1fbf` left)
+
+Both reviewers approved `47fc1fbf`. This round closes their minors. Every change tightens a test
+gate; no product code changes. T26 still waits for T16d (R-M5-94).
+
+- **The allow-shape proof refuses DML and routine words anywhere.**
+  - Refused words: `DELETE`, `UPDATE`, `INSERT`, `REPLACE`, `MERGE`, `CALL`, `DO`, `HANDLER`,
+    `LOAD`, wherever they stand. A `WITH` lead no longer hides a data change:
+    - `WITH d AS (SELECT 1) DELETE FROM t`;
+    - PostgreSQL `WITH d AS (DELETE … RETURNING *) SELECT …`.
+  - `REPLACE()` left the read-safe function list. Its word is now refused.
+  - A sequence pseudo-column after a `.` (`.NEXTVAL`, `.CURRVAL`, `.LASTVAL`, quoted or not) is
+    refused, for example MariaDB `SELECT s.nextval`.
+- **The proof reads the statement under every lexing mode the server may use.**
+  - MySQL and MariaDB: `NO_BACKSLASH_ESCAPES` × `ANSI_QUOTES`. PostgreSQL:
+    `standard_conforming_strings` on and off.
+  - The statement must be provable under each, so a row's case modes are covered whatever they
+    are.
+  - Example: `SELECT 'a\' , SLEEP(1) -- '` is one string by default. Under
+    `NO_BACKSLASH_ESCAPES` it is a `SLEEP` call, so it is refused.
+- **Kind `Other` (a statement no parser read) is a read kind for a `false_denial`'s old report
+  only because the allow-shape proof refuses it first.** Every DML or routine first word, and
+  now every such word anywhere, is refused. A row whose statement is not a provable lone read
+  never reaches the kind check. That is the only reason `Other` may stand in `READ_KINDS`.
+- **A `reason_refined` row never retargets a destructive pattern.**
+  - A lost target (`Kind@object`) is admitted only when that kind's removal is in the same
+    row.
+  - The targets that remain must be a subset of the old report's.
+  - If the old targets are unknown (a golden row), the row fails closed.
+  - Test: `a_reason_refined_row_never_retargets_a_destructive_pattern`.
+- **The golden records its frozen ids.**
+  - A third header line `# frozen ids: <count>, fnv1a64 <digest>` records the count and the
+    FNV-1a 64 of the sorted ids (`golden::frozen_record`). The data rows are unchanged:
+    `# frozen ids: 7194, fnv1a64 ecc79f0fe741c205`.
+  - The writer refuses a golden whose rows disagree with the record. That covers a deleted
+    frozen row (a corpus's highest position, or a Task 20 content id whose case is still
+    there), a repeated row, and a row added by hand.
+  - The writer renews the record only over the rows it appends.
+  - The corpus rule (fix round 4) stays as a second line.
+  - A Task 20 row whose case left its corpus stays in the golden as a gone row. A frozen row
+    goes only when its content id is no longer in the corpus, and even then it is kept.
+  - Renewing the record by hand is a golden change this ADR must name.
+- **Carry to Task 45.** Once the reference (`classify_interim_reference`) is deleted, the old
+  report comes from the golden. A golden row has no written-object column (`writes = None`), so
+  every `false_denial` row fails the "denied by doubt" check: it fails closed. Its destructive
+  targets are also unknown (`dest_targets = None`), so a `reason_refined` row with a remaining
+  pattern fails closed too. Task 45 must either:
+  - add those columns to the golden before deleting the reference (an ADR-named golden change,
+    with the frozen-id record renewed); or
+  - accept that `relaxed.toml` admits no row after the deletion.
