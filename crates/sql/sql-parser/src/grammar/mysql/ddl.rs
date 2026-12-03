@@ -1692,9 +1692,12 @@ fn mysql_if_not_exists_gate(p: &mut Parser<'_>) {
 
 /// `… [AGGREGATE] FUNCTION [IF NOT EXISTS] name (params) RETURNS type characteristics body`.
 /// ## m5-t16c: a loadable function, `… [AGGREGATE] FUNCTION [IF NOT EXISTS] name RETURNS
-/// STRING|INTEGER|REAL|DECIMAL SONAME 'lib'` (no parameter list; both servers read it: every
-/// line of Task 20's differential), is `CREATE_FUNCTION_STMT { … RETURNS_CLAUSE 'SONAME'
-/// 'string' }`: it loads a library into the server, a `CreateFunction` like any other.
+/// STRING|INTEGER|REAL|DECIMAL SONAME 'lib'` (no parameter list, a one-part name; both servers
+/// read it: every line of Task 20's differential), is `CREATE_FUNCTION_STMT { … RETURNS_CLAUSE
+/// 'SONAME' 'string' }`. ## m5-t16c-fr1: unlike a stored function it loads native code from a
+/// shared library into the server process: the classifier must read the `SONAME` form as process
+/// execution (`PROCESS_EXEC`), never as a plain schema change (Task 26 owns that classifier
+/// change).
 fn create_function(p: &mut Parser<'_>, definer: bool) {
     let aggregate = p.at_kw(kw::AGGREGATE);
     if aggregate {
@@ -1704,10 +1707,12 @@ fn create_function(p: &mut Parser<'_>, definer: bool) {
     if p.at_kw(kw::IF) {
         opt_if_not_exists(p);
     }
+    let parts = super::name_parts(p, 2);
     object_name(p, 2);
     if p.at_kw(kw::RETURNS) {
-        // No `DEFINER` before a loadable function (the server's grammar has none: Inferred).
-        if definer {
+        // No `DEFINER` before a loadable function (the server's grammar has none: Inferred);
+        // ## m5-t16c-fr1: its name is one part (the server's `udf_tail` takes an `ident`).
+        if definer || parts != 1 {
             p.error(E::UnexpectedToken);
         }
         loadable_function(p);
@@ -1731,7 +1736,10 @@ fn create_function(p: &mut Parser<'_>, definer: bool) {
         p.error(E::ExpectedKeyword);
     }
     routine_options(p);
+    let saved = p.aggregate_function();
+    p.set_aggregate_function(aggregate);
     routine_body(p, StoredProgram::Function);
+    p.set_aggregate_function(saved);
 }
 
 /// ## m5-t16c: a loadable function's `RETURNS STRING|INTEGER|REAL|DECIMAL SONAME 'lib'`, at
@@ -2233,7 +2241,7 @@ fn alter_table_cmd(p: &mut Parser<'_>) -> Option<K> {
     } else if w(p, "FORCE") && matches!(p.nth(1), K::EOF | K::SEMICOLON | K::COMMA) {
         p.bump();
     } else if p.at_kw(kw::ORDER) && p.nth_at_kw(1, kw::BY) {
-        super::select::order_by(p);
+        alter_order_by(p);
     } else if p.at_kw(kw::CONVERT) && p.nth_at_kw(1, kw::TO) {
         p.bump();
         p.bump(); // TO
@@ -2260,6 +2268,37 @@ fn alter_table_cmd(p: &mut Parser<'_>) -> Option<K> {
         return None;
     }
     Some(K::ALTER_TABLE_CMD)
+}
+
+/// ## m5-t16c-fr1: `ALTER TABLE … ORDER BY col [ASC | DESC], …` as an `ORDER_BY_CLAUSE` whose
+/// every `SORT_ITEM` is a column name (`COLUMN_REF { QUALIFIED_NAME }`, at most `db.t.col`):
+/// both servers read `simple_ident_nospvar` items only, never an expression (`ORDER BY f(a)`,
+/// `ORDER BY (SELECT …)` are errors), at `ORDER`.
+fn alter_order_by(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump(); // ORDER
+    p.bump(); // BY
+    loop {
+        let item = p.start();
+        let c = p.start();
+        let named = nth_is_name(p, 0) && !stops_name(p) && p.nth(1) != K::L_PAREN;
+        if named {
+            qualified_name(p, 3, true);
+            c.complete(p, K::COLUMN_REF);
+        } else {
+            c.abandon(p);
+            p.error(E::ExpectedIdentifier);
+            missing_expr(p);
+        }
+        if p.at_kw(kw::ASC) || p.at_kw(kw::DESC) {
+            p.bump();
+        }
+        item.complete(p, K::SORT_ITEM);
+        if !p.eat(K::COMMA) {
+            break;
+        }
+    }
+    m.complete(p, K::ORDER_BY_CLAUSE);
 }
 
 /// ## m5-t16c: a partition list `p, …` (`all`: or `ALL`), each a `NAME_REF`.
@@ -2702,6 +2741,12 @@ pub(crate) fn alter_statement(p: &mut Parser<'_>) -> StmtKind {
             p.bump(); // (
             p.expect(K::R_PAREN, E::UnexpectedToken);
             n.complete(p, K::USER_NAME);
+            // ## m5-t16c-fr1: the server's `user_func` takes `IDENTIFIED BY 'pw' | BY RANDOM
+            // PASSWORD` (then `REPLACE`/`RETAIN`) or `DISCARD OLD PASSWORD` only: no `WITH
+            // plugin` here.
+            if p.at_kw(kw::IDENTIFIED) && !p.nth_at_kw(1, kw::BY) {
+                p.error(E::UnexpectedToken);
+            }
             if p.at_kw(kw::IDENTIFIED) || p.at_kw(kw::DISCARD) {
                 auth_option(p, true);
             } else {

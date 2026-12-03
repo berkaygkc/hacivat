@@ -346,6 +346,13 @@ fn table(p: &mut Parser<'_>) -> CompletedMarker {
 fn table_children(p: &mut Parser<'_>) {
     if is_mariadb(p) {
         p.error(E::UnsupportedFeature);
+    } else {
+        // ## m5-t16c-fr1: the `TABLE` statement is MySQL 8.0.19+ (a version gate on a known
+        // older server; R-M5-88).
+        let gate = mysql_since(p, 8, 0, 19);
+        if matches!(gate, Gate::No | Gate::Older(..)) {
+            super::apply_gate(p, gate);
+        }
     }
     p.bump(); // TABLE
     expect_qualified_name(p, 2);

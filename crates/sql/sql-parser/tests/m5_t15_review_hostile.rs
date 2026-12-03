@@ -39,7 +39,7 @@ fn hint_reader_never_hides_a_set_var_behind_a_backslash() {
 /// grammar reads it, a partition list or an index hint before the second table changes nothing,
 /// and it is an `Update` like any other.
 #[test]
-fn multi_table_update_with_limit_is_rejected_after_partition_or_index_hint() {
+fn multi_table_update_with_limit_after_partition_or_index_hint_is_an_update() {
     for text in [
         "UPDATE t PARTITION (p0), u SET t.a = 1 LIMIT 1",
         "UPDATE t USE INDEX (i), u SET t.a = 1 ORDER BY t.a LIMIT 1",

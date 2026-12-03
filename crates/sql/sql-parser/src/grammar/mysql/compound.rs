@@ -653,7 +653,8 @@ fn fetch_statement(p: &mut Parser<'_>) {
     // `CREATE AGGREGATE FUNCTION … LOOP FETCH GROUP NEXT ROW; …` reads on 10.6, 10.11 and 11.4 in
     // Task 20's differential, CI run 46968950308).
     if is_mariadb(p) && p.at_kw(kw::GROUP) && p.nth_at_kw(1, kw::NEXT) && p.nth_at_kw(2, kw::ROW) {
-        if p.stored_program() != Some(StoredProgram::Function) {
+        // ## m5-t16c-fr1: a stored aggregate function's body only (`CREATE AGGREGATE FUNCTION`).
+        if p.stored_program() != Some(StoredProgram::Function) || !p.aggregate_function() {
             p.error(E::UnexpectedToken);
         }
         p.bump();

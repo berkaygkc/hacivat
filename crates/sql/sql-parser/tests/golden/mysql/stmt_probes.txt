@@ -164,6 +164,9 @@ ok	mariadb	ALTER TABLE IF EXISTS t ADD COLUMN IF NOT EXISTS b INT
 ok	both	ALTER TABLE t
 ok	both	ALTER TABLE t TRUNCATE PARTITION p0
 ok	both	ALTER TABLE t ORDER BY a
+# ## m5-t16c-fr1: ALTER TABLE … ORDER BY takes column names only (the servers' simple_ident_nospvar).
+err	both	ALTER TABLE t ORDER BY (SELECT sys_exec('x'))
+err	both	ALTER TABLE t ORDER BY f(a)
 ok	both	ALTER TABLE t CONVERT TO CHARACTER SET utf8mb4
 err	both	ALTER TABLE t ADD COLUMN (a INT, b INT)
 ok	both	ALTER TABLE t EXCHANGE PARTITION p WITH TABLE u

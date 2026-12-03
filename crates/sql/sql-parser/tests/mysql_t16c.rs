@@ -406,3 +406,59 @@ fn labelled_mariadb_blocks_are_one_statement() {
     let p = tolerant(text, mariadb());
     assert_eq!(p.stmt_kinds, [S::Compound, S::Select]);
 }
+
+// ---------------------------------------------------------------- m5-t16c-fr1
+
+/// ## m5-t16c-fr1 (the hostile review): the forms the first round read too widely.
+#[test]
+fn fix_round_1_narrows_the_new_forms() {
+    // I2: `ALTER TABLE … ORDER BY` takes column names only (`simple_ident_nospvar`).
+    accepts(
+        "ALTER TABLE t ORDER BY a, db.t.b DESC, c ASC",
+        S::AlterTable,
+    );
+    for text in [
+        "ALTER TABLE t ORDER BY (SELECT sys_exec('x'))",
+        "ALTER TABLE t ORDER BY f(a)",
+        "ALTER TABLE t ORDER BY a + 1",
+        "ALTER TABLE t ORDER BY 1",
+        "ALTER TABLE t ORDER BY @v",
+    ] {
+        rejects(text);
+    }
+    // M1: `ALTER USER USER()` takes `IDENTIFIED BY …` or `DISCARD OLD PASSWORD` only.
+    for text in [
+        "ALTER USER USER() IDENTIFIED BY 'x' REPLACE 'y' RETAIN CURRENT PASSWORD",
+        "ALTER USER USER() IDENTIFIED BY RANDOM PASSWORD",
+        "ALTER USER USER() DISCARD OLD PASSWORD",
+    ] {
+        accepts_in(text, mysql(), S::AlterOther);
+    }
+    for text in [
+        "ALTER USER USER() IDENTIFIED WITH caching_sha2_password BY 'x'",
+        "ALTER USER USER() IDENTIFIED WITH caching_sha2_password",
+    ] {
+        rejects_in(text, mysql());
+    }
+    // M2: a loadable function's name is one part.
+    rejects("CREATE FUNCTION db.f RETURNS STRING SONAME 'x'");
+    // M3: `FETCH GROUP NEXT ROW` stands in a stored aggregate function only.
+    accepts_in(
+        "CREATE AGGREGATE FUNCTION f(x INT) RETURNS INT BEGIN LOOP FETCH GROUP NEXT ROW; END LOOP; END",
+        mariadb(),
+        S::CreateFunction,
+    );
+    rejects_in(
+        "CREATE FUNCTION f(x INT) RETURNS INT BEGIN LOOP FETCH GROUP NEXT ROW; END LOOP; END",
+        mariadb(),
+    );
+    // The `TABLE` statement is MySQL 8.0.19+.
+    accepts_in("TABLE t INTO @x", my_at(8, 0, 19), S::Select);
+    for text in [
+        "TABLE t",
+        "TABLE t INTO @x",
+        "SELECT * FROM t UNION TABLE u",
+    ] {
+        rejects_in(text, my_at(8, 0, 18));
+    }
+}

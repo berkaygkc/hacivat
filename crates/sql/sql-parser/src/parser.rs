@@ -253,6 +253,9 @@ pub struct Parser<'t> {
     /// one): a body's `SELECT … INTO` takes local variables (names), and `RETURN` belongs to a
     /// function only.
     stored_program: Option<StoredProgram>,
+    /// ## m5-t16c-fr1: the function body being read is MariaDB's stored aggregate function's
+    /// (`CREATE AGGREGATE FUNCTION f(…) …`): only there does `FETCH GROUP NEXT ROW` stand.
+    aggregate_function: bool,
     /// ## m5-t20-fr2: the next MySQL/MariaDB `INTERVAL expr unit` sits where the server's
     /// grammar has one (the right operand of `+`/`-`, the interval argument of `DATE_ADD` and its
     /// kin); set by that rule, taken by the `INTERVAL` it allows.
@@ -313,6 +316,7 @@ impl<'t> Parser<'t> {
             old_new_refs: false,
             modifying_cte_base: Some(0),
             stored_program: None,
+            aggregate_function: false,
             interval_ok: false,
             odku: false,
             max_events: input
@@ -450,6 +454,17 @@ impl<'t> Parser<'t> {
     /// ## m5-t16: sets it (a routine, trigger or event rule, around its body; restored after).
     pub fn set_stored_program(&mut self, sp: Option<StoredProgram>) {
         self.stored_program = sp;
+    }
+
+    /// ## m5-t16c-fr1: whether the body being read is a stored aggregate function's (see the
+    /// field).
+    pub fn aggregate_function(&self) -> bool {
+        self.aggregate_function
+    }
+
+    /// ## m5-t16c-fr1: sets it (the function rule, around its body; restored after).
+    pub fn set_aggregate_function(&mut self, aggregate: bool) {
+        self.aggregate_function = aggregate;
     }
 
     /// ## m5-t20-fr2: allows the next MySQL/MariaDB `INTERVAL` operand (see the field).

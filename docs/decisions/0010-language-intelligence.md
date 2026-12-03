@@ -8301,4 +8301,49 @@ tests, so they run in every `docker-full` run again); the `HACIVAT_M5_GATE` swit
   46968950308's answers; an exact-set move names its row).
 - **Task 26:** `KILL (subquery)`, loadable functions, `ALTER USER USER()`, MariaDB's top-level
   labelled `BEGIN NOT ATOMIC` (`Compound`) and `ROWS EXAMINED` now reach the classifier as
-  their kinds; the SAFE-06 `M11` row (`CREATE FUNCTION … SONAME`) parses as `CreateFunction`.
+  their kinds. The SAFE-06 `M11` row (`CREATE FUNCTION … SONAME`) parses now: a loadable
+  function loads native code into the server process, so the classifier must read the `SONAME`
+  form as process execution (`PROCESS_EXEC`), never as a plain `CreateFunction` schema change
+  (`## m5-t16c-fr1`; the classifier change is Task 26's).
+
+## m5-t16c-fr1 — review fix round 1 (supersedes the m5-t16c points named below)
+
+(The hostile review of `dedc452d`: REQUEST CHANGES; the trees were faithful and nothing was
+swallowed. Code `src/grammar/mysql/{ddl,select,compound}.rs`, `src/parser.rs` (one field);
+tests `tests/mysql_t16c.rs` (`fix_round_1_narrows_the_new_forms`), `tests/m5_t15_review_hostile.rs`
+(a rename), two probe rows in `stmt_probes.txt`.)
+
+- **I2: `ALTER TABLE … ORDER BY` reads column names only.** Both servers read
+  `simple_ident_nospvar [ASC | DESC], …` there; round 1 read whole expressions (Task 15's
+  `order_by`), so `ALTER TABLE t ORDER BY (SELECT sys_exec('x'))` and `ORDER BY f(a)` were
+  `Ok(AlterTable)` (dangerous-bucket candidates). Now `alter_order_by`: an `ORDER_BY_CLAUSE` whose
+  every `SORT_ITEM` is a `COLUMN_REF { QUALIFIED_NAME }` (at most `db.t.col`) with its direction;
+  anything else is `ExpectedIdentifier`. Probe rows `err both` for both statements (they join the
+  Task 20 corpus; see the rates below).
+- **M1: `ALTER USER USER()`** takes the server's `user_func` options only: `IDENTIFIED BY 'pw' |
+  BY RANDOM PASSWORD` (then `REPLACE`/`RETAIN CURRENT PASSWORD`) or `DISCARD OLD PASSWORD`; an
+  `IDENTIFIED WITH plugin …` is an error.
+- **M2: a loadable function's name is one part** (`udf_tail` takes an `ident`):
+  `CREATE FUNCTION db.f RETURNS STRING SONAME 'x'` is an error.
+- **M3: `FETCH GROUP NEXT ROW`** stands in a stored aggregate function's body only
+  (`Parser::aggregate_function`, set by the function rule around the body of `CREATE AGGREGATE
+  FUNCTION`); in a plain function it is an error.
+- **M4:** the hostile-review test that now asserts acceptance is renamed
+  `multi_table_update_with_limit_after_partition_or_index_hint_is_an_update`.
+- **The `TABLE` statement's version gate** (pre-existing): MySQL 8.0.19+; a known older server is
+  a `VersionGate` at `TABLE` (`TABLE t INTO @x` was `Ok` on 8.0.18).
+- **Loadable functions and the classifier (supersedes `## m5-t16c`'s "a `CreateFunction` like any
+  other").** `CREATE [AGGREGATE] FUNCTION f RETURNS … SONAME 'lib'` loads native code from a
+  shared library into the server process: the classifier must read it as process execution
+  (`PROCESS_EXEC`), never as a plain schema change. The parser keeps the `CreateFunction` kind and
+  the `SONAME` token in the tree; the classifier change is assigned to Task 26 (`sql-safety` is
+  untouched here). `create_function`'s doc says so.
+
+### Rates (recomputed as in `## m5-t16c`)
+
+No pinned listing moves: every corpus statement keeps its verdict on every line, except the two
+new probe statements, assumed refused by the servers (1064: their grammar has no expression
+there) and refused by Strict, so they count as agree-reject (were a server to read one, it would
+enter that line's we-reject listing, never the dangerous bucket). Predicted: mysql80 982 ‰
+(1806/1838), mysql84 982 ‰ (1807/1839), mariadb106 984 ‰ (1798/1827), mariadb1011 984 ‰
+(1798/1827), mariadb114 984 ‰ (1800/1829); dangerous 0 and unexplained 0 on every line.
