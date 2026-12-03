@@ -6,6 +6,8 @@
 mod support;
 
 use std::sync::Arc;
+// ## m5-t39 (named exception): the readers take the document\'s libpg_query oracle.
+use sql_ide::diagnostics::PgFirstError;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -166,7 +168,12 @@ fn a_bind_that_panics_ends_failed(cx: &mut TestAppContext) {
     d.wait_diags(cx, "diagnostics after the failed bind", |x| x.len() == 2);
 }
 
-fn slow_hover(a: &Analysis, f: FileId, _at: TextSize) -> Result<Option<HoverInfo>, Cancelled> {
+fn slow_hover(
+    a: &Analysis,
+    f: FileId,
+    _at: TextSize,
+    _: Option<&dyn PgFirstError>,
+) -> Result<Option<HoverInfo>, Cancelled> {
     // ~40 ms, checking cancellation like a real reader.
     for _ in 0..8 {
         std::thread::sleep(Duration::from_millis(5));

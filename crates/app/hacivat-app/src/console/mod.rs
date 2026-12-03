@@ -17,6 +17,8 @@ pub mod find_bar;
 pub mod format_toast;
 // ## m3b-t01b-seams: the idle-transaction toast (Task 22).
 pub mod idle_toast;
+// ## m5-t39: the language service's diagnostics, hover and execution errors in the editor.
+pub mod lang;
 pub mod registry;
 pub mod status;
 pub mod toolbar;

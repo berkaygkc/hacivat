@@ -730,6 +730,36 @@ impl Analysis {
         })
     }
 
+    // ## m5-t39 (named exception: Task 25's file; the `## m5-t35-fr1` hover carry)
+    /// Statement `idx`'s DML target columns (an INSERT column list, the targets of `SET`
+    /// lists), resolved against the target alone (`sql_resolve::target_columns`), at their
+    /// place in the document, kind `Column`. Not part of [`Analysis::names`] (whose positions
+    /// are the resolver's name positions, one per `resolve` entry) nor of the diagnostics: hover
+    /// reads both lists.
+    pub fn target_names(&self, file: FileId, idx: u32) -> Result<Vec<NameAt>, Cancelled> {
+        let Some(f) = self.file(file) else {
+            return Ok(Vec::new());
+        };
+        self.with(|db| {
+            let Some(range) = Self::range_of(db, f, idx) else {
+                return Vec::new();
+            };
+            if queries::at::stmt_at(db, f, idx).is_none() {
+                return Vec::new();
+            }
+            let scopes = queries::scopes_current(db, f, idx);
+            let ctx = queries::resolve_ctx(queries::at::effects_unknown_at(db, f, idx));
+            sql_resolve::target_columns(&scopes, &ctx)
+                .into_iter()
+                .map(|(r, resolution)| NameAt {
+                    range: r + range.start(),
+                    kind: NameKind::Column,
+                    resolution,
+                })
+                .collect()
+        })
+    }
+
     /// The diagnostics (parse errors and certain misses) of the statements touching `range`, in
     /// document offsets. Each statement is one query boundary: a write stops the pass there.
     pub fn diagnostics(&self, file: FileId, range: TextRange) -> Result<Vec<Diag>, Cancelled> {

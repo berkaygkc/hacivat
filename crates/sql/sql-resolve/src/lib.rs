@@ -40,6 +40,8 @@ pub use effects::ScriptFold;
 pub use facade::{TouchedError, touched_objects_for_text};
 pub use lookup::{CatalogLookup, FnHit, NoCatalog, RelHit, RelationLookup};
 pub use resolve::{NameKind, NamePart, Resolution, Resolved, SourceLayer, resolve_name};
+// ## m5-t39: the DML target columns, resolved (hover).
+pub use resolve::target_columns;
 pub use scope::{LevelId, ScopeTree, SelfContained, build_scopes, is_self_contained};
 pub use shape::{ColumnRef, QueryShape, RangeVar, SelectItem, SelectItemKind, query_shape};
 pub use touched::{

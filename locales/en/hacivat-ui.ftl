@@ -6135,3 +6135,78 @@ hv-settings-lint-suppress-note = A comment -- hacivat-lint: off rule-id turns a 
 hv-settings-lint-sqlite = Missing GROUP BY on SQLite
 # The note under it.
 hv-settings-lint-sqlite-note = SQLite runs a query that names a column outside GROUP BY next to an aggregate and takes the value from any row of the group; the other databases refuse it. Off: the rule says nothing on SQLite.
+
+## m5-t39-diagnostics
+# The SQL editor's diagnostics from the language service and the server (UI-EDIT-18), and the console's Problems tab (R-M5-23).
+# A server error placed on the statement that ran: Hacivat's wrapper around the server's own message, which is shown exactly as the server wrote it.
+# Variables:
+#   $sqlstate (String) - the server's error code, e.g. 42703.
+#   $message (String) - the server's message, verbatim, e.g. column "nope" does not exist.
+hv-diag-server-error = Server error { $sqlstate }: { $message }
+# The same, when the server sent no error code.
+# Variables:
+#   $message (String) - the server's message, verbatim, e.g. near "FRM": syntax error.
+hv-diag-server-error-plain = Server error: { $message }
+# A hint at the start of a statement when the one above it seems to miss its semicolon (both parse alone, together they don't).
+hv-diag-missing-semicolon = A semicolon may be missing before this statement.
+# SQLite reads a double-quoted word that names no column as a text value, so this is a warning rather than an error.
+# Variables:
+#   $name (String) - the word as written, with its quotes, e.g. "nme".
+hv-diag-sqlite-dqs = No column named { $name } exists here. SQLite would read it as the text { $name }; use single quotes for text.
+# A number in the hover card (a row count or a column count), in the format region's digits.
+# Variables:
+#   $n (Number) - the number, e.g. 12345.
+hv-hover-number = { $n }
+# The label of a function's call form in the hover card.
+hv-hover-signature = Signature
+# The Problems tab's title in the console's results area.
+hv-problems-tab = Problems
+# The Problems tab's title with its count badge: the errors and warnings it lists.
+# Variables:
+#   $n (Number) - how many errors and warnings, e.g. 3.
+hv-problems-tab-count = Problems { $n }
+# The accessible name of the Problems list.
+hv-problems-list = Problems in this console's SQL
+# Shown in the Problems tab when nothing is listed.
+hv-problems-empty = No problems in this console's SQL.
+# Shown in the Problems tab when the filters hide every problem.
+hv-problems-filtered = Every problem is hidden by the filters.
+# The Problems tab's filter toggles: how many of each kind are listed, and whether they show.
+# Variables:
+#   $n (Number) - how many errors, e.g. 2.
+hv-problems-errors = { $n ->
+        [one] { $n } error
+       *[other] { $n } errors
+    }
+# Variables:
+#   $n (Number) - how many warnings, e.g. 4.
+hv-problems-warnings = { $n ->
+        [one] { $n } warning
+       *[other] { $n } warnings
+    }
+# Variables:
+#   $n (Number) - how many notes, e.g. 1.
+hv-problems-infos = { $n ->
+        [one] { $n } note
+       *[other] { $n } notes
+    }
+# The last row of the Problems list when there are more problems than the editor draws.
+# Variables:
+#   $n (Number) - how many more, e.g. 12.
+hv-problems-more = { $n } more not listed
+# A group header in the Problems list: the statement the problems are in.
+# Variables:
+#   $n (Number) - the statement's number in the text, from 1, e.g. 2.
+#   $line (Number) - its first line, from 1, e.g. 14.
+hv-problems-statement = Statement { $n } · line { $line }
+# Where a problem is: its line and column, from 1.
+# Variables:
+#   $line (Number) - e.g. 14.
+#   $column (Number) - e.g. 8.
+hv-problems-at = { $line }:{ $column }
+# A problem row's accessible name.
+# Variables:
+#   $text (String) - the problem as the editor says it, e.g. Warning: DELETE without WHERE removes every row of orders.
+#   $line (Number) - its line, from 1.
+#   $column (Number) - its column, from 1.
+hv-problems-row-a11y = { $text }, line { $line }, column { $column }

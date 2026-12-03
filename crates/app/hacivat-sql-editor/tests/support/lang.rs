@@ -5,6 +5,8 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
+// ## m5-t39 (named exception): the readers take the document\'s libpg_query oracle.
+use sql_ide::diagnostics::PgFirstError;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -180,7 +182,12 @@ fn diag(range: TextRange, code: &str, source: DiagSource) -> Diag {
 
 /// A diagnostics reader that reports every `bad` word of the text (semantic stage) and every
 /// `oops` word (parse stage), statements touching `range` only.
-pub fn word_diagnostics(a: &Analysis, f: FileId, range: TextRange) -> Result<Vec<Diag>, Cancelled> {
+pub fn word_diagnostics(
+    a: &Analysis,
+    f: FileId,
+    range: TextRange,
+    _: Option<&dyn PgFirstError>,
+) -> Result<Vec<Diag>, Cancelled> {
     let text = a.text(f)?.unwrap_or_else(|| Arc::from(""));
     let mut out = Vec::new();
     for (word, code, source) in [
@@ -199,7 +206,12 @@ pub fn word_diagnostics(a: &Analysis, f: FileId, range: TextRange) -> Result<Vec
 
 /// A diagnostics reader that reports each name of the statements touching `range` with its
 /// resolution (`name.found`, `name.missing`, `name.unknown`), from `sql-sema` (real).
-pub fn name_diagnostics(a: &Analysis, f: FileId, range: TextRange) -> Result<Vec<Diag>, Cancelled> {
+pub fn name_diagnostics(
+    a: &Analysis,
+    f: FileId,
+    range: TextRange,
+    _: Option<&dyn PgFirstError>,
+) -> Result<Vec<Diag>, Cancelled> {
     let mut out = Vec::new();
     for (i, r) in a.statement_ranges(f)?.into_iter().enumerate() {
         if r.end() < range.start() || range.end() < r.start() {
@@ -218,7 +230,12 @@ pub fn name_diagnostics(a: &Analysis, f: FileId, range: TextRange) -> Result<Vec
 }
 
 /// `sql-sema`'s own diagnostics (parse errors and certain misses; what Task 35 aggregates).
-pub fn sema_diagnostics(a: &Analysis, f: FileId, range: TextRange) -> Result<Vec<Diag>, Cancelled> {
+pub fn sema_diagnostics(
+    a: &Analysis,
+    f: FileId,
+    range: TextRange,
+    _: Option<&dyn PgFirstError>,
+) -> Result<Vec<Diag>, Cancelled> {
     a.diagnostics(f, range)
 }
 
@@ -282,6 +299,7 @@ pub fn parsing_hover(
     a: &Analysis,
     f: FileId,
     at: TextSize,
+    _: Option<&dyn PgFirstError>,
 ) -> Result<Option<sql_ide::HoverInfo>, Cancelled> {
     if let Some(i) = a.statement_at(f, at)? {
         let _ = a.parse(f, i)?;
@@ -304,6 +322,7 @@ pub fn panicking_hover(
     _: &Analysis,
     _: FileId,
     _: TextSize,
+    _: Option<&dyn PgFirstError>,
 ) -> Result<Option<sql_ide::HoverInfo>, Cancelled> {
     panic!("a fake hover reader panics")
 }
@@ -312,6 +331,7 @@ pub fn panicking_diagnostics(
     _: &Analysis,
     _: FileId,
     _: TextRange,
+    _: Option<&dyn PgFirstError>,
 ) -> Result<Vec<Diag>, Cancelled> {
     panic!("a fake diagnostics reader panics")
 }

@@ -69,6 +69,21 @@ pub struct ScopeTree {
     /// (its clauses scanned, its references recorded): a subquery candidate must be one of these
     /// (`subquery`), since references in text the builder never read are not recorded.
     pub(crate) modelled: Vec<TextRange>,
+    // ## m5-t39 (named exception: Task 21's file; the `## m5-t35-fr1` hover carry)
+    /// The DML target columns (an INSERT column list, the targets of every `SET` list), in the
+    /// order the builder met them, each with the scope it resolves in (the target's, never a
+    /// FROM table's): `resolve::target_columns` reads them for hover.
+    pub(crate) targets: Vec<TargetRef>,
+}
+
+// ## m5-t39
+/// A DML target column: the written name's range (a column list name, or a `SET` target's
+/// first part; MySQL's whole, maybe qualified, target), the scope it resolves in, its path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TargetRef {
+    pub range: TextRange,
+    pub scope: u32,
+    pub path: Option<Vec<Ident>>,
 }
 
 /// What kind of block a level is.
@@ -1699,6 +1714,12 @@ impl<'a> Builder<'a> {
     /// Records a column name that resolves in `scope` (an INSERT column, a SET target).
     fn target_column(&mut self, n: &ast::NameRef, scope: u32) {
         let path = self.name_ref(n).map(|i| vec![i]);
+        // ## m5-t39: kept for hover too.
+        self.t.targets.push(TargetRef {
+            range: n.syntax().text_range(),
+            scope,
+            path: path.clone(),
+        });
         self.pending.push(Pending {
             range: n.syntax().text_range(),
             scope,
@@ -1831,6 +1852,20 @@ impl<'a> Builder<'a> {
                             .and_then(|p| self.name_ref(&p))
                             .map(|i| vec![i])
                     };
+                    // ## m5-t39: kept for hover: MySQL's whole (maybe qualified) target, else
+                    // the first part (the column; later parts are field names).
+                    let written = if mysql_like(self.d) {
+                        Some(q.syntax().text_range())
+                    } else {
+                        q.parts().next().map(|p| p.syntax().text_range())
+                    };
+                    if let Some(range) = written {
+                        self.t.targets.push(TargetRef {
+                            range,
+                            scope: target_scope,
+                            path: path.clone(),
+                        });
+                    }
                     self.pending.push(Pending {
                         range: q.syntax().text_range(),
                         scope: target_scope,
@@ -1975,6 +2010,17 @@ impl<'a> Builder<'a> {
         // MySQL's multi-table UPDATE may read a CTE among its tables; PostgreSQL's and
         // SQLite's one target is always a catalog table.
         let (lo, hi) = match u.targets() {
+            // ## m5-t39: MySQL's comma list (`UPDATE t, u SET …`) is several `FromItem`s before
+            // `SET` (`UpdateStmt::target_items`); `targets()` is only the first, so the others
+            // were in no scope and `u.n` was a false certain miss. Every one is a table of the
+            // statement (and may be a `SET` target).
+            Some(_) if mysql_like(self.d) => {
+                let lo = self.item_count(l);
+                for t in u.target_items() {
+                    self.add_from_item(t, l, outer, env);
+                }
+                (lo, self.item_count(l))
+            }
             Some(t) => {
                 let range = t.syntax().text_range();
                 let target_env = if mysql_like(self.d) { env } else { None };

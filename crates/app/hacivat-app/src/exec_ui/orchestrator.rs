@@ -91,6 +91,8 @@ pub fn attach(console: ConsoleId, editor: &Entity<EditorView>, window: &mut Wind
     editor.update(cx, |e, cx| e.set_gutter_run(Some(gate), cx));
     follow_session(console, cx);
     set_display(console, cx);
+    // ## m5-t39 (named line): the language service's diagnostics and hover reach the editor.
+    crate::console::lang::attach(console, editor, cx);
 }
 
 /// Console `console` has a new session (Task 32's rebind, a new connection of its profile): its
@@ -1031,6 +1033,8 @@ fn submit(
             cx,
         );
     });
+    // ## m5-t39 (named line): the units' execution errors are anchored at this version.
+    crate::console::lang::run_started(console, ticket.run, version, cx);
     // The units the console's result tabs show now (Re-run looks them up; Fix round 1, C2).
     let shown: Vec<UnitId> = state
         .results

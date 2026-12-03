@@ -410,16 +410,24 @@ impl ResultsHost {
     pub(crate) fn landing(&self, console: ConsoleId, cx: &App) -> Option<Landing> {
         let tile = self.tiles.get(&console)?;
         let results = tile.results.read(cx);
-        // ## m5-t47b: a console that only explained shows its Plan tab.
-        if !tile.ran && results.tabs().is_empty() && !results.has_plan() {
+        // ## m5-t47b: a console that only explained shows its Plan tab. ## m5-t39: or the
+        // Problems tab it opened.
+        if !tile.ran
+            && results.tabs().is_empty()
+            && !results.has_plan()
+            && results.active() != ActiveResult::Problems
+        {
             return None;
         }
         Some(match results.active() {
-            // ## m5-t01b-seams: Problems is never shown before Task 39 (`set_active` refuses it).
-            ActiveResult::Output | ActiveResult::Problems => Landing::Log {
+            ActiveResult::Output => Landing::Log {
                 focus: tile.log_focus.clone(),
                 list: tile.list.clone(),
             },
+            // ## m5-t39: the Problems list.
+            ActiveResult::Problems => Landing::View(
+                super::problems::existing_focus(console, cx).unwrap_or_else(|| self.focus.clone()),
+            ),
             ActiveResult::Tab(ix) => Landing::View(
                 tile.grid(results, ix)
                     .map_or_else(|| self.focus.clone(), |g| super::views::shown_focus(&g, cx)),
@@ -837,6 +845,11 @@ impl ResultsHost {
         };
         // ## m5-t47b
         let plan = results.read(cx).has_plan();
+        // ## m5-t39 (R-M5-23)
+        let problems = results
+            .read(cx)
+            .has_problems()
+            .then(|| super::problems::tab_title(console, cx));
         let env = Consoles::get(cx, console)
             .and_then(|s| s.profile)
             .and_then(|p| cx.try_global::<ConnectionsModel>()?.get(p))
@@ -856,6 +869,8 @@ impl ResultsHost {
                 unread,
                 // ## m5-t47b
                 plan,
+                // ## m5-t39
+                problems: problems.clone(),
             },
             active,
             strip_width.get(),
@@ -894,6 +909,8 @@ impl ResultsHost {
                 shown,
                 // ## m5-t47b
                 plan,
+                // ## m5-t39
+                problems,
             },
             on_activate,
             Some(on_menu),
@@ -949,9 +966,14 @@ impl ResultsHost {
         // ## m4-t33d-fr1 (ruling R-T33d-5)
         let primary;
         match active {
-            // ## m5-t01b-seams: Problems is never shown before Task 39 (`set_active` refuses
-            // it); until then it would draw the log.
-            ActiveResult::Output | ActiveResult::Problems => {
+            // ## m5-t39 (R-M5-23): the Problems list.
+            ActiveResult::Problems => {
+                self.guard_focus(None, window, cx);
+                let (shown, focus) = super::problems::render(console, window, cx);
+                primary = focus;
+                column = column.child(shown);
+            }
+            ActiveResult::Output => {
                 self.guard_focus(None, window, cx);
                 let tile = self.tiles.get(&console)?;
                 let list = tile.list.clone();
@@ -1340,6 +1362,9 @@ struct StripTexts<'a> {
     // ## m5-t47b
     /// The Plan tab follows Output.
     plan: bool,
+    // ## m5-t39
+    /// The Problems tab's title, when the strip holds it.
+    problems: Option<SharedString>,
 }
 
 /// The laid-out width of `text` (the body style), from `cache` when it was shaped before.
@@ -1383,6 +1408,10 @@ fn strip_fit(
     let mut output_w = TAB_CHROME_PX + TAB_GAP_PX + px(&output);
     if texts.unread {
         output_w += TAB_GAP_PX + TAB_DOT_PX;
+    }
+    // ## m5-t39: and the Problems tab.
+    if let Some(title) = &texts.problems {
+        output_w += TAB_CHROME_PX + TAB_GAP_PX + px(title);
     }
     // ## m5-t47b: the Plan tab stays whole beside Output.
     if texts.plan {
@@ -1626,10 +1655,11 @@ impl Render for ResultsHost {
         };
         self.shown = Some(console);
         self.ensure_tile(console, &results, window, cx);
-        // ## m5-t47b: or holds a plan.
+        // ## m5-t47b: or holds a plan. ## m5-t39: or shows the Problems tab it opened.
         let ran = self.tiles.get(&console).is_some_and(|t| t.ran)
             || !results.read(cx).tabs().is_empty()
-            || results.read(cx).has_plan();
+            || results.read(cx).has_plan()
+            || results.read(cx).active() == ActiveResult::Problems;
         if !ran {
             // A console that never ran keeps the M1 tile.
             self.guard_focus(None, window, cx);

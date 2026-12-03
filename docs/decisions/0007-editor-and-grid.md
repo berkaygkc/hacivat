@@ -3527,3 +3527,29 @@ lines; `hacivat-sql-editor/src/{preview,service}.rs`.)
   (the page's own, its Segmented and Select labels) must have been in view once, and none may
   be cut, ellipsized or out of its card. It found one more: the literal case Select ellipsized
   "Anahtar sözcükler gibi" at 200 px; the Select rows are 236 px now.
+
+## m5-t39 — the Problems tab and the editor's diagnostics from the language service (R-M5-23)
+
+(ADR 0010 `## m5-t39` holds the service side.)
+
+- **The Problems tab** (`results::problems`) sits right after Output (before Plan). It joins the
+  strip the first time the console has an error or a warning, or when Show problems (⇧⌘M /
+  Ctrl+Shift+M, now enabled) opens it, and then stays, so the strip never shifts while typing.
+  Its title carries the count of errors and warnings ("Problems 3", `hv-problems-tab-count`). A
+  console that never ran keeps the M1 tile unless Show problems opened the tab.
+- **The list** shows the editor's drawn diagnostics (hints left out; a syntax error R-M5-13
+  holds is listed once it is drawn), grouped by statement ("Statement 2 · line 14"), with the
+  severity glyph and hue, the message, the rule or SQLSTATE code and line:column; "N more" for
+  what the editor does not draw. Filter toggles per kind with counts (`CheckBox`, toggled). A
+  `uniform_list` of 22 px rows.
+- **Keys** are element-level (the keymap is Task 1b's; `PROBLEMS_CONTEXT` still has no rows):
+  ↑/↓ select, Enter puts the editor's caret at the problem and focuses the editor, F8 / ⇧F8
+  select the next / previous problem (wrapping) and move the editor's caret there while the
+  list keeps the focus. The selection is kept by place and message across updates.
+- **Accessibility:** a `List` ("Problems in this console's SQL"); each row a `ListItem` named
+  "Warning: …, line 2, column 1", the selected one `selected`.
+- **The L2 error style and the squiggle (the `## m5-t24-fr2` carry):** both stay. The red wavy
+  squiggle is painted after the text, over the `text_3` underline, so on the same bytes the
+  squiggle reads on top; the underline is the tree's view (drawn under the same R-M5-13 hold)
+  and the squiggle the aggregated verdict. Residual for Task 44's review: under libpg_query's
+  `Accepts` a grammar gap of ours keeps its quiet underline without a squiggle.

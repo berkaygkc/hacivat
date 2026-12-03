@@ -292,6 +292,10 @@ fn apply(t: &mut Tracker, st: &RunStatus, cx: &mut App) {
                 e.announce(text, cx);
             }
         });
+        // ## m5-t39 (named line): an outcome places (or removes) the unit's execution error.
+        if entry.status.is_final() {
+            crate::console::lang::unit_ended(t.console, entry, cx);
+        }
         if let (UnitStatus::Succeeded(s), Some(results)) = (&entry.status, results.as_ref()) {
             let tab = TabKey {
                 console: t.console.0,

@@ -771,6 +771,45 @@ impl DocSnapshot {
         !self.relexed_at(upto)
     }
 
+    // ## m5-t39 (named addition, controller carry C-M5-5): the band's closing quotes after a
+    // client command, `DELIMITER` or `COPY` data.
+    /// The splitter's own reading of `window` where it lexed again before it
+    /// ([`DocSnapshot::split_reads_lexed_before`] is false there): the tokens from its last
+    /// restart or checkpoint before `window` to a little past `window`'s end, lexed in the
+    /// state the splitter picked up there, and the offset they start at. `None` when the
+    /// splitter never lexed again before `window`'s end (read `lexed` then), when `window`
+    /// starts inside a client command or `COPY` data, when another restart lies inside it
+    /// (the state changes there), or when the lexing would exceed `max_bytes` (a long token
+    /// before the window).
+    pub fn split_lexing(&self, window: TextRange, max_bytes: usize) -> Option<(TextSize, Lexed)> {
+        let end = window.end().min(size(self.text.len()));
+        if !self.relexed_at(end + TextSize::from(1)) {
+            return None;
+        }
+        let (from, state) = self.lex_origin(window.start())?;
+        if self.client_at(window.start()).is_some() || self.in_copy_rows(window.start()) {
+            return None;
+        }
+        let restarts = &self.analysis.restarts;
+        let r = restarts.partition_point(|(p, _)| *p <= window.start());
+        if restarts.get(r).is_some_and(|(p, _)| *p <= end) {
+            return None;
+        }
+        let mut upto = (usize::from(end) + RELEX_WINDOW).min(self.text.len());
+        while !self.text.is_char_boundary(upto) {
+            upto += 1;
+        }
+        let from_b = usize::from(from);
+        if upto.saturating_sub(from_b) > max_bytes {
+            return None;
+        }
+        let piece = &self.text[from_b..upto];
+        Some((
+            from,
+            lex(piece, lexer_for(&self.ctx), self.ctx.modes, &state),
+        ))
+    }
+
     /// The selection `range` split on its own in `mode`, with document offsets (a selection
     /// run as separate statements).
     ///

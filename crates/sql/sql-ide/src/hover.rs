@@ -341,7 +341,10 @@ pub fn hover_with(
     };
     let base = parse.range.start();
     let root = parse.root();
-    let names = a.names(file, idx)?;
+    let mut names = a.names(file, idx)?;
+    // ## m5-t39: and the DML target columns (INSERT column lists, `SET` targets), resolved
+    // against the target table only.
+    names.extend(a.target_names(file, idx)?);
     // fr1 I4: the diagnostics of the statement at `at`, aggregated as the squiggles are.
     let items =
         crate::diagnostics::diagnostics_with(a, file, TextRange::empty(at), pg)?.into_items();
@@ -485,7 +488,19 @@ impl Cx<'_> {
         }?;
         let node = start
             .ancestors()
-            .find(|n| n.kind() == SyntaxKind::QUALIFIED_NAME && n.text_range() == rel)?;
+            .find(|n| n.kind() == SyntaxKind::QUALIFIED_NAME && n.text_range() == rel);
+        // ## m5-t39: a DML target column (`Analysis::target_names`) is a bare `NAME_REF` (an
+        // INSERT column list, a column-list `SET` target, a subscripted target's first part):
+        // one part.
+        let Some(node) = node else {
+            let node = start.ancestors().find(|n| {
+                matches!(n.kind(), SyntaxKind::NAME_REF | SyntaxKind::NAME) && n.text_range() == rel
+            })?;
+            return Some(Written {
+                parts: vec![node.text_range() + self.base],
+                node,
+            });
+        };
         let parts = node
             .children()
             .filter(|n| matches!(n.kind(), SyntaxKind::NAME_REF | SyntaxKind::NAME))

@@ -61,6 +61,30 @@ pub fn spans(doc: &DocSnapshot) -> Vec<StatementSpan> {
         .collect()
 }
 
+// ## m5-t39 (Task 46's wiring)
+/// [`spans`] over refined editor items (`sql_split::refine::Refined::items`): a merged run is
+/// `Heuristic` (it keeps its confidence; R-M3-8), the others as `spans` reads them.
+pub(crate) fn spans_of(doc: &DocSnapshot, items: &[Item]) -> Vec<StatementSpan> {
+    let (editor, exec) = (doc.editor_split(), doc.execution_split());
+    items
+        .iter()
+        .filter_map(Item::statement)
+        .map(|st| {
+            let certain = editor.is_certain(st) && certain_in_execution(exec, st.strict);
+            StatementSpan {
+                smart: range(st.smart),
+                strict: range(st.strict),
+                header: usize::from(st.head.first_token.map_or(st.strict.start(), |t| t.start())),
+                confidence: if certain {
+                    Confidence::Exact
+                } else {
+                    Confidence::Heuristic
+                },
+            }
+        })
+        .collect()
+}
+
 /// `x` is in view of `r` (an empty `r` is a point: the statements holding it, ends included).
 fn in_view(x: &Range<usize>, r: &Range<usize>) -> bool {
     if r.is_empty() {
@@ -122,14 +146,20 @@ fn compute(
         }
         s
     };
+    // ## m5-t39: the version's refined spans once its refinement landed (Task 46's wiring).
+    let refined = sh
+        .syntax()
+        .and_then(|s| s.refined.clone())
+        .filter(|f| (f.version, f.generation) == (a.version, a.generation));
+    let list: &[StatementSpan] = refined.as_ref().map_or(&a.statements, |f| &f.spans);
     let out: Vec<StatementSpan> = if a.version == version {
-        select(&a.statements, &r).cloned().map(demote).collect()
+        select(list, &r).cloned().map(demote).collect()
     } else if a.version > version {
         Vec::new()
     } else {
         sh.with_descs(a.version, version, |descs| {
             let old = descs.iter().rev().fold(r.clone(), |r, d| back_map(r, d));
-            select(&a.statements, &old)
+            select(list, &old)
                 .filter_map(|s| {
                     let mut s = s.clone();
                     for d in descs {

@@ -156,6 +156,11 @@ pub(crate) struct DocShared {
     // ## m5-t36
     /// The language side of the document (the analysis host's file, requests, diagnostics).
     lang: RefCell<Lang>,
+    // ## m5-t39
+    /// libpg_query's diagnostics side of the document (its version and verdicts).
+    pg: Arc<crate::diagnostics::PgShared>,
+    /// A boundary refinement landed since the diagnostics listener was last told.
+    refine_landed: Cell<bool>,
 }
 
 // ## m5-t36
@@ -293,6 +298,9 @@ impl DocShared {
             wants_subqueries: Cell::new(false),
             // ## m5-t36
             lang: RefCell::new(Lang::default()),
+            // ## m5-t39
+            pg: crate::diagnostics::PgShared::new(),
+            refine_landed: Cell::new(false),
         }
     }
 
@@ -374,11 +382,19 @@ impl DocShared {
         } else {
             None
         };
-        let changed = slot.as_ref().is_none_or(|old| {
-            (old.version, old.generation) != (s.version, s.generation)
-                || !Arc::ptr_eq(&old.l2.folds, &s.l2.folds)
-                || visible_l2_differs(&old.l2, &s.l2, self.viewport.borrow().as_ref())
-        });
+        // ## m5-t39: a refinement changes the statements (the cache goes) and the hints (the
+        // diagnostics listener is told).
+        let refined = slot.as_ref().map(|o| o.refined.clone()) != Some(s.refined.clone());
+        if refined {
+            *self.statements.borrow_mut() = None;
+            self.refine_landed.set(true);
+        }
+        let changed = refined
+            || slot.as_ref().is_none_or(|old| {
+                (old.version, old.generation) != (s.version, s.generation)
+                    || !Arc::ptr_eq(&old.l2.folds, &s.l2.folds)
+                    || visible_l2_differs(&old.l2, &s.l2, self.viewport.borrow().as_ref())
+            });
         let version = s.version;
         // The one it replaces is dropped here; its trees go to the pool (`DropOnPool`).
         *slot = Some(s);
@@ -484,6 +500,8 @@ impl DocShared {
     /// Records a change that made `version` (from the editor's previous version).
     fn record(&self, version: u64, desc: &ChangeDesc) {
         let prev = self.editor_version.replace(version);
+        // ## m5-t39: libpg_query's jobs asked at an older version are stale now.
+        self.pg.set_version(version);
         let mut pending = self.pending.borrow_mut();
         if version == prev + 1 {
             pending.push_back((version, desc.clone()));
@@ -679,6 +697,12 @@ pub struct SqlLanguageService {
     resolve_defaults: Cell<ResolveModeSettings>,
     /// What completion reads of the settings.
     completion: RefCell<CompletionConfig>,
+    // ## m5-t39
+    /// Renders hover answers into the editor's card (the app's Fluent); `None`: hovers are
+    /// declined.
+    presenter: RefCell<Option<Rc<dyn crate::diagnostics::Presenter>>>,
+    /// The editor items' boundary refinement runs (`set_refinement`).
+    refine_on: Arc<std::sync::atomic::AtomicBool>,
 }
 
 // ## m5-t36
@@ -752,6 +776,9 @@ impl Default for SqlLanguageService {
             usage: RefCell::new(Rc::new(NoUsage)),
             resolve_defaults: Cell::new(ResolveModeSettings::default()),
             completion: RefCell::new(CompletionConfig::default()),
+            // ## m5-t39
+            presenter: RefCell::new(None),
+            refine_on: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
     }
 }
@@ -1331,6 +1358,79 @@ impl SqlLanguageService {
         }
     }
 
+    // ## m5-t39
+    /// Turns the editor items' boundary refinement (SPLIT-03 steps 4-5) on or off for the
+    /// versions analysed from now on (on by default; the app tests compare Run's answers
+    /// with and without it).
+    #[doc(hidden)]
+    pub fn set_refinement(&self, on: bool) {
+        self.refine_on.store(on, Ordering::Relaxed);
+    }
+
+    // ## m5-t39
+    /// Renders hover answers for the editor's card (the app's Fluent). Until one is set the
+    /// trait's `hover` declines (fail closed).
+    pub fn set_presenter(&self, presenter: Rc<dyn crate::diagnostics::Presenter>) {
+        *self.presenter.borrow_mut() = Some(presenter);
+    }
+
+    // ## m5-t39
+    /// The diagnostics of `doc` at the editor's `version` over the whole text (both stages,
+    /// mapped), `(code, args)` only: what the app renders and pushes into the editor.
+    pub fn all_diagnostics(&self, doc: DocId, version: u64) -> Arc<[Diag]> {
+        let Some(sh) = self.shared_of(doc) else {
+            return Arc::from([]);
+        };
+        if version != sh.editor_version.get() {
+            return Arc::from([]);
+        }
+        sh.mapped_diagnostics(version)
+    }
+
+    /// The confirmed statement boundaries of `doc`'s boundary refinement at the editor's
+    /// `version` (each the start word of a statement that follows one missing its `;`): the
+    /// `MissingSemicolonSuspected` hints (SPLIT-03, Task 46's wiring). Empty until the version's
+    /// refinement landed.
+    pub fn refinement_hints(&self, doc: DocId, version: u64) -> Vec<Range<usize>> {
+        let Some(sh) = self.shared_of(doc) else {
+            return Vec::new();
+        };
+        if version != sh.editor_version.get() {
+            return Vec::new();
+        }
+        sh.syntax()
+            .and_then(|s| s.refined.clone())
+            .filter(|f| f.version == version && f.generation == sh.generation())
+            .map(|f| f.confirmed.clone())
+            .unwrap_or_default()
+    }
+
+    /// Every statement span of `doc` at the editor's `version` (the problems panel's groups),
+    /// without telling the worker a viewport (`statements` does).
+    pub fn all_statements(&self, doc: DocId, version: u64) -> Vec<StatementSpan> {
+        match self.shared_of(doc) {
+            Some(sh) => {
+                // The editor's text length (a range past it would not map back through an
+                // edit that shortened the text).
+                let len = sh
+                    .lang
+                    .borrow()
+                    .buffer
+                    .as_ref()
+                    .map_or(0, |b| b.len_bytes());
+                statements::uncached(&sh, version, 0..len.max(1))
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// The SQL context `doc` is read under (`None` before the console's context is set).
+    pub fn dialect_of(&self, doc: DocId) -> Option<DialectCtx> {
+        let sh = self.shared_of(doc)?;
+        let lang = sh.lang.borrow();
+        lang.opened.as_ref().map(|o| o.ctx)
+    }
+
     /// Asks the completions at `offset` of `doc` at the editor's `version` (immediate lane; a
     /// newer completion request of the document cancels this one). `reply` is called at most
     /// once, from a later task: with the list (at the editor's version, or mapped to it when
@@ -1451,11 +1551,18 @@ impl SqlLanguageService {
         let at = TextSize::from(u32::try_from(offset).unwrap_or(u32::MAX));
         let slot = Slot::new();
         let ticket = Arc::new(Ticket::default());
+        // ## m5-t39
+        let pg = sh.pg.clone();
         host.send(Cmd::Read(Box::new(PointRead {
             file,
             version,
             entry: "hover",
-            read: Box::new(move |a, f| (readers.hover)(a, f, at)),
+            // ## m5-t39: the card's problems with the document's libpg_query verdicts
+            // (`hover_with`, ADR 0010 `## m5-t35-fr1` I4).
+            read: Box::new(move |a, f| {
+                let oracle = pg.at(version);
+                (readers.hover)(a, f, at, Some(&oracle))
+            }),
             slot: slot.clone(),
             ticket: ticket.clone(),
             stats: host.stats.clone(),
@@ -1719,6 +1826,8 @@ fn request_diagnostics(
         file,
         stage,
         read: readers.diagnostics,
+        // ## m5-t39
+        pg: Some(sh.pg.clone()),
         viewport,
         slot: slot.clone(),
         ticket: ticket.clone(),
@@ -2104,6 +2213,8 @@ impl LanguageService for SqlLanguageService {
         let e = docs.entry(doc).or_insert_with(DocEntry::new);
         let sh = &e.shared;
         sh.editor_version.set(snap.version);
+        // ## m5-t39
+        sh.pg.set_version(snap.version);
         sh.doc_ctx.set(ctx);
         sh.pending.borrow_mut().clear();
         *sh.latest.borrow_mut() = None;
@@ -2136,6 +2247,9 @@ impl LanguageService for SqlLanguageService {
             green: host.green().clone(),
             pool: host.pool().clone(),
             wait: Box::new(move |d| executor.timer(d)),
+            // ## m5-t39
+            refine: Some((sh.pg.refine_document(), sh.pg.current())),
+            refine_on: self.refine_on.clone(),
         };
         let analysis = cx.background_executor().spawn(worker::run(
             job_rx,
@@ -2180,6 +2294,16 @@ impl LanguageService for SqlLanguageService {
             while let Some((repaint, ask)) = next_syntax(&mut syntax_results, &weak).await {
                 if let Some(repaint) = repaint {
                     cx.update(|cx| repaint(cx));
+                }
+                // ## m5-t39: a refinement's hints reach the diagnostics listener.
+                let told = weak.upgrade().and_then(|sh| {
+                    sh.refine_landed
+                        .replace(false)
+                        .then(|| sh.lang.borrow().on_diagnostics.clone())
+                        .flatten()
+                });
+                if let Some(told) = told {
+                    cx.update(|cx| told(cx));
                 }
                 // ## m5-t28
                 if let Some(ask) = ask {
@@ -2575,6 +2699,32 @@ impl LanguageService for SqlLanguageService {
     }
 
     // ## m5-t36
+    // ## m5-t39 (the `## m5-t36` carry): the card from `hover_info`, rendered by the app's
+    // presenter.
+    fn hover(
+        &self,
+        doc: DocId,
+        version: u64,
+        offset: usize,
+        reply: hacivat_ui_editor::HoverReply,
+        cx: &mut App,
+    ) -> RequestId {
+        let Some(presenter) = self.presenter.borrow().clone() else {
+            drop(reply);
+            return RequestId::NONE;
+        };
+        self.hover_info(
+            doc,
+            version,
+            offset,
+            Box::new(move |answer: HoverAnswer, cx: &mut App| {
+                let content = presenter.hover(doc, &answer.info, cx);
+                reply(content, cx);
+            }),
+            cx,
+        )
+    }
+
     fn cancel(&self, doc: DocId, id: RequestId) {
         if id == RequestId::NONE {
             return;

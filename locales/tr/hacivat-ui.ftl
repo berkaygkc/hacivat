@@ -5965,3 +5965,41 @@ hv-settings-lint-suppress-note = -- hacivat-lint: off kural-kimliği yorumu bir 
 hv-settings-lint-sqlite = SQLite'ta eksik GROUP BY
 # Review: PO
 hv-settings-lint-sqlite-note = SQLite, bir toplama işlevinin yanında GROUP BY dışındaki bir sütunu adlandıran sorguyu çalıştırır ve değeri grubun herhangi bir satırından alır; diğer veritabanları bunu reddeder. Kapalı: kural SQLite'ta bir şey söylemez.
+
+## m5-t39-diagnostics
+# Review: PO
+hv-diag-server-error = Sunucu hatası { $sqlstate }: { $message }
+# Review: PO
+hv-diag-server-error-plain = Sunucu hatası: { $message }
+# Review: PO
+hv-diag-missing-semicolon = Bu ifadeden önce bir noktalı virgül eksik olabilir.
+# Review: PO
+hv-diag-sqlite-dqs = Burada { $name } adlı bir sütun yok. SQLite bunu { $name } metni olarak okur; metin için tek tırnak kullanın.
+# Review: PO
+hv-hover-number = { $n }
+# Review: PO
+hv-hover-signature = İmza
+# Review: PO
+hv-problems-tab = Sorunlar
+# Review: PO
+hv-problems-tab-count = Sorunlar { $n }
+# Review: PO
+hv-problems-list = Bu konsolun SQL'indeki sorunlar
+# Review: PO
+hv-problems-empty = Bu konsolun SQL'inde sorun yok.
+# Review: PO
+hv-problems-filtered = Süzgeçler tüm sorunları gizliyor.
+# Review: PO
+hv-problems-errors = { $n } hata
+# Review: PO
+hv-problems-warnings = { $n } uyarı
+# Review: PO
+hv-problems-infos = { $n } not
+# Review: PO
+hv-problems-more = { $n } sorun daha listelenmedi
+# Review: PO
+hv-problems-statement = { $n }. ifade · satır { $line }
+# Review: PO
+hv-problems-at = { $line }:{ $column }
+# Review: PO
+hv-problems-row-a11y = { $text }, satır { $line }, sütun { $column }
