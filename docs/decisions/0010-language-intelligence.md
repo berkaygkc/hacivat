@@ -8183,3 +8183,14 @@ dangerous rows each, MariaDB 1 on every line, all from Task 16b's forms. Named e
   `TRUNCATE|DROP PARTITION`, `DISCARD … TABLESPACE` (destructive on the table) and `EXCHANGE
   PARTITION … WITH TABLE u` (writes `u`, destructive on `u`) by their first words. The tests
   wait for Task 16c's grammar (`t16c_forms_are_read_by_our_grammar`, ignored until it merges).
+
+## m5-t26-fr3 — fix round 3 (the decision record is ADR 0005 `## m5-t26`, "Fix round 3")
+
+- **R-M5-94 (read false denials):** `sql-safety/tests/data/switch_false_denials.tsv` has a `side`
+  column (`read` | `write`); the merge gate `no_read_false_denials_remain` (ignored) wants 0 read
+  rows. On m5 before Task 16c: 83 read rows (MySQL 36, MariaDB 31, SQLite 16); Task 16d closes
+  the reads left after Task 16c (46 by the controller's count), each row it reads leaving the file.
+- **Own walk, `Rule::AlterTableCmd`:** MySQL `IMPORT … TABLESPACE` and MariaDB `CONVERT TABLE … TO
+  PARTITION` / `CONVERT PARTITION … TO TABLE` are read by their first words; the `CONVERT` forms
+  wait for a grammar task (no grammar reads them yet; denied until then).
+- **The golden writer is append-only** (missing `t20:` rows only).

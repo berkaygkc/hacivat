@@ -64,35 +64,86 @@ fn denied_everywhere(r: &SafetyReport) -> bool {
 // ## m5-t26 (named exception): since the switch `classify` is not the interim path; the
 // golden is the interim reference's (`classify_interim_reference`, the pre-switch
 // orchestration), so a regeneration can never write a post-switch verdict.
+// ## m5-t26 (fix round 3, review 1): the writer is append-only. `HACIVAT_GOLDEN_WRITE=1` adds
+// only the rows whose id the golden lacks (a statement a grammar task added to Task 20's corpora)
+// and refuses to run when an existing row would change; rows are compared by id, so appended
+// rows sit after the frozen ones.
 #[test]
 fn interim_verdicts_unchanged_after_the_move() {
+    use std::collections::{BTreeMap, BTreeSet};
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(golden::GOLDEN);
     let live = golden::render(sql_safety::classify_interim_reference);
-    if std::env::var_os("HACIVAT_GOLDEN_WRITE").is_some() {
-        std::fs::write(&path, &live).unwrap();
-    }
-    let frozen = std::fs::read_to_string(&path).unwrap_or_default();
-    if frozen != live {
-        let diff: Vec<String> = frozen
-            .lines()
-            .zip(live.lines())
-            .filter(|(a, b)| a != b)
+    let rows = |text: &str| -> Vec<(String, String)> {
+        text.lines()
+            .skip(2)
+            .map(|l| (l.split('\t').next().unwrap().to_string(), l.to_string()))
+            .collect()
+    };
+    let read = || std::fs::read_to_string(&path).unwrap_or_default();
+    let frozen_text = read();
+    let frozen: BTreeMap<String, String> = rows(&frozen_text).into_iter().collect();
+    let live_rows = rows(&live);
+    let changed: Vec<String> = live_rows
+        .iter()
+        .filter_map(|(id, l)| match frozen.get(id) {
+            Some(f) if f != l => Some(format!("golden: {f}\n  live: {l}")),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "the live path differs from the frozen golden in {} rows (the writer never changes a \
+         row):\n{}",
+        changed.len(),
+        changed
+            .iter()
             .take(20)
-            .map(|(a, b)| format!("golden: {a}\n  live: {b}"))
-            .collect();
-        panic!(
-            "the live path differs from the frozen golden ({} vs {} lines):\n{}",
-            frozen.lines().count(),
-            live.lines().count(),
-            diff.join("\n")
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let missing: Vec<&(String, String)> = live_rows
+        .iter()
+        .filter(|(id, _)| !frozen.contains_key(id))
+        .collect();
+    if std::env::var_os("HACIVAT_GOLDEN_WRITE").is_some() && !missing.is_empty() {
+        let mut text = frozen_text.clone();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        for (_, l) in &missing {
+            text.push_str(l);
+            text.push('\n');
+        }
+        std::fs::write(&path, text).unwrap();
+    } else {
+        assert!(
+            missing.is_empty(),
+            "{} cases have no golden row: append them with HACIVAT_GOLDEN_WRITE=1 (it adds \
+             missing rows only): {:?}",
+            missing.len(),
+            missing
+                .iter()
+                .take(10)
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
         );
     }
-    // Every corpus is there, and the ids are unique.
-    let ids: std::collections::BTreeSet<&str> = live
-        .lines()
-        .skip(2)
-        .map(|l| l.split('\t').next().unwrap())
+    // The header is the frozen one; a row whose case is gone is only one of Task 20's content
+    // ids (a grammar task edited its statement).
+    let frozen_text = read();
+    assert_eq!(
+        frozen_text.lines().take(2).collect::<Vec<_>>(),
+        live.lines().take(2).collect::<Vec<_>>()
+    );
+    let ids: BTreeSet<&str> = live_rows.iter().map(|(id, _)| id.as_str()).collect();
+    let gone: Vec<String> = rows(&frozen_text)
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| !ids.contains(id.as_str()))
         .collect();
+    assert!(gone.iter().all(|id| id.starts_with("t20:")), "{gone:?}");
+    // Every corpus is there, and the ids are unique.
     assert_eq!(ids.len(), live.lines().count() - 2);
     // ## m5-t26: Task 20's parse corpora (`t20:`), on every dialect of the family.
     for prefix in [

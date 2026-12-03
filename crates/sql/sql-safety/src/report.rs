@@ -229,8 +229,9 @@ pub struct SafetyReport {
     // ## m5-t26: R-M5-6 (ADR 0005 `## m5-t26`).
     /// PostgreSQL and the PG-wire flavours: the statements libpg_query (the authority) read
     /// whose kind our Strict cross-check could not read (`UNKNOWN_STMT`, a Strict refusal, a
-    /// kind without an own-kinds row), by range: what the audit record keeps of our parser's
-    /// gaps. On PostgreSQL never a denial on its own (R-M5-6); on a PG-wire flavour the item is
+    /// kind without an own-kinds row), by range. Carry to M8: the audit record is to keep it (no
+    /// audit record reads it yet). On PostgreSQL never a denial on its own (R-M5-6); on a
+    /// PG-wire flavour the item is
     /// also `Unknown` with `ParseError` (R-M5-92). Empty on every other dialect (there our
     /// failure denies, R-M5-7).
     pub own_parser_gap: Vec<TextRange>,

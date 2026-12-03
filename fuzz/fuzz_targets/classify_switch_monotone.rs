@@ -37,6 +37,48 @@ fn codes(r: &SafetyReport) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
+// ## m5-t26 (fix round 3): the reason arguments, each destructive pattern's kind and target, and
+// the written objects, compared too.
+fn args(r: &SafetyReport) -> std::collections::BTreeSet<String> {
+    r.items
+        .iter()
+        .flat_map(|i| i.reasons.iter())
+        .chain(r.pre_decision.iter().flatten())
+        .filter_map(|x| x.arg.as_deref().map(|a| format!("{:?}={a}", x.code)))
+        .collect()
+}
+
+fn name(o: &sql_safety::ObjectRef) -> String {
+    o.name
+        .parts
+        .iter()
+        .map(|p| p.text.to_string())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn destructive(r: &SafetyReport) -> std::collections::BTreeSet<String> {
+    r.items
+        .iter()
+        .flat_map(|i| i.destructive.iter())
+        .map(|d| {
+            format!(
+                "{:?}@{}",
+                d.kind,
+                d.target.as_ref().map_or("-".into(), name)
+            )
+        })
+        .collect()
+}
+
+fn writes(r: &SafetyReport) -> std::collections::BTreeSet<String> {
+    r.items
+        .iter()
+        .flat_map(|i| i.touched.writes.iter())
+        .map(name)
+        .collect()
+}
+
 fn rank(v: &Verdict) -> (u8, std::collections::BTreeSet<String>) {
     match v {
         Verdict::Allow => (0, Default::default()),
@@ -48,6 +90,8 @@ fn rank(v: &Verdict) -> (u8, std::collections::BTreeSet<String>) {
 fn check(text: &str) {
     for d in [
         DialectId::Postgres,
+        // ## m5-t26 (fix round 3): a PG-wire flavour (R-M5-92: our gap denies there).
+        DialectId::PgWire(sql_dialect::PgWireFlavor::Redshift),
         DialectId::MySql,
         DialectId::MariaDb,
         DialectId::Sqlite,
@@ -78,6 +122,15 @@ fn check(text: &str) {
                 );
                 let (oc, nc) = (codes(&old), codes(&new));
                 assert!(oc.is_subset(&nc), "{d:?}: reasons {oc:?} → {nc:?}");
+                let (oa, na) = (args(&old), args(&new));
+                assert!(oa.is_subset(&na), "{d:?}: reason args {oa:?} → {na:?}");
+                // Items only when the new report has them (a pre-decided report denies).
+                if !new.items.is_empty() {
+                    let (od, nd) = (destructive(&old), destructive(&new));
+                    assert!(od.is_subset(&nd), "{d:?}: destructive {od:?} → {nd:?}");
+                    let (ow, nw) = (writes(&old), writes(&new));
+                    assert!(ow.is_subset(&nw), "{d:?}: writes {ow:?} → {nw:?}");
+                }
                 for p in PROFILES {
                     for a in ACTORS {
                         let (o, n) = (

@@ -1101,7 +1101,15 @@ fn taint_after_context_changes(sql: &str, items: &mut [StmtReport], dialect: Dia
 /// program is external I/O or process execution, `FROM` a write) is `Unknown`: `alg/13` S-12
 /// denies it in query tools, whose exports have their own path.
 fn copy_to_client(item: &mut StmtReport, plan: Plan) {
-    if plan.is_pg() && item.kind == StmtKind::Copy && class_of(item.effects) == CoarseClass::Read {
+    // ## m5-t26 (fix round 3): read without the `UNKNOWN` a cross-check may have added (a
+    // PG-wire gap, R-M5-92), so the `COPY` reason is never lost when the item is `Unknown`
+    // for another reason too. The interim reference keeps the pre-switch rule exactly.
+    let known = item.effects.difference(EffectSet::UNKNOWN);
+    let reads = class_of(item.effects) == CoarseClass::Read
+        || (plan == Plan::PgWithCrossCheck
+            && !known.is_empty()
+            && class_of(known) == CoarseClass::Read);
+    if plan.is_pg() && item.kind == StmtKind::Copy && reads {
         doubt(item, ReasonCode::EffectsUnknown, Some("COPY TO STDOUT"));
     }
 }

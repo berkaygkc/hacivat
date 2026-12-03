@@ -808,6 +808,49 @@ fn key(s: &Stmt) -> String {
     format!("{}\t{:?}\t{:016x}", s.source, s.dialect, hash(&s.sql))
 }
 
+// ## m5-t26 (fix round 3, review 1): the switched twin of
+// `ddl_effects_never_change_the_verdict`. On the switched `classify`, the catalog effects
+// (`StmtReport.ddl`) feed no verdict: every corpus statement decides the same in all 15
+// `Profile` × `Actor` cells, and every item has the same gate class, with `ddl` cleared.
+#[test]
+fn ddl_effects_never_change_the_switched_verdict() {
+    use sql_safety::{Actor, Profile, decide, gate_class};
+    let stmts = existing_corpora();
+    assert!(stmts.len() > 3000, "{} statements", stmts.len());
+    let mut diffs = Vec::new();
+    for s in &stmts {
+        let r = classify(&s.sql, &ctx(s.dialect));
+        let mut bare = r.clone();
+        for item in &mut bare.items {
+            item.ddl.clear();
+        }
+        for p in [
+            Profile::ReadOnly,
+            Profile::ReadOnlyPlusExplain,
+            Profile::ReadWriteDml,
+            Profile::Ddl,
+            Profile::Admin,
+        ] {
+            for a in [Actor::Human, Actor::AiAgent, Actor::Automation] {
+                if decide(&r, p, a).verdict != decide(&bare, p, a).verdict {
+                    diffs.push(format!("{} {p:?}/{a:?}: {}", key(s), s.sql));
+                }
+            }
+        }
+        for (x, y) in r.items.iter().zip(&bare.items) {
+            if gate_class(x) != gate_class(y) {
+                diffs.push(format!("{} gate: {}", key(s), s.sql));
+            }
+        }
+    }
+    assert!(
+        diffs.is_empty(),
+        "{} verdicts depend on ddl:\n{}",
+        diffs.len(),
+        diffs.join("\n")
+    );
+}
+
 // ## m5-t26 (named exception): the golden holds the pre-Task-6 reports of the pre-switch
 // classifier, so it is compared with the interim reference (`classify_interim_reference`, the
 // same orchestration and plan); the switch's own changes are `switch_props.rs`'s (monotone).

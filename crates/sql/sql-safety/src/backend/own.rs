@@ -276,15 +276,19 @@ fn analyse_view(
         acc.doubt(ReasonCode::ParserDisagreement, whole);
     }
     let kind = own_kind.or(acc.kind).or(second.kind);
-    // ## m5-t26: a destructive pattern both walks name (same kind, same target) counts once, so
-    // a production confirmation never asks twice for one object.
+    // ## m5-t26: a destructive pattern both walks name (same kind, the same known target, and
+    // overlapping ranges: the same place in the view) counts once, so a production
+    // confirmation never asks twice for one object. A pattern without a target is never merged
+    // (fix round 3: two unnamed patterns may be two objects).
     let mut own = own;
     own.destructive.retain(|d| {
-        !second
-            .acc
-            .destructive
-            .iter()
-            .any(|s| s.kind == d.kind && s.target == d.target)
+        !second.acc.destructive.iter().any(|s| {
+            s.kind == d.kind
+                && d.target.is_some()
+                && s.target == d.target
+                && s.range.start() < d.range.end()
+                && d.range.start() < s.range.end()
+        })
     });
     acc.absorb(own);
     acc.absorb(second.acc);
@@ -427,6 +431,8 @@ fn second_reading(view: &str, lexed: &Lexed, t: &Toks<'_>, ctx: &ClassifyCtx, de
     {
         // MariaDB's `ANALYZE <dml>` runs its statement: the inner statement's opinion.
         if let Some(inner) = inner_second(view, t.start(1), ctx, depth) {
+            // ## m5-t26 (fix round 3): both token checks hold, the outer view's and the inner's.
+            let agreement = agreement.and(inner.agreement);
             return Second { agreement, ..inner };
         }
     }
@@ -882,7 +888,9 @@ pub(crate) enum Rule {
     // ## m5-t26 (T16c hostile review)
     /// A MySQL/MariaDB `ALTER TABLE` subcommand that names no column: `TRUNCATE PARTITION`,
     /// `DROP PARTITION` and `DISCARD [PARTITION …] TABLESPACE` destroy the table's data;
-    /// `EXCHANGE PARTITION p WITH TABLE u` replaces `u`'s rows (a write of `u`).
+    /// `EXCHANGE PARTITION p WITH TABLE u` replaces `u`'s rows (a write of `u`); (fix round 3)
+    /// `IMPORT … TABLESPACE` reads a server file into `t`, MariaDB `CONVERT TABLE u TO
+    /// PARTITION` drops `u`, `CONVERT PARTITION p TO TABLE u` writes `t` and `u`.
     AlterTableCmd,
     /// `SET PASSWORD …`: changes an account.
     Password,
@@ -1262,6 +1270,47 @@ impl<'c, 'a> OwnWalk<'c, 'a> {
                 range,
                 target: other,
             });
+            return;
+        } else if is(0, "IMPORT") && has_word(node, &["TABLESPACE"]) {
+            // ## m5-t26 (fix round 3): MySQL reads the table's data back from a file the server
+            // holds: external I/O and a write of `t`.
+            if let Some(t) = &altered {
+                self.acc.touched.writes.push(t.clone());
+            }
+            self.acc.add(
+                EffectSet::EXTERNAL_IO,
+                ReasonCode::ExternalFile,
+                Some(range),
+            );
+            self.acc
+                .add(EffectSet::WRITE_DATA, ReasonCode::WriteData, Some(range));
+            return;
+        } else if is(0, "CONVERT") && is(1, "TABLE") {
+            // ## m5-t26 (fix round 3): MariaDB `CONVERT TABLE u TO PARTITION p …` moves `u`
+            // into `t` and drops the table `u`.
+            let other = table(node);
+            if let Some(o) = &other {
+                self.acc.touched.writes.push(o.clone());
+            }
+            if let Some(t) = &altered {
+                self.acc.touched.writes.push(t.clone());
+            }
+            self.acc
+                .add(EffectSet::WRITE_DATA, ReasonCode::WriteData, Some(range));
+            self.acc.destructive.push(DestructiveReason {
+                kind: D::Drop { cascade: false },
+                range,
+                target: other,
+            });
+            return;
+        } else if is(0, "CONVERT") && is(1, "PARTITION") {
+            // ## m5-t26 (fix round 3): MariaDB `CONVERT PARTITION p TO TABLE u` moves the
+            // partition's rows out of `t` into a new table `u`: a write of both.
+            for o in [table(node), altered.clone()].into_iter().flatten() {
+                self.acc.touched.writes.push(o);
+            }
+            self.acc
+                .add(EffectSet::WRITE_DATA, ReasonCode::WriteData, Some(range));
             return;
         } else {
             return;

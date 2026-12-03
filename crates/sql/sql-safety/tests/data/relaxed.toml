@@ -12,13 +12,18 @@
 #   exactly (the Docker leg runs it from here; `fnv1a64` is its hash);
 # - `kind`: `false_denial` (the interim path denied a statement the server runs read-only and
 #   unchanged; `proof` names `docker_m5_bypass.rs::relaxed_rows_execute_read_only_on_the_server`,
-#   which runs the row in a read-only transaction on every server of its dialect) or
-#   `reason_refined` (a SAFE-07 reason removed by resolution, Task 27: `proof` names the
-#   fresh-catalog test and Task 27's stale-catalog probe);
+#   which runs the row in a read-only transaction on every server of its dialect; its `sql`
+#   holds no `SET`, `INTO OUTFILE|DUMPFILE|@var`, `COPY … TO`, `SLEEP`, `GET_LOCK`, `dblink*`,
+#   temporary table, `LOAD_FILE` or `pg_read_*`; it may relax only to the plain-read report:
+#   class Read, no flags, no destructive pattern, the plain read's 15 decisions) or
+#   `reason_refined` (a SAFE-07 reason removed by resolution, Task 27: `proof` names at least two
+#   existing tests, `<file>.rs::<fn>`, the fresh-catalog test and Task 27's stale-catalog probe;
+#   it may remove only SAFE-07 destructive patterns and the `Destructive` confirmation);
 # - `evidence`: what the relaxation is and why it is right;
 # - `relaxes`: exactly the weakenings the property names for the case (`live: …`, `golden: …`);
-# - `second_review`: `pending` until Task 26's second independent reviewer approves the row
-#   (`approved <who> <date>`);
+#   an entry no case needs is refused;
+# - `second_review`: `approved <who> <YYYY-MM-DD>`, given by Task 26's second independent
+#   reviewer (fix round 3: `pending` is refused, so only approved rows are honoured);
 # - `po_list = true`: every row is on the gate's PO list (Task 45).
 #
 # Why the switch alone admits nothing: R-M5-7 keeps the sqlparser second opinion and the
@@ -37,6 +42,6 @@
 # evidence = "…"
 # proof = ["docker_m5_bypass.rs::relaxed_rows_execute_read_only_on_the_server"]
 # relaxes = ["live: class Unknown → Read", "golden: class Unknown → Read"]
-# second_review = "pending"
+# second_review = "approved <who> 2026-12-03"
 # po_list = true
 version = 1

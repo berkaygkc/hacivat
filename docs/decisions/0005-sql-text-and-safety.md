@@ -2393,8 +2393,9 @@ bytes after libpg_query's report is built). The spec conflict, as R-M5-6 names i
 
 This switch follows PARSE-01: two known kinds that differ → `Unknown` + `ParserDisagreement`
 (every profile, admin included); our gap (a Strict refusal, `UNKNOWN_STMT`, a kind without an
-own-kinds row) is recorded in the new `SafetyReport.own_parser_gap` (the statement ranges; it
-reaches the audit record and later Karagöz's) and is never a denial. Only a kind libpg_query read
+own-kinds row) is recorded in the new `SafetyReport.own_parser_gap` (the statement ranges;
+carry to M8: the audit record is to keep it, later Karagöz's too; nothing reads it yet) and is
+never a denial. Only a kind libpg_query read
 (a statement-table row) is checked. `Agree` changes nothing: the PG report equals the
 reference's but for `backends` and `own_parser_gap` (`pg_cross_check_through_classify`,
 `pg_cross_check_agrees_on_the_t14b_carries`). **PG-wire flavours** take the same rule (they
@@ -2550,8 +2551,9 @@ parses with our parser only).
 
 - **Task 16c / R-M5-75:** close `switch_false_denials.tsv`'s MySQL and MariaDB rows (and
   `SWITCH_ADDED_REASONS`' where the parse error goes) before this task merges; after merging,
-  regenerate the golden's `t20:` rows with `HACIVAT_GOLDEN_WRITE=1` (the writer is the reference,
-  never `classify`) if Task 16c added or edited corpus statements; MariaDB `ANALYZE <dml>`/
+  add the missing `t20:` rows only, with `HACIVAT_GOLDEN_WRITE=1` (fix round 3: the writer is the
+  reference, never `classify`, and append-only: it refuses to change an existing row) if Task 16c
+  added or edited corpus statements; MariaDB `ANALYZE <dml>`/
   `RETURNING` as above.
 - **SQLite grammar owner:** the 27 SQLite rows of `switch_false_denials.tsv` and `OWN_GAPS_OPAQUE`.
 - **Task 27:** `reason_refined` rows go through `relaxed.toml`'s admission and the second review.
@@ -2625,3 +2627,68 @@ Task 16c) refuses these forms, so each is our Strict refusal and denied in every
 `t16c_forms_are_read_by_our_grammar` (`#[ignore = "T16c: …"]`) requires the grammar to read them
 all, and the two tests then check the walk on every form. **Carry to the T16c merge:** remove the
 ignore once Task 16c is in.
+
+### Fix round 3 (both independent reviews of `54773d1c`; R-M5-94)
+
+Both reviews found no weaker input (review 1: ~450 hostile statements and 480k fuzz cases;
+review 2: 1,017 hand runs, 110k mutations, 300k soup cases). Review 2 approved; review 1 asked
+for the guard rails below.
+
+- **`relaxed.toml` admission in code** (`switch_props.rs`):
+  - `second_review` must be `approved <who> <YYYY-MM-DD>`; `pending` is refused, so only
+    approved rows are ever honoured.
+  - The relaxation's shape is its kind's (`relaxation_errors`, checked on every case a row
+    admits). A `false_denial` may end only as the plain-read report: class Read, no flags, no
+    destructive pattern, and the 15 decisions of `SELECT 1` in the case's context. A
+    `reason_refined` may take away only SAFE-07 destructive patterns, their targets, the
+    `Destructive` reason, and the gate and decision changes they cause.
+  - A `reason_refined` row needs at least two proofs, each `<file>.rs::<fn>` naming a test that
+    exists (this crate's or `hacivat-exec`'s tests).
+  - A `relaxes` entry no case needs is refused.
+  - A `false_denial` row's `sql` must be provable read-only. It is refused when it holds a
+    `SET`, `INTO OUTFILE|DUMPFILE|@var`, `COPY … TO`, `SLEEP`, `GET_LOCK`, `dblink*`, a
+    temporary table, `LOAD_FILE` or `pg_read_*`. The Docker leg (`docker_m5_bypass.rs`) applies
+    the same rule and never runs such a row.
+  - Each refusal has a test: `relaxed_rows_have_a_kind_evidence_and_an_approval`,
+    `relaxed_admission_refuses_what_the_proofs_cannot_carry`,
+    `a_relaxation_keeps_its_kinds_shape`, and the offline `the_relaxed_leg_reads_its_rows`.
+- **The golden writer is append-only** (`second_opinion.rs`): `HACIVAT_GOLDEN_WRITE=1` adds
+  only rows whose id the golden lacks, after the frozen ones. It fails when an existing row
+  would change. Rows are compared by id, so a missing row fails the test until it is appended.
+  The carry above now reads "add the missing `t20:` rows only".
+- **Minors:**
+  - Destructive dedupe: a pattern is merged only when the kind matches, the target is known and
+    equal, and the ranges overlap.
+  - `ALTER TABLE`:
+    - MySQL `IMPORT … TABLESPACE` → `EXTERNAL_IO` (`ExternalFile`), `WRITE_DATA`, and a write
+      of `t`.
+    - MariaDB `CONVERT TABLE u TO PARTITION …` → writes of `u` and `t`, and a destructive `Drop`
+      on `u`.
+    - MariaDB `CONVERT PARTITION p TO TABLE u` → writes of `t` and `u`.
+    - Tests are `import_and_convert_subcommands_are_read` (second opinion silent). `IMPORT` is
+      Task 16c's grammar. The `CONVERT` forms are read by no grammar yet:
+      `convert_forms_are_read_by_our_grammar` is ignored until a grammar task reads them, and
+      until then they are denied everywhere.
+  - The monotone property also runs every PostgreSQL case on Redshift and Cockroach (2,230
+    cases, live reference, no relaxed row), and `weaker()` compares reason arguments,
+    destructive kinds with their targets, and touched writes. The fuzz target gains Redshift and
+    the same comparisons.
+  - `copy_to_client` (switched PG plan only, so the reference keeps the pre-switch rule) reads a
+    `COPY` as a read even after a PG-wire gap made the item `Unknown`. It therefore keeps its
+    `EffectsUnknown` (`COPY TO STDOUT`) reason (the `COPY t (a) TO STDIN` regression).
+  - The reference guard scan also forbids `classify_interim`, `own_backend_classify`,
+    `classify_own`, `own_backend_hooks` and `classify_own_stubbed` in product code.
+  - `own_parser_gap` is a carry to M8 (the audit record), not wired now; reworded above and in
+    `report.rs`.
+  - `ddl_effects_never_change_the_switched_verdict` is the switched twin: on the switched path,
+    `ddl` feeds no decision and no gate class.
+  - MariaDB `ANALYZE <dml>` keeps both token checks (`agreement.and(inner.agreement)`).
+- **R-M5-94 (F2, read false denials).** The switch must not deny plain reads that the interim
+  path allowed. `switch_false_denials.tsv` gains a `side` column:
+  - `read`: the interim path allowed the statement on a read-only console for a human.
+  - `write`: a confirmation became a denial, such as SQLite `RETURNING` and `UPDATE … FROM`.
+  - On this branch: read MySQL 36, MariaDB 31, SQLite 16; write MySQL 52, MariaDB 45, SQLite 11.
+    After Task 16c the controller counts 46 read rows.
+  - `no_read_false_denials_remain` (ignored) is the merge gate. T26 merges after Task 16c and
+    Task 16d, once the read rows are gone or each remaining one is on the PO list. The grammar
+    work is Task 16d's, not this task's.

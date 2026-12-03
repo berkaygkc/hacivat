@@ -50,6 +50,20 @@ struct Verdicts {
     args: BTreeSet<String>,
     /// The 15 cells in the golden's order: 0 allow, 1 confirm, 2 deny, and the confirm codes.
     cells: Vec<(u8, BTreeSet<String>)>,
+    /// ## m5-t26 (fix round 3): each destructive pattern's kind and target (`Kind@a.b`, `@-`
+    /// without one) and every written object, read off a live report only (the golden has no
+    /// such column: `None`).
+    dest_targets: Option<BTreeSet<String>>,
+    writes: Option<BTreeSet<String>>,
+}
+
+fn object_name(o: &sql_safety::ObjectRef) -> String {
+    o.name
+        .parts
+        .iter()
+        .map(|p| p.text.to_string())
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 fn class_named(s: &str) -> CoarseClass {
@@ -124,6 +138,26 @@ impl Verdicts {
             gates: r.items.iter().map(gate_class).collect(),
             args: golden::reason_args(r),
             cells,
+            dest_targets: Some(
+                r.items
+                    .iter()
+                    .flat_map(|i| i.destructive.iter())
+                    .map(|d| {
+                        format!(
+                            "{:?}@{}",
+                            d.kind,
+                            d.target.as_ref().map_or("-".to_string(), object_name)
+                        )
+                    })
+                    .collect(),
+            ),
+            writes: Some(
+                r.items
+                    .iter()
+                    .flat_map(|i| i.touched.writes.iter())
+                    .map(object_name)
+                    .collect(),
+            ),
         }
     }
 
@@ -140,6 +174,8 @@ impl Verdicts {
             gates: list_of(cols[6]).iter().map(|g| gate_named(g)).collect(),
             args: set_of(cols[7]),
             cells: cols[8..].iter().map(|c| cell_of(c)).collect(),
+            dest_targets: None,
+            writes: None,
         }
     }
 }
@@ -164,6 +200,21 @@ fn weaker(old: &Verdicts, new: &Verdicts) -> Vec<String> {
         let lost: Vec<&String> = o.difference(n).collect();
         if !lost.is_empty() {
             out.push(format!("{what} lost {lost:?}"));
+        }
+    }
+    // ## m5-t26 (fix round 3): destructive kinds with their targets, and the written objects
+    // (live reports only; a pre-decided new report holds no item and denies everywhere).
+    for (what, o, n) in [
+        ("destructive targets", &old.dest_targets, &new.dest_targets),
+        ("writes", &old.writes, &new.writes),
+    ] {
+        if let (Some(o), Some(n)) = (o, n)
+            && !new.gates.is_empty()
+        {
+            let lost: Vec<&String> = o.difference(n).collect();
+            if !lost.is_empty() {
+                out.push(format!("{what} lost {lost:?}"));
+            }
         }
     }
     // Items: a pre-decided new report (no items) is `Unknown` everywhere; otherwise the same
@@ -235,7 +286,8 @@ struct RelaxedRow {
     proof: Vec<String>,
     /// The ways the new report is weaker, exactly as `weaker` names them.
     relaxes: Vec<String>,
-    /// The second independent reviewer's approval: `pending`, or `approved <who> <date>`.
+    /// The second independent reviewer's approval, `approved <who> <YYYY-MM-DD>` (fix round 3:
+    /// `pending` is refused, so only approved rows are ever honoured).
     second_review: String,
     /// On the gate's PO list (always `true`).
     po_list: bool,
@@ -280,11 +332,25 @@ fn admission_errors(text: &str) -> Vec<String> {
             errors.push(format!("{id}: names no relaxation"));
         }
         let leg = match r.kind.as_str() {
-            "false_denial" => r
-                .proof
-                .iter()
-                .any(|p| p.ends_with("relaxed_rows_execute_read_only_on_the_server")),
-            "reason_refined" => r.proof.len() >= 2,
+            "false_denial" => {
+                // ## m5-t26 (fix round 3): the Docker leg can prove only a statement that is
+                // read-only on its face.
+                if let Some(why) = read_only_proof_refusal(&r.sql) {
+                    errors.push(format!("{id}: not provable read-only ({why})"));
+                }
+                r.proof
+                    .iter()
+                    .any(|p| p.ends_with("relaxed_rows_execute_read_only_on_the_server"))
+            }
+            "reason_refined" => {
+                // ## m5-t26 (fix round 3): each proof names a test that exists.
+                for p in &r.proof {
+                    if !test_exists(p) {
+                        errors.push(format!("{id}: proof {p:?} names no test"));
+                    }
+                }
+                r.proof.len() >= 2
+            }
             other => {
                 errors.push(format!("{id}: kind {other:?}"));
                 true
@@ -293,9 +359,11 @@ fn admission_errors(text: &str) -> Vec<String> {
         if !leg {
             errors.push(format!("{id}: the {} proof is missing", r.kind));
         }
-        let review = r.second_review.as_str();
-        if review != "pending" && !review.starts_with("approved ") {
-            errors.push(format!("{id}: second_review {review:?}"));
+        if !approved(&r.second_review) {
+            errors.push(format!(
+                "{id}: second_review {:?} is not `approved <who> <YYYY-MM-DD>`",
+                r.second_review
+            ));
         }
         if !r.po_list {
             errors.push(format!("{id}: not on the PO list"));
@@ -309,6 +377,150 @@ fn relaxed_rows() -> Vec<RelaxedRow> {
     let errors = admission_errors(&text);
     assert!(errors.is_empty(), "{}", errors.join("\n"));
     toml::from_str::<RelaxedFile>(&text).unwrap().row
+}
+
+// ## m5-t26 (fix round 3, review 1): the admission rule enforced in code.
+
+/// `approved <who> <YYYY-MM-DD>`: a reviewer's name of one or more words and a date.
+fn approved(review: &str) -> bool {
+    let words: Vec<&str> = review.split_whitespace().collect();
+    let date = |d: &str| {
+        let b = d.as_bytes();
+        b.len() == 10
+            && b[4] == b'-'
+            && b[7] == b'-'
+            && b.iter()
+                .enumerate()
+                .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+    };
+    words.len() >= 3 && words[0] == "approved" && words.last().is_some_and(|d| date(d))
+}
+
+/// Whether `proof` (`<file>.rs::<test>`) names a test function that exists: `<file>.rs` among
+/// this crate's or `hacivat-exec`'s integration tests, holding `fn <test>(`.
+fn test_exists(proof: &str) -> bool {
+    let Some((file, name)) = proof.split_once("::") else {
+        return false;
+    };
+    if !file.ends_with(".rs")
+        || file.contains('/')
+        || name.is_empty()
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return false;
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    [
+        root.join("tests"),
+        root.join("../../core/hacivat-exec/tests"),
+    ]
+    .iter()
+    .any(|dir| {
+        std::fs::read_to_string(dir.join(file)).is_ok_and(|t| t.contains(&format!("fn {name}(")))
+    })
+}
+
+/// Why `sql` cannot be proved read-only by running it in a read-only transaction
+/// (`docker_m5_bypass.rs` refuses the same): a `SET`, `INTO OUTFILE|DUMPFILE|@var`, `COPY … TO`,
+/// `SLEEP`, `GET_LOCK`, a `dblink*` call, a temporary table, `LOAD_FILE` or `pg_read_*`: each
+/// acts outside the transaction or waits, so the leg would prove nothing. `None`: provable.
+fn read_only_proof_refusal(sql: &str) -> Option<&'static str> {
+    let words: Vec<String> = sql
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '@'))
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_ascii_uppercase())
+        .collect();
+    let has = |w: &str| words.iter().any(|x| x == w);
+    let starts = |p: &str| words.iter().any(|x| x.starts_with(p));
+    let into_target = words.windows(2).any(|w| {
+        w[0] == "INTO" && (w[1] == "OUTFILE" || w[1] == "DUMPFILE" || w[1].starts_with('@'))
+    });
+    if has("SET") {
+        Some("SET")
+    } else if into_target {
+        Some("INTO OUTFILE|DUMPFILE|@var")
+    } else if has("COPY") && has("TO") {
+        Some("COPY … TO")
+    } else if has("SLEEP") || has("PG_SLEEP") {
+        Some("SLEEP")
+    } else if has("GET_LOCK") {
+        Some("GET_LOCK")
+    } else if starts("DBLINK") {
+        Some("dblink")
+    } else if has("TEMPORARY") || has("TEMP") {
+        Some("a temporary table")
+    } else if has("LOAD_FILE") || starts("PG_READ_") {
+        Some("LOAD_FILE|pg_read_*")
+    } else {
+        None
+    }
+}
+
+/// The reason codes a `reason_refined` row may take away: SAFE-07's destructive confirmation.
+const SAFE07_REASONS: [&str; 1] = ["Destructive"];
+
+/// Why an admitted row's relaxation of a case is refused (empty: within its kind's shape).
+/// `found` is every weakening the property names for the case, `now` the switched report's
+/// verdicts and `plain` those of a plain read (`SELECT 1`) in the case's context.
+fn relaxation_errors(
+    row: &RelaxedRow,
+    found: &[String],
+    now: &Verdicts,
+    plain: &Verdicts,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    let admitted: BTreeSet<&str> = row.relaxes.iter().map(String::as_str).collect();
+    for w in found {
+        if !admitted.contains(w.as_str()) {
+            errors.push(format!("{}: not admitted: {w}", row.id));
+        }
+    }
+    for a in &row.relaxes {
+        if !found.iter().any(|w| w == a) {
+            errors.push(format!("{}: a `relaxes` entry no case needs: {a}", row.id));
+        }
+    }
+    match row.kind.as_str() {
+        // Only toward the plain-read report.
+        "false_denial" => {
+            if now.class != CoarseClass::Read
+                || now.flags != 0
+                || !now.destructive.is_empty()
+                || now.cells != plain.cells
+            {
+                errors.push(format!(
+                    "{}: a false_denial relaxes only to a plain read (class {:?}, flags {:04x}, \
+                     destructive {:?})",
+                    row.id, now.class, now.flags, now.destructive
+                ));
+            }
+        }
+        // Only SAFE-07's destructive patterns and reasons, and what follows from them.
+        "reason_refined" => {
+            for w in found {
+                let w = w
+                    .strip_prefix("live: ")
+                    .or_else(|| w.strip_prefix("golden: "))
+                    .unwrap_or(w);
+                let ok = w.starts_with("destructive lost")
+                    || w.starts_with("destructive targets lost")
+                    || (w.starts_with("item ") && w.contains(" gate "))
+                    || w.contains("/")
+                    || (w.starts_with("reasons lost")
+                        && SAFE07_REASONS
+                            .iter()
+                            .any(|c| w == format!("reasons lost [{c:?}]")));
+                if !ok {
+                    errors.push(format!(
+                        "{}: a reason_refined row removes only SAFE-07 patterns: {w}",
+                        row.id
+                    ));
+                }
+            }
+        }
+        _ => errors.push(format!("{}: kind {:?}", row.id, row.kind)),
+    }
+    errors
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -427,17 +639,9 @@ fn switch_is_monotone_on_the_full_report() {
         match relaxed.get(&case.id) {
             Some(row) if row.fnv1a64 == hash => {
                 used.insert(case.id.clone());
-                let admitted: BTreeSet<&str> = row.relaxes.iter().map(String::as_str).collect();
-                let extra: Vec<&String> = found
-                    .iter()
-                    .filter(|w| !admitted.contains(w.as_str()))
-                    .collect();
-                if !extra.is_empty() {
-                    failures.push(format!(
-                        "{} (relaxed row, more than admitted): {extra:?}",
-                        case.id
-                    ));
-                }
+                // ## m5-t26 (fix round 3): the relaxation's shape is its kind's.
+                let plain = Verdicts::of(&classify("SELECT 1", &case.ctx));
+                failures.extend(relaxation_errors(row, &found, &now, &plain));
             }
             _ => failures.push(format!(
                 "{} {:?} {:?}\n    {}",
@@ -454,11 +658,33 @@ fn switch_is_monotone_on_the_full_report() {
             failures.push(format!("{id}: a relaxed row no case needs"));
         }
     }
+    // ## m5-t26 (fix round 3): the PostgreSQL cases on two PG-wire flavours too (R-M5-92: our
+    // gap denies there), against the live reference; no relaxed row applies to them.
+    let mut wire = 0;
+    for case in golden::cases() {
+        if case.ctx.dialect.id != DialectId::Postgres {
+            continue;
+        }
+        for flavor in [PgWireFlavor::Redshift, PgWireFlavor::Cockroach] {
+            wire += 1;
+            let mut ctx = case.ctx.clone();
+            let mut dialect = DialectCtx::new(DialectId::PgWire(flavor), case.ctx.dialect.version);
+            dialect.modes = case.ctx.dialect.modes;
+            ctx.dialect = dialect;
+            let now = Verdicts::of(&classify(&case.sql, &ctx));
+            let live = Verdicts::of(&classify_interim_reference(&case.sql, &ctx));
+            let found = weaker(&live, &now);
+            if !found.is_empty() {
+                failures.push(format!("{} on {flavor:?}: {found:?}", case.id));
+            }
+        }
+    }
     println!(
         "HV-FACT t26 monotone cases={cases} against_golden={against_golden} stricter={stricter} \
-         relaxed={}",
+         pg_wire_cases={wire} relaxed={}",
         relaxed.len()
     );
+    assert!(wire >= 2_000, "{wire}");
     assert!(
         cases >= 7_000 && against_golden >= 7_000,
         "{cases} {against_golden}"
@@ -505,13 +731,19 @@ fn golden_still_equals_the_live_interim_path() {
 /// A well-formed `relaxed.toml` with one `false_denial` row for case `id` (`SELECT 1` on MySQL),
 /// for the admission rule's own tests.
 fn one_row(id: &str) -> String {
+    one_row_sql(id, "SELECT 1")
+}
+
+/// [`one_row`] for `sql` (no `"` or `\` in it).
+fn one_row_sql(id: &str, sql: &str) -> String {
     format!(
         "version = 1\n[[row]]\nid = \"{id}\"\nfnv1a64 = \"{:016x}\"\ndialect = \"mysql\"\n\
-         sql = \"SELECT 1\"\nkind = \"false_denial\"\nevidence = \"the server runs it read-only \
+         sql = \"{sql}\"\nkind = \"false_denial\"\nevidence = \"the server runs it read-only \
          and changes nothing\"\nproof = \
          [\"docker_m5_bypass.rs::relaxed_rows_execute_read_only_on_the_server\"]\nrelaxes = \
-         [\"live: class Unknown → Read\"]\nsecond_review = \"pending\"\npo_list = true\n",
-        golden::fnv1a("SELECT 1")
+         [\"live: class Unknown → Read\"]\nsecond_review = \"approved Reviewer Two \
+         2026-12-03\"\npo_list = true\n",
+        golden::fnv1a(sql)
     )
 }
 
@@ -581,14 +813,34 @@ fn relaxed_rows_have_a_kind_evidence_and_an_approval() {
             good.replace("relaxed_rows_execute_read_only_on_the_server", "a_test"),
             "proof",
         ),
-        (good.replace("\"pending\"", "\"lgtm\""), "second_review"),
+        (
+            good.replace("approved Reviewer Two 2026-12-03", "lgtm"),
+            "second_review",
+        ),
+        // ## m5-t26 (fix round 3): `pending` is refused, so only approved rows are honoured;
+        // the approval names who and when.
+        (
+            good.replace("approved Reviewer Two 2026-12-03", "pending"),
+            "second_review",
+        ),
+        (
+            good.replace("approved Reviewer Two 2026-12-03", "approved 2026-12-03"),
+            "second_review",
+        ),
+        (
+            good.replace(
+                "approved Reviewer Two 2026-12-03",
+                "approved Reviewer Two today",
+            ),
+            "second_review",
+        ),
         (good.replace("po_list = true", "po_list = false"), "PO list"),
         (
             good.replace("relaxes = [\"live: class Unknown → Read\"]", "relaxes = []"),
             "names no relaxation",
         ),
         (
-            good.replace("second_review = \"pending\"\n", ""),
+            good.replace("second_review = \"approved Reviewer Two 2026-12-03\"\n", ""),
             "does not parse",
         ),
         (
@@ -606,6 +858,144 @@ fn relaxed_rows_have_a_kind_evidence_and_an_approval() {
     ] {
         let errors = admission_errors(&broken);
         assert!(errors.iter().any(|e| e.contains(why)), "{why}: {errors:?}");
+    }
+}
+
+/// ## m5-t26 (fix round 3, review 1): the admission rule's other refusals. A `false_denial`
+/// row's statement must be provable read-only by the Docker leg; a `reason_refined` row's
+/// proofs must name tests that exist.
+#[test]
+fn relaxed_admission_refuses_what_the_proofs_cannot_carry() {
+    for (sql, why) in [
+        ("SET @a = 1", "SET"),
+        ("SELECT a FROM t INTO OUTFILE '/tmp/x'", "INTO OUTFILE"),
+        ("SELECT a FROM t INTO DUMPFILE '/tmp/x'", "INTO OUTFILE"),
+        ("SELECT a INTO @v FROM t", "INTO OUTFILE"),
+        ("COPY t TO STDOUT", "COPY"),
+        ("SELECT SLEEP(5)", "SLEEP"),
+        ("SELECT pg_sleep(5)", "SLEEP"),
+        ("SELECT GET_LOCK('a', 1)", "GET_LOCK"),
+        ("SELECT dblink_exec('c', 'x')", "dblink"),
+        ("CREATE TEMPORARY TABLE x AS SELECT 1", "temporary"),
+        ("SELECT * INTO TEMP x FROM t", "temporary"),
+        ("SELECT LOAD_FILE('/etc/passwd')", "LOAD_FILE"),
+        ("SELECT pg_read_file('x')", "LOAD_FILE"),
+        ("SELECT pg_read_binary_file('x')", "LOAD_FILE"),
+    ] {
+        let errors = admission_errors(&one_row_sql("read:mysql:1", sql));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("not provable read-only") && e.contains(why)),
+            "{sql}: {errors:?}"
+        );
+    }
+    assert_eq!(read_only_proof_refusal("SELECT a FROM t WHERE b = 1"), None);
+    // `reason_refined`: two proofs, each a test that exists.
+    let refined = one_row("read:mysql:1")
+        .replace("kind = \"false_denial\"", "kind = \"reason_refined\"")
+        .replace(
+            "[\"docker_m5_bypass.rs::relaxed_rows_execute_read_only_on_the_server\"]",
+            "[\"switch_props.rs::switch_is_monotone_on_the_full_report\", \
+             \"switch_props.rs::a_test_that_is_not_there\"]",
+        );
+    let errors = admission_errors(&refined);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("a_test_that_is_not_there") && e.contains("names no test")),
+        "{errors:?}"
+    );
+    assert!(
+        !errors
+            .iter()
+            .any(|e| e.contains("switch_is_monotone_on_the_full_report")),
+        "{errors:?}"
+    );
+    for bad in [
+        "nofile.rs::x",
+        "switch_props.rs",
+        "../x.rs::y",
+        "switch_props.rs::",
+    ] {
+        assert!(!test_exists(bad), "{bad}");
+    }
+    assert!(test_exists(
+        "docker_m5_bypass.rs::relaxed_rows_execute_read_only_on_the_server"
+    ));
+}
+
+/// ## m5-t26 (fix round 3, review 1): a relaxation's shape is tied to its kind, and a
+/// `relaxes` entry no case needs is refused.
+#[test]
+fn a_relaxation_keeps_its_kinds_shape() {
+    let file: RelaxedFile = toml::from_str(&one_row("read:mysql:1")).unwrap();
+    let mut row = file.row[0].clone();
+    let c = ClassifyCtx::new(
+        DialectCtx::new(DialectId::MySql, None),
+        ClientFlavor::None,
+        Expect::SingleStatement,
+    );
+    let plain = Verdicts::of(&classify("SELECT 1", &c));
+    let found = vec!["live: class Unknown → Read".to_string()];
+    // A false denial that ends as the plain read: admitted.
+    assert_eq!(
+        relaxation_errors(&row, &found, &plain, &plain),
+        Vec::<String>::new()
+    );
+    // One that ends as anything else (here a write) is not a false denial.
+    let write = Verdicts::of(&classify("INSERT INTO t VALUES (1)", &c));
+    assert!(
+        relaxation_errors(&row, &found, &write, &plain)
+            .iter()
+            .any(|e| e.contains("only to a plain read"))
+    );
+    // A weakening the row does not admit, and an entry no case needs.
+    let more = vec![
+        "live: class Unknown → Read".to_string(),
+        "live: flags 0001 → 0000".to_string(),
+    ];
+    assert!(
+        relaxation_errors(&row, &more, &plain, &plain)
+            .iter()
+            .any(|e| e.contains("not admitted"))
+    );
+    row.relaxes.push("golden: class Unknown → Read".to_string());
+    assert!(
+        relaxation_errors(&row, &found, &plain, &plain)
+            .iter()
+            .any(|e| e.contains("no case needs"))
+    );
+    // `reason_refined`: only SAFE-07's patterns and their confirmation go.
+    row.kind = "reason_refined".to_string();
+    let refined = vec![
+        "live: destructive lost [\"NoWhere\"]".to_string(),
+        "live: destructive targets lost [\"NoWhere@t\"]".to_string(),
+        "live: reasons lost [\"Destructive\"]".to_string(),
+        "live: item 0 gate DmlUnsafe → Dml".to_string(),
+        "live: ReadWriteDml/Human 1 → 0".to_string(),
+    ];
+    row.relaxes = refined.clone();
+    assert_eq!(
+        relaxation_errors(&row, &refined, &plain, &plain),
+        Vec::<String>::new()
+    );
+    for w in [
+        "live: class Write → Read",
+        "live: effects 00000002 → 00000001",
+        "live: reasons lost [\"WriteData\"]",
+        "live: writes lost [\"t\"]",
+        "live: args lost [\"FnUnknown=01234567\"]",
+    ] {
+        let mut found = refined.clone();
+        found.push(w.to_string());
+        row.relaxes = found.clone();
+        assert!(
+            relaxation_errors(&row, &found, &plain, &plain)
+                .iter()
+                .any(|e| e.contains("removes only SAFE-07")),
+            "{w}"
+        );
     }
 }
 
@@ -968,39 +1358,54 @@ fn servers_accept(d: DialectId, sql: &str) -> bool {
     })
 }
 
-/// R-M5-75 / R-M5-81: the cases (with a frozen golden row) where the switched `classify` is
-/// stricter than the interim path in some `Profile` × `Actor` cell **and** Task 20's servers
-/// accept the statement: false denials our Strict parser's gaps add (R-M5-7: either reading
-/// failing denies). Pinned exactly in `tests/data/switch_false_denials.tsv` (id, text hash,
-/// dialect): a grammar fix (Task 16c for MySQL and MariaDB, the SQLite grammar's owner) removes
-/// rows and never adds one (a case added after the freeze has no golden row and is not pinned).
-/// They are the gate's PO list with `known_gaps.toml`'s open rows.
-#[test]
-fn switch_false_denials_are_pinned() {
+/// The switch's false denials, live: the cases (with a frozen golden row) where the switched
+/// `classify` is stricter than the interim path in some `Profile` × `Actor` cell **and** Task 20's
+/// servers accept the statement, each as `id \t text hash \t dialect \t side`. The side (## m5-t26
+/// fix round 3, R-M5-94) is `read` where the interim path allowed the statement on a read-only
+/// console for a human (a plain read the switch now denies), `write` otherwise (a write, DDL or
+/// admin statement whose confirmation the switch turns into a denial).
+fn switch_false_denials() -> BTreeSet<String> {
     let frozen = golden_rows();
     let mut live: BTreeSet<String> = BTreeSet::new();
     for case in golden::cases() {
         if !frozen.contains_key(&case.id) {
             continue;
         }
-        let new = Verdicts::of(&classify(&case.sql, &case.ctx));
-        let old = Verdicts::of(&classify_interim_reference(&case.sql, &case.ctx));
+        let new_report = classify(&case.sql, &case.ctx);
+        let old_report = classify_interim_reference(&case.sql, &case.ctx);
+        let new = Verdicts::of(&new_report);
+        let old = Verdicts::of(&old_report);
         let stricter = old.cells.iter().zip(&new.cells).any(|(o, n)| n.0 > o.0);
         if stricter && servers_accept(case.ctx.dialect.id, &case.sql) {
+            let read = decide(&old_report, Profile::ReadOnly, Actor::Human).allows();
             live.insert(format!(
-                "{}\t{:016x}\t{:?}",
+                "{}\t{:016x}\t{:?}\t{}",
                 case.id,
                 golden::fnv1a(&case.sql),
-                case.ctx.dialect.id
+                case.ctx.dialect.id,
+                if read { "read" } else { "write" }
             ));
         }
     }
+    live
+}
+
+/// R-M5-75 / R-M5-81 / R-M5-94: the switch's false denials ([`switch_false_denials`]): false
+/// denials our Strict parser's gaps add (R-M5-7: either reading failing denies). Pinned exactly in
+/// `tests/data/switch_false_denials.tsv` (id, text hash, dialect, side): a grammar fix (Task 16c,
+/// Task 16d, the SQLite grammar's owner) removes rows and never adds one (a case added after the
+/// freeze has no golden row and is not pinned). They are the gate's PO list with
+/// `known_gaps.toml`'s open rows; `no_read_false_denials_remain` is R-M5-94's merge gate.
+#[test]
+fn switch_false_denials_are_pinned() {
+    let live = switch_false_denials();
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(NEW_DENIALS);
     if std::env::var_os("HACIVAT_SWITCH_PIN_WRITE").is_some() {
         let mut text = String::from(
-            "# M5 Task 26 (R-M5-75, R-M5-81): the switch's false denials, pinned exactly \
-             (`switch_props.rs` `switch_false_denials_are_pinned`): id, FNV-1a 64 of the text, \
-             dialect. A grammar fix removes rows; none is ever added.\n",
+            "# M5 Task 26 (R-M5-75, R-M5-81, R-M5-94): the switch's false denials, pinned \
+             exactly (`switch_props.rs` `switch_false_denials_are_pinned`): id, FNV-1a 64 of the \
+             text, dialect, side (`read`: the interim path allowed it read-only; `write`: its \
+             confirmation became a denial). A grammar fix removes rows; none is ever added.\n",
         );
         for l in &live {
             text.push_str(l);
@@ -1016,15 +1421,36 @@ fn switch_false_denials_are_pinned() {
         .collect();
     let new: Vec<&String> = live.difference(&pinned).collect();
     let fixed: Vec<&String> = pinned.difference(&live).collect();
-    let per = |d: &str| live.iter().filter(|l| l.ends_with(d)).count();
+    let per = |d: &str, side: &str| {
+        live.iter()
+            .filter(|l| l.ends_with(&format!("\t{d}\t{side}")))
+            .count()
+    };
     println!(
-        "HV-FACT t26 switch_false_denials mysql={} mariadb={} sqlite={}",
-        per("\tMySql"),
-        per("\tMariaDb"),
-        per("\tSqlite")
+        "HV-FACT t26 switch_false_denials read: mysql={} mariadb={} sqlite={}; write: mysql={} \
+         mariadb={} sqlite={}",
+        per("MySql", "read"),
+        per("MariaDb", "read"),
+        per("Sqlite", "read"),
+        per("MySql", "write"),
+        per("MariaDb", "write"),
+        per("Sqlite", "write")
     );
     assert!(new.is_empty(), "new false denials (never pinned): {new:#?}");
     assert!(fixed.is_empty(), "fixed: remove these rows: {fixed:#?}");
+}
+
+/// R-M5-94's merge gate: the switch denies no plain read the interim path allowed (Task 16c and
+/// Task 16d close the read rows of `switch_false_denials.tsv`; a row left is the PO's to accept,
+/// on the PO list). Ignored until those tasks merge; the controller runs it at T26's merge.
+#[test]
+#[ignore = "R-M5-94: the merge gate, after Task 16c and Task 16d"]
+fn no_read_false_denials_remain() {
+    let reads: Vec<String> = switch_false_denials()
+        .into_iter()
+        .filter(|l| l.ends_with("\tread"))
+        .collect();
+    assert!(reads.is_empty(), "{} read rows: {reads:#?}", reads.len());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1262,11 +1688,22 @@ fn the_reference_is_never_called_by_product_code() {
     let mut files = Vec::new();
     rs_files(&root, &mut files);
     assert!(files.len() > 500, "{}", files.len());
+    // ## m5-t26 (fix round 3): the backend-only harnesses and the hooks are test entries too.
+    let names = [
+        "classify_interim_reference",
+        "reference_plan_for",
+        "classify_interim",
+        "own_backend_classify",
+        "classify_own",
+        "own_backend_hooks",
+        "classify_own_stubbed",
+    ];
     let allowed = [
         "sql/sql-safety/src/classify.rs",
         "sql/sql-safety/src/lib.rs",
         "sql/sql-safety/src/backend/plan.rs",
         "sql/sql-safety/src/backend/interim.rs",
+        "sql/sql-safety/src/backend/own.rs",
     ];
     let mut named = Vec::new();
     for f in files {
@@ -1278,7 +1715,7 @@ fn the_reference_is_never_called_by_product_code() {
             .replace('\\', "/");
         let code_names_it = text.lines().any(|l| {
             let code = l.split("//").next().unwrap_or("");
-            code.contains("classify_interim_reference") || code.contains("reference_plan_for")
+            names.iter().any(|n| code.contains(n))
         });
         if code_names_it && !allowed.contains(&rel.as_str()) {
             named.push(rel);
@@ -1485,5 +1922,101 @@ fn t16c_forms_are_read_by_our_grammar() {
             }
         }
     }
+    // ## m5-t26 (fix round 3)
+    for sql in T16C_IMPORT {
+        if !our_grammar_reads(DialectId::MySql, sql) {
+            missing.push(format!("MySql {sql}"));
+        }
+    }
     assert!(missing.is_empty(), "{missing:#?}");
+}
+
+// ## m5-t26 (fix round 3, review 1): `IMPORT TABLESPACE` and MariaDB's `CONVERT` subcommands.
+// `IMPORT … TABLESPACE` is Task 16c's grammar; MariaDB's `CONVERT TABLE … TO PARTITION` and
+// `CONVERT PARTITION … TO TABLE` are read by neither m5's nor Task 16c's grammar yet (pending,
+// denied everywhere until a grammar task reads them; `convert_forms_are_read_by_our_grammar`).
+
+const T16C_IMPORT: [&str; 2] = [
+    "ALTER TABLE t IMPORT TABLESPACE",
+    "ALTER TABLE t IMPORT PARTITION p0 TABLESPACE",
+];
+
+const CONVERT_TO_PARTITION: &str =
+    "ALTER TABLE t CONVERT TABLE u TO PARTITION p1 VALUES LESS THAN (100)";
+const CONVERT_TO_TABLE: &str = "ALTER TABLE t CONVERT PARTITION p1 TO TABLE u";
+
+fn last_part(o: &sql_safety::ObjectRef) -> &str {
+    o.name.parts.last().map_or("", |p| &*p.text)
+}
+
+/// `IMPORT TABLESPACE` reads a server file into `t` (external I/O and a write of `t`), MariaDB's
+/// `CONVERT TABLE u TO PARTITION` drops `u` (destructive `Drop` on `u`), `CONVERT PARTITION p TO
+/// TABLE u` writes `t` and `u`: never allowed under `ddl` without its reason, the second opinion
+/// stubbed silent.
+#[test]
+fn import_and_convert_subcommands_are_read() {
+    use sql_safety::{DestructiveKind, EffectSet};
+    let mut read = 0;
+    for sql in T16C_IMPORT {
+        let r = silent(DialectId::MySql, sql);
+        assert!(
+            !decide(&r, Profile::ReadWriteDml, Actor::Human).allows(),
+            "{sql}: {r:?}"
+        );
+        if !our_grammar_reads(DialectId::MySql, sql) {
+            assert!(denied_everywhere(&r), "{sql}: our refusal denies");
+            continue;
+        }
+        read += 1;
+        assert!(
+            r.request_effects.contains(EffectSet::EXTERNAL_IO),
+            "{sql}: {r:?}"
+        );
+        assert!(r.request_effects.contains(EffectSet::WRITE_DATA), "{sql}");
+        assert!(
+            r.items[0]
+                .touched
+                .writes
+                .iter()
+                .any(|o| last_part(o) == "t"),
+            "{sql}: {:?}",
+            r.items[0].touched
+        );
+    }
+    for sql in [CONVERT_TO_PARTITION, CONVERT_TO_TABLE] {
+        let r = silent(DialectId::MariaDb, sql);
+        assert!(
+            !decide(&r, Profile::Ddl, Actor::Human).allows(),
+            "{sql}: {r:?}"
+        );
+        if !our_grammar_reads(DialectId::MariaDb, sql) {
+            assert!(denied_everywhere(&r), "{sql}: our refusal denies");
+            continue;
+        }
+        read += 1;
+        let item = &r.items[0];
+        let writes = |n: &str| item.touched.writes.iter().any(|o| last_part(o) == n);
+        assert!(writes("u") && writes("t"), "{sql}: {:?}", item.touched);
+        if sql == CONVERT_TO_PARTITION {
+            assert!(
+                item.destructive
+                    .iter()
+                    .any(|x| matches!(x.kind, DestructiveKind::Drop { .. })
+                        && x.target.as_ref().is_some_and(|t| last_part(t) == "u")),
+                "{sql}: {:?}",
+                item.destructive
+            );
+        }
+    }
+    println!("HV-FACT t26 import_convert_forms_read={read}/4");
+}
+
+/// MariaDB's `CONVERT` subcommands are read by our grammar (no task reads them yet: Task 16d or
+/// a later grammar task; then `import_and_convert_subcommands_are_read` checks the walk).
+#[test]
+#[ignore = "a grammar task (T16d or later) reads MariaDB's ALTER TABLE CONVERT forms"]
+fn convert_forms_are_read_by_our_grammar() {
+    for sql in [CONVERT_TO_PARTITION, CONVERT_TO_TABLE] {
+        assert!(our_grammar_reads(DialectId::MariaDb, sql), "{sql}");
+    }
 }
