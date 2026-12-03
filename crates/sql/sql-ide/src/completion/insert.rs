@@ -264,6 +264,18 @@ pub(crate) fn render_deferred(det: &Detected, c: &mut super::Candidate) -> bool 
         }
         Rendered::Refused => return false,
     }
+    // ## m5-t38 (named lines): a relation's detail carries its row estimate when the catalog
+    // has one (`compl.detail.relation [schema, rows]`, "table · public · ~12,345 rows"), read
+    // for the kept items only.
+    if let Some(Deferred::Relation(rel)) = &c.defer
+        && let Some(m) = &mut c.detail
+        && m.code.starts_with("compl.detail.relation")
+        && let Some(rows) = det.view.as_ref().and_then(|v| v.row_estimate(rel))
+    {
+        m.args.push(sql_syntax::DiagArg::Int(
+            i64::try_from(rows).unwrap_or(i64::MAX),
+        ));
+    }
     true
 }
 
@@ -307,12 +319,18 @@ pub(crate) fn join_operand(det: &Detected, rel: &RelRef, use_aliases: bool) -> O
         text: rel.name.clone(),
         quoted: true,
     };
-    let required = r.named_in_level(&own, Some(rel));
+    // ## m5-t38 (C-M5-11): an outer-bound qualifier of the name requires an alias too; without
+    // one there is no JOIN item.
+    let rebinds = r.rebinds_outer(&rel.name);
+    let required = r.named_in_level(&own, Some(rel)) || rebinds;
     let alias = if !(use_aliases || required) || (!required && r.qualifies_by(&own)) {
         None
     } else {
         r.alias(Some(&rel.schema), &rel.name, &own, required)
     };
+    if rebinds && alias.is_none() {
+        return None;
+    }
     let suffix = match &alias {
         Some(a) if r.cfg.aliases == AliasMode::WithAs => {
             format!(" {} {a}", r.inner_keyword("AS"))
@@ -475,6 +493,11 @@ impl<'a> Renderer<'a> {
 
     fn relation(&self, rel: &RelRef) -> Rendered {
         let alias = self.alias_text(Some(&rel.schema), &rel.name, Some(rel));
+        // ## m5-t38 (C-M5-11): never inserted bare where it would take over a qualifier an
+        // outer item answers today.
+        if alias.is_none() && self.rebinds_outer(&rel.name) {
+            return Rendered::Refused;
+        }
         self.relation_with(rel, alias)
     }
 
@@ -691,8 +714,11 @@ impl<'a> Renderer<'a> {
             return Rendered::Refused;
         }
         let mut text = text;
-        if let Some(a) = self.alias_text(None, &cte.name.text, None) {
-            text.push_str(&a);
+        match self.alias_text(None, &cte.name.text, None) {
+            Some(a) => text.push_str(&a),
+            // ## m5-t38 (C-M5-11)
+            None if self.rebinds_outer(&cte.name.text) => return Rendered::Refused,
+            None => {}
         }
         Rendered::Proven(plain(text))
     }
@@ -706,8 +732,11 @@ impl<'a> Renderer<'a> {
             Some(parts) if self.spells_all(&parts, &[name]) => {}
             _ => return Rendered::Refused,
         }
-        if let Some(a) = self.alias_text(None, name, None) {
-            text.push_str(&a);
+        match self.alias_text(None, name, None) {
+            Some(a) => text.push_str(&a),
+            // ## m5-t38 (C-M5-11)
+            None if self.rebinds_outer(name) => return Rendered::Refused,
+            None => {}
         }
         self.unproven(text)
     }
@@ -740,7 +769,9 @@ impl<'a> Renderer<'a> {
             text: Arc::from(name),
             quoted: true,
         };
-        let required = self.named_in_level(&own, rel);
+        // ## m5-t38 (C-M5-11): a qualifier of the name that an outer item answers today would
+        // move to the new item if it came in bare, so it takes an alias as a self-join does.
+        let required = self.named_in_level(&own, rel) || self.rebinds_outer(name);
         if !required && self.qualifies_by(&own) {
             return None;
         }
@@ -755,6 +786,27 @@ impl<'a> Renderer<'a> {
         } else {
             format!(" {a}")
         })
+    }
+
+    // ## m5-t38 (C-M5-11)
+    /// Whether an unaliased item named `name` would take over a qualifier: the statement block
+    /// that owns the new item writes `name.` and an item of an outer level answers to `name`
+    /// today (`SELECT … FROM users WHERE EXISTS (SELECT 1 FROM use┃ WHERE users.id = …)`).
+    fn rebinds_outer(&self, name: &str) -> bool {
+        let own = Ident {
+            text: Arc::from(name),
+            quoted: true,
+        };
+        self.qualifies_by(&own)
+            && self.det.visible.as_ref().is_some_and(|v| {
+                v.levels.iter().filter(|l| l.depth > 0).any(|l| {
+                    l.items.iter().any(|it| {
+                        it.refname
+                            .as_ref()
+                            .is_some_and(|r| collides(self.d, &self.ident, r, &own))
+                    })
+                })
+            })
     }
 
     /// Whether the statement block that owns the new item writes `own` as a qualifier.

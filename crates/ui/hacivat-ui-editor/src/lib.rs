@@ -95,6 +95,8 @@ pub use completion::{
 pub use completion::{
     CompletionConfig, CompletionTriggers, MatchTier, PopupBottom, PopupRow, PopupSide, PopupView,
 };
+// ## m5-t38-completion
+pub use completion::CompletionNotice;
 pub use config::{COMPLETION_OPEN_CONTEXT, COMPLETION_SELECTED_CONTEXT};
 pub use diagnostics::{DiagSource, EditorDiagnostic, FixId, Severity};
 pub use hover::{HoverAction, HoverContent, HoverPart, HoverReply, HoverRow, HoverTarget};

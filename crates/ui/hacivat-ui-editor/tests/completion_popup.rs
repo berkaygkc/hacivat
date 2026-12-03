@@ -80,6 +80,8 @@ impl Fake {
             replace: start..req.offset,
             valid_for: ValidFor::WordExtension,
             is_incomplete: self.incomplete.get(),
+            // ## m5-t38-completion (named exception: the new field)
+            notice: None,
         }
     }
 

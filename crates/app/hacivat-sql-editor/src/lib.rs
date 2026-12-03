@@ -75,3 +75,5 @@ pub use host::{CompletionReader, DiagnosticsReader, HoverReader, ReaderProbe, Re
 pub use service::{
     CompletionAnswer, CompletionAnswerReply, ConnectionBinding, HoverAnswer, HoverAnswerReply,
 };
+// ## m5-t38-completion: the `[completion]` settings as completion reads them.
+pub use completion::completion_config;

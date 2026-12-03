@@ -17,6 +17,8 @@ pub mod find_bar;
 pub mod format_toast;
 // ## m3b-t01b-seams: the idle-transaction toast (Task 22).
 pub mod idle_toast;
+// ## m5-t38-completion: a console's language binding (catalog, settings, usage).
+pub mod language;
 pub mod registry;
 pub mod status;
 pub mod toolbar;

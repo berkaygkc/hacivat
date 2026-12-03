@@ -3527,3 +3527,31 @@ lines; `hacivat-sql-editor/src/{preview,service}.rs`.)
   (the page's own, its Segmented and Select labels) must have been in view once, and none may
   be cut, ellipsized or out of its card. It found one more: the literal case Select ellipsized
   "Anahtar sözcükler gibi" at 200 px; the Select rows are 236 px now.
+
+## m5-t38 — the completion popup's notices and accept hook (UI-EDIT-16 steps 3–4)
+
+M5 Task 38 (the `## m5-t07` "Left to Task 38" items). Engine side: ADR 0010 `## m5-t38`.
+
+- **Named items.** `CompletionNotice { Loading, Empty, NotHere, TimedOut }` with its Fluent id;
+  `CompletionResponse::notice` (why an empty answer is empty) and `PopupView::notice`;
+  `LanguageService::completion_accepted(doc, &PopupItem)` (default nothing), called after an
+  accept's edit landed; `completion::{ui_text, UiArg}` so a language service renders its
+  details with the app's Fluent provider. The two `CompletionResponse` literals in tests
+  (`completion_popup.rs`, `seams_m5.rs`) gained `notice: None` (named exceptions).
+- **Notices are explicit only.** An automatic request with nothing to show stays closed, as
+  before; an open list whose background answer is empty closes, as before.
+  - "Loading suggestions…" shows 200 ms after `editor.complete` while its request is in flight
+    (`LOADING_DELAY`); and when the answer says names are loading (`Loading`): the editor
+    asks again every 250 ms, at most 20 times, then says "No suggestions".
+  - "No suggestions", "No suggestions available here" and "No suggestions (timed out)" show
+    for 1.5 s (`NOTICE_HOLD`), then the popup closes. An explicit first answer whose items
+    match nothing at the caret says "No suggestions" too.
+- **Drawing.** A notice is one 23 px row in the list's width (302 px), caption type in `text_2`,
+  at the place the popup would take (the side rule of `## m5-t07`; a real answer then keeps
+  the place, R-DF-8). No footer: there is nothing to choose. The notice is said politely once.
+- **Keys.** While a notice shows the context is `CompletionOpen` (Escape closes it); nothing is
+  selected, so Enter and Tab keep their editor meaning (R-M5-61's fall-through). Any typing or
+  caret move closes it.
+- **Accept.** After the `input.complete` edit lands, the service hears `completion_accepted`
+  (usage, R-M5-15).
+- **Shots:** the notice row is Task 44's (carry).

@@ -8864,3 +8864,165 @@ The UI is ADR 0007 `## m5-t42`. The engine-facing parts:
   U+3164, U+FFA0, U+2800; 22 code points); `AliasWord` needed it because the Hangul fillers are
   letters to Unicode. Test `m5_t42_invisible_characters_are_refused_in_table_names_and_aliases`.
 - The preview's wrapping is ADR 0007 `## m5-t42-fr2` (I3).
+
+## m5-t38 — completion end to end with the language service (UI-EDIT-16)
+
+(Task 38: `hacivat-sql-editor/src/completion.rs`, named items in `service.rs`; the editor's
+named items in `hacivat-ui-editor/src/{completion.rs, completion/state.rs, completion/popup.rs,
+service.rs}` (ADR 0007 `## m5-t38`); the app's `console/language.rs` (new) with named lines in
+`console/{mod,view}.rs` and `explorer/live.rs`; `sql-ide` named items for the carries below; FTL
+block `## m5-t38-completion` in `locales/{en,tr}/hacivat-ui.ftl`. Tests
+`hacivat-app/tests/completion_m5.rs`, `sql-ide/tests/outer_qualifier.rs`, unit tests in
+`hacivat-sql-editor/src/completion.rs`.)
+
+### The service answers the editor
+
+- **`request_completion`** calls `SqlLanguageService::complete` (the trigger mapped: `Invoked`,
+  a typed word character → `Typing`, `.`/a space → `Character`) and maps the
+  `CompletionAnswer` (`completion::response`):
+  - kinds: table and view → `Record`, column → `Field`, schema and database → `Namespace`,
+    function and procedure → `Function`, alias, CTE, variable and parameter → `Variable`, a
+    JOIN item → `Snippet`, everything else (types, settings, values) → `Text`;
+  - `valid_for`: `IdentifierPrefix` → `WordExtension`, `Nothing` → `Version`;
+  - the tolerant key is the editor's own `tolerant_fold` of the filter key;
+  - each detail is rendered through Fluent (`hv-compl-detail-*`, `hv-compl-kind-*`): the codes
+    of `## m5-t33a` and `## m5-t34`, an `-unverified` code wrapped in "… · not verified", an
+    unknown code or a missing argument shown as the kind's word. The row estimate is a Fluent
+    number (`UiArg::Count`), so its digits follow the region (L15(d): "~12.345 satır").
+  - **Why an empty answer is empty** (`CompletionResponse::notice`, ADR 0007 `## m5-t38`):
+    `timed_out` → "No suggestions (timed out)"; `CompletionList::unavailable` → "No
+    suggestions available here"; incomplete while the document is bound to a catalog whose
+    subscription runs → "Loading suggestions…" (the editor asks again); otherwise "No
+    suggestions". An unbound console's incomplete list is "No suggestions": nothing will load.
+- **Stale and given-up answers** (the `## m5-t36-fr1` carry): `complete` already drops `Stale`
+  and an automatic `GaveUp`; the editor's next keystroke asks again (UI-EDIT-16 step 2). An
+  explicit invoke that gives up answers `timed_out` (`## m5-t36-fr2` 5), shown as above.
+- **Triggers** (`completion_triggers`, ADR 0007 `## m5-t07`'s carry): `.`; `FROM`, `JOIN`,
+  `INTO`, `UPDATE`, `TABLE`; the quote openers by dialect (PostgreSQL and the others `"`;
+  MySQL/MariaDB `` ` `` and `"`; SQLite `"`, `` ` `` and `[`).
+- **Usage** (R-M5-15): the editor's new accept hook (`completion_accepted`) calls
+  `record_accepted` with the item's kind and label. A JOIN clause and a value (`Snippet`,
+  `Text`) are text, not names, and are never counted. Each request ranks with the profile's
+  `usage_top(200)` (`CompletionConfig::usage`), mapped back to `sql-ide` kinds (a `Record`
+  counts for tables and views).
+
+### Settings (the `## m5-t33b` and `## m5-t42-fr1` carries)
+
+`hacivat_sql_editor::completion_config` maps every `[completion]` key the service reads:
+`after_relation_keyword`; `aliases`; `qualify.{database,schema,table}`; `keyword_case`;
+`suggest_scope` (`SearchPath`/`AllSchemas` one to one); `custom_aliases` (one
+`CustomAliases::insert` per `iter()` pair, table then alias); `join_operand_order`,
+`name_heuristics`, and `joins.use_aliases` (aliases not `off`). `auto_popup` and
+`after_relation_keyword` also stay the editor's (`## m5-t42`). The app sends it at console
+creation and on every settings change. The defaults map to `sql-ide`'s defaults
+(`every_completion_setting_reaches_the_config`).
+
+### The app binds each console (`console::language`, the `## m5-t36` carries)
+
+- `attach(console)` from the console host's `open_editor` (named line), then `sync` whenever
+  the explorer's `CatalogHost`, the consoles' registry, `AppState` or `ConnectionsModel` change,
+  and whenever the console's session reports new schema facts (a watcher on its
+  `SessionSnapshot::schema`). `sync` sends only what changed.
+- **The connection:** while the explorer holds the profile's catalog open
+  (`explorer::live::profile_catalog`, a named item: the hub's `Catalog` and `IntroHandle`),
+  `set_connection` with `CatalogSource::Live { catalog, hooks: lookup_hooks(), search_path }`.
+  - The search path is the session's (`SearchPath::for_pg` from its database, its
+    `search_path` setting and its user; `for_mysql` from its database; `for_sqlite` from its
+    attached schemas). Before the session reported them, the profile's database with an
+    unknown setting: `pg_catalog` resolves and every other unqualified name is `Unknown`.
+  - A new catalog (by identity), a new path, or a binding whose subscription closed
+    (`CatalogFreshness::Failed`) binds again, which gives a fresh connection id (the
+    `## m5-t36-fr1` carry). A profile with no open catalog is unbound.
+  - **Deviation:** `session` stays `None` in the binding; the view's search path carries the
+    session's order (`sql-sema` reads the catalog's order when the session's is unknown).
+- **A publish:** a moved `live::applied(profile)` calls `refresh` (the host drains its bridges,
+  the diagnostics are asked again).
+- **Usage recording:** `set_usage_recording(doc, history.enabled && profile.record_history)`
+  (there is no private console yet, so D-061's other half has nothing to read).
+- **The sink** (`AppUsage`, one per app): `record` sends `history::usage::record` to the
+  store's writer on the core runtime (`HistoryMeta { private: false, origin: Console }`); `top`
+  answers a per-profile cache at once and refreshes it there when it is older than 30 s or a
+  record changed it (`top` never blocks); `clear` clears the cache and the rows. It follows the
+  store (opened only while history is on), the runtime and `completion.usage_ranking` (off:
+  `top` answers nothing).
+- **Not wired:** the profile's `[completion]` virtual-FK rules (`joins.vfk_rules`, the profile
+  data file) stay empty (carry below).
+
+### `sql-ide` (named exceptions)
+
+- **`CompletionList::unavailable`** (`mod.rs`, `providers.rs`): set where a role name or an
+  object name is asked, or the statement is not modelled (the `## m5-t33a-fr1` carry: such a
+  list is "No suggestions available here", not "Loading…").
+- **A relation's row estimate** (`insert.rs` `render_deferred`): `compl.detail.relation`
+  gains a second argument, `DiagArg::Int(rows)`, read for the kept items only (≤ 200 lookups).
+- **Built-ins without a search path** (`providers.rs`, the function provider): an unknown
+  search path no longer ends the provider before the curated built-ins. A MySQL/MariaDB
+  console with no database chosen completes `concat_ws`; no stored routine is listed and the
+  list stays incomplete.
+- **C-M5-11** (`insert.rs`): an unaliased relation inserted where the owning block writes
+  `name.` and an **outer** level's item answers to `name` today would take that qualifier over.
+  `Renderer::rebinds_outer` makes such an alias required (as a self-join's is, whatever
+  `completion.aliases` says); where no alias can be made the relation (or CTE, or file-DDL
+  relation) is refused, and a JOIN item is not offered. The T33b rule is kept when no outer
+  item answers (`SELECT users.name FROM use┃` inserts `users`).
+
+### Reduced mode (R-M5-42)
+
+The plan's `reduced_mode_offers_keywords_only` is inverted, as R-M5-42 rules: in the editor's
+reduced tier completion still reads the statement at the caret, so names are offered. Test
+`reduced_mode_offers_names_not_keywords_only` (renamed for what it asserts).
+
+### Deviations
+
+1. **`completes_in_literal`** keeps the fail-closed default: typing inside a string never opens
+   the list automatically. An explicit invoke inside an enum literal still asks (the editor's
+   `may_ask(explicit)`), and `sql-ide` answers the labels.
+2. **The plan's "~12k rows" example** is written in full ("~12,345 rows" / "~12.345 satır"):
+   the plan's fixed test value is the full number in the region's format; no compact number
+   formatter is used.
+3. **Row estimates for views and CTEs**: only catalog relations carry one.
+4. **Synonyms** (the `## m5-t34` deviation 1 carry) are not shown: the detail line names the
+   owner already.
+5. **MySQL executable comments** (the `## m5-t33a` carries): completion inside `/*! … */` is
+   unchanged (fails closed: fewer items, never a wrong insertion).
+
+### Found while testing (for the controller)
+
+- **System-schema lists are never complete on MySQL/MariaDB**, and on PostgreSQL only with the
+  initdb-only fact (`ServerFacts::system_schema_extras == Some(false)`, rulings R-W5-6/R-W5-7):
+  `SnapshotView::relations` answers such a `Partial` list `Unknown`, so completion lists no
+  relation of `information_schema.` there (the popup says "Loading suggestions…", then "No
+  suggestions" after 5 s). The system views still resolve (point lookups, columns:
+  `SELECT SCHEMA_NA┃ FROM information_schema.SCHEMATA` completes). Offering the known part
+  of a partial list needs a `CatalogView` answer it does not have (a `Lookup` that carries a
+  partial list), a seam change in `sql-catalog`/`hacivat-meta`: not made here.
+  `builtins_complete_offline_per_version` therefore proves the PostgreSQL view by its name
+  (with the initdb fact an offline cache keeps) and the MySQL/MariaDB view by its columns.
+
+### Tests
+
+`completion_m5.rs`: the plan's `corpus_compl_rows_through_the_real_popup` (COMPL-04, -25, -27,
+JOIN-01 typed, completed over the seed and accepted with Enter), `space_after_from_opens_after_100ms`,
+`production_console_completion_never_hides_trust_signals`,
+`reduced_mode_offers_names_not_keywords_only` (R-M5-42),
+`completion_works_on_a_read_only_production_console`, `builtins_complete_offline_per_version`
+(every shipped PostgreSQL, MySQL and MariaDB line: a system view and a built-in function),
+`detail_numbers_follow_the_region_locale`; and `an_empty_explicit_answer_says_so_and_closes`,
+`an_accepted_name_is_counted_and_a_join_clause_is_not`, `a_console_binds_its_profiles_open_catalog`
+(the real binding: the explorer's fake source opens the profile's catalog, the console host's
+console is bound to it and completes its tables). `sql-ide/tests/insertion.rs`
+`an_alias_never_rebinds_written_names` (T33b) now expects `customers c` in its correlated
+case (named exception: that line asserted the C-M5-11 hazard). Mutation checked: with
+`rebinds_outer` answering `false`, two of the three `outer_qualifier.rs` tests fail. `outer_qualifier.rs` (C-M5-11): 3.
+`hacivat-sql-editor` unit tests: 3.
+
+### Carries
+
+- **Task 43:** measure the explicit invoke → visible popup (B3 ≤ 50 ms) through this path; the
+  "Loading…" re-ask runs every 250 ms for at most 5 s.
+- **Task 44:** the notice row in the shots (EN/TR, 960×600), VoiceOver for the notices
+  (announced politely).
+- **Controller (seam):** partial catalog lists for completion (above).
+- **Later (profile data):** `joins.vfk_rules` from the profile's `[completion]` section.
+- **Later (private consoles):** `set_usage_recording` takes the console's private flag once
+  one exists (D-061).
