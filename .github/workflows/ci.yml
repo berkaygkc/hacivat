@@ -18,6 +18,17 @@ on:
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
+    # ## m5-ci-10: a branch confirmation runs only the jobs it needs. `docker` runs the server
+    # tests (docker-full, sql-differential, about 30 minutes); `platforms` runs the Linux and
+    # Windows builds and the Turkish-locale test; `full` (the default) runs everything, as the
+    # nightly schedule does. macOS is verified locally before every merge.
+    inputs:
+      scope:
+        description: "full | docker | platforms"
+        required: false
+        default: full
+        type: choice
+        options: [full, docker, platforms]
 
 permissions:
   contents: read
@@ -32,6 +43,7 @@ defaults:
 
 jobs:
   build-test:
+    if: (inputs.scope == '' || inputs.scope == 'full' || inputs.scope == 'platforms')
     name: build-test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # ## m4b-cifix-6 (R-C0-15): Windows reached the 90-minute cap with every test passing.
@@ -213,6 +225,7 @@ jobs:
           fi
 
   tokens:
+    if: (inputs.scope == '' || inputs.scope == 'full')
     name: tokens
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -226,6 +239,7 @@ jobs:
         run: cargo run --locked -p xtask -- tokens --check
 
   check-deps:
+    if: (inputs.scope == '' || inputs.scope == 'full')
     name: check-deps
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -254,6 +268,7 @@ jobs:
         run: cargo run --locked -p xtask -- gen-syntax --check
 
   l10n-check:
+    if: (inputs.scope == '' || inputs.scope == 'full')
     name: l10n-check
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -270,6 +285,7 @@ jobs:
 
   # Turkish locale on the host: casing and formatting must not depend on LANG (INV-3).
   turkey-test:
+    if: (inputs.scope == '' || inputs.scope == 'full' || inputs.scope == 'platforms')
     name: turkey-test
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -323,6 +339,7 @@ jobs:
 
   # Spec 7.1 / F29: runtime language switching (tests of Tasks 13, 16 and 17).
   switch:
+    if: (inputs.scope == '' || inputs.scope == 'full')
     name: switch (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -382,6 +399,7 @@ jobs:
   # Needs the `hacivat` binary's --smoke flag (Task 13, F17). Skips until crates/bin/hacivat/src/smoke.rs
   # exists, so this job stays green on a branch that predates the app shell.
   launch-smoke:
+    if: (inputs.scope == '' || inputs.scope == 'full')
     name: launch-smoke (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -475,6 +493,7 @@ jobs:
             || { echo "::error::no libpg-query= line with one statement"; exit 1; }
 
   deny:
+    if: (inputs.scope == '' || inputs.scope == 'full')
     name: cargo-deny
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -490,7 +509,7 @@ jobs:
   # Full test set, line 5 (F10): release-only fallback and the 10 ms parse budget.
   release-tests:
     name: release-tests
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.scope == '' || inputs.scope == 'full')
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -504,7 +523,7 @@ jobs:
 
   bench:
     name: bench (regression signal only)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.scope == '' || inputs.scope == 'full')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -573,7 +592,7 @@ jobs:
   # here signs, notarizes or minisigns; releases are signed locally from these artifacts.
   nightly-package:
     name: nightly-package (${{ matrix.os }})
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.scope == '' || inputs.scope == 'full')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -657,7 +676,7 @@ jobs:
   # Task 18's pseudo-locale screen harness. Skips until tests/shots.rs exists.
   pseudo-screens:
     name: pseudo-screens (${{ matrix.os }} ${{ matrix.part }}/${{ matrix.parts }})
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.scope == '' || inputs.scope == 'full')
     runs-on: ${{ matrix.os }}
     # ## m3b-ci (controller): the M3b shot set (3,244 states) outgrew 60 min on hosted runners.
     timeout-minutes: 180
@@ -753,7 +772,7 @@ jobs:
   # the servers run with the throwaway test credentials of docker/m2a.
   docker-pr:
     name: docker-pr
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    if: (github.event_name == 'pull_request' || github.event_name == 'push') && (inputs.scope == '' || inputs.scope == 'full')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -785,7 +804,7 @@ jobs:
   # a schedule or by hand. No secrets: the servers use the throwaway credentials of docker/m2a.
   docker-full:
     name: docker-full
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.scope == '' || inputs.scope == 'full' || inputs.scope == 'docker')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -841,7 +860,7 @@ jobs:
   # inputs (`hacivat-meta`, `hacivat-introspect`, `assets/system-catalogs`).
   minicat-verify:
     name: minicat-verify
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request') && (inputs.scope == '' || inputs.scope == 'full')
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -932,7 +951,7 @@ jobs:
   # round trip loudly (the Linux build has the Secret Service backend only).
   keyring-linux:
     name: keyring-linux
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.scope == '' || inputs.scope == 'full')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -948,7 +967,7 @@ jobs:
 
   keyring-windows:
     name: keyring-windows
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.scope == '' || inputs.scope == 'full')
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -965,7 +984,7 @@ jobs:
   # owns the test and writes it as `#[ignore = "ci-linux"]`.
   vault-linux:
     name: vault-linux
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.scope == '' || inputs.scope == 'full')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -985,7 +1004,7 @@ jobs:
   # tests in their crates.
   fuzz-sql:
     name: fuzz-sql (nightly, 10 min per target)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.scope == '' || inputs.scope == 'full')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -1054,7 +1073,7 @@ jobs:
   # repository root, cargo-fuzz otherwise picks `fuzz/`).
   fuzz-meta:
     name: fuzz-meta (nightly, 10 min per target)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.scope == '' || inputs.scope == 'full')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -1112,7 +1131,7 @@ jobs:
   # no libclang step). Bodies: Task 20; until then the targets build and run their stub calls.
   fuzz-scripts:
     name: fuzz-scripts (nightly, 10 min per target)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.scope == '' || inputs.scope == 'full')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -1163,7 +1182,7 @@ jobs:
   # `bench-sql` (relative signal only, L2: no figure is asserted).
   sql-differential:
     name: sql-differential (nightly)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.scope == '' || inputs.scope == 'full' || inputs.scope == 'docker')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -1225,7 +1244,7 @@ jobs:
   # the grammars' libFuzzer dictionaries.
   m5-fuzz:
     name: m5-fuzz (nightly parser targets, 10 min per target)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.scope == '' || inputs.scope == 'full')
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
