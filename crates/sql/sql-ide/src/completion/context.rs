@@ -1122,6 +1122,9 @@ fn name_ref_role(ctx: &mut CompletionContext, qn: &SyntaxNode, d: &DialectCtx, q
                 _ => set_roles(ctx, &[Role::ObjectName]),
             }
         }
+        // ## m5-t38-fr1 (named line; the review's probe C): PostgreSQL's `SELECT … INTO t`
+        // creates `t`: a new name, never an existing table offered to overwrite.
+        SyntaxKind::INTO_TABLE => set_roles(ctx, &[Role::NewName]),
         // The name a definition creates (fix round 1, I3): a new name, nothing offered.
         SyntaxKind::CREATE_TABLE_STMT
         | SyntaxKind::CREATE_VIEW_STMT

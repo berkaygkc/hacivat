@@ -59,6 +59,9 @@ struct Bound {
     /// A failed binding was made again for this catalog at this applied generation: once per
     /// pair, so a catalog that fails every time is not bound on every sync.
     rebound: Option<(usize, u64)>,
+    // ## m5-t38-fr1 (test hook)
+    /// How often a publish asked the service to refresh.
+    refreshes: u64,
     /// The `[completion]` settings sent.
     config: Option<sql_ide::CompletionConfig>,
     /// The session followed, and its watcher.
@@ -92,8 +95,13 @@ pub(crate) fn install(cx: &mut App) {
 /// sink.
 pub(crate) fn attach(console: ConsoleId, cx: &mut App) {
     install(cx);
-    if let Some(service) = Consoles::get(cx, console).and_then(|s| s.service.clone()) {
+    if let Some(state) = Consoles::get(cx, console)
+        && let (Some(service), Some(editor)) = (state.service.clone(), state.editor.clone())
+    {
         service.set_usage_sink(usage_sink(cx));
+        // ## m5-t38-fr1 (M3): a closed catalog subscription binds again at once.
+        let doc = editor.read(cx).doc();
+        service.on_catalog_failed(doc, Rc::new(move |cx: &mut App| sync(console, cx)));
     }
     sync(console, cx);
 }
@@ -148,7 +156,8 @@ pub(crate) fn sync(console: ConsoleId, cx: &mut App) {
         }
     }
     // Usage recording (R-M5-15, D-061; no console is private yet).
-    let history_on = settings.as_ref().is_none_or(|s| s.history.enabled);
+    // ## m5-t38-fr1 (nit): fails closed without the app's settings.
+    let history_on = settings.as_ref().is_some_and(|s| s.history.enabled);
     let record = history_on && profile.as_ref().is_some_and(|p| p.record_history);
     service.set_usage_recording(doc, record);
 
@@ -206,6 +215,7 @@ pub(crate) fn sync(console: ConsoleId, cx: &mut App) {
                 // UI-EDIT-15 step 5: a publish the explorer applied asks again at once.
                 if applied != bound.applied {
                     bound.applied = applied;
+                    bound.refreshes += 1;
                     service.refresh(doc, cx);
                 }
             }
@@ -274,6 +284,9 @@ struct UsageState {
     ranking: bool,
     /// `top` per profile: the answer, when it was read, whether a read runs.
     cache: HashMap<ProfileId, (Option<Instant>, Vec<UsageScore>, bool)>,
+    // ## m5-t38-fr1 (I4)
+    /// Moves on every record and clear: a `top` read started before is not cached.
+    generation: u64,
 }
 
 /// The app's usage sink: the history store's `completion_usage` table (R-M5-15). Every call
@@ -286,6 +299,28 @@ pub struct AppUsage {
 impl AppUsage {
     fn with<R>(&self, f: impl FnOnce(&mut UsageState) -> R) -> R {
         f(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    // ## m5-t38-fr1 (I4)
+    /// Forgets the cached ranking of `profile` (`None`: of every profile) and every read in
+    /// flight, before the rows are deleted: "Clear completion history" and profile deletion
+    /// (`history::clear::clear_completion_usage`) and [`UsageSink::clear`] come through here.
+    pub fn forget(&self, profile: Option<ProfileId>) {
+        self.with(|s| {
+            s.generation += 1;
+            match profile {
+                Some(id) => {
+                    s.cache.remove(&id);
+                }
+                None => s.cache.clear(),
+            }
+        });
+    }
+
+    /// Test hook: how many profiles have a cached ranking.
+    #[doc(hidden)]
+    pub fn cached_profiles(&self) -> usize {
+        self.with(|s| s.cache.values().filter(|e| e.0.is_some()).count())
     }
 }
 
@@ -333,7 +368,9 @@ impl UsageSink for AppUsage {
             return;
         };
         let (store, runtime) = self.with(|s| {
-            // The next `top` reads again (the store's writer orders the two).
+            // The next `top` reads again (the store's writer orders the two), and a read in
+            // flight is not cached (## m5-t38-fr1, I4).
+            s.generation += 1;
             if let Some(e) = s.cache.get_mut(&profile) {
                 e.0 = None;
             }
@@ -370,20 +407,22 @@ impl UsageSink for AppUsage {
             let stale = e.0.is_none_or(|at| at.elapsed() >= TOP_FRESH);
             let read = (stale && !e.2).then(|| {
                 e.2 = true;
-                (s.store.clone(), s.runtime.clone())
+                (s.store.clone(), s.runtime.clone(), s.generation)
             });
             (e.1.clone(), read)
         });
-        if let Some((Some(store), Some(rt))) = read {
+        if let Some((Some(store), Some(rt), generation)) = read {
             let state = self.state.clone();
             let n = u32::try_from(limit).unwrap_or(u32::MAX);
             let work = usage::top(&store, id, None, n, now_ms());
             rt.spawn(async move {
                 let got = work.await;
                 let mut s = state.lock().unwrap_or_else(PoisonError::into_inner);
+                let current = s.generation == generation;
                 let e = s.cache.entry(id).or_insert((None, Vec::new(), false));
                 e.2 = false;
-                if let Ok(scores) = got {
+                // ## m5-t38-fr1 (I4): a record or a clear came after the read started.
+                if current && let Ok(scores) = got {
                     e.0 = Some(Instant::now());
                     e.1 = scores
                         .into_iter()
@@ -401,18 +440,12 @@ impl UsageSink for AppUsage {
 
     fn clear(&self, profile: Option<&str>) {
         let id = profile.and_then(|p| p.parse::<ProfileId>().ok());
-        let (store, runtime) = self.with(|s| {
-            match id {
-                Some(id) => {
-                    s.cache.remove(&id);
-                }
-                None => s.cache.clear(),
-            }
-            (s.store.clone(), s.runtime.clone())
-        });
+        // ## m5-t38-fr1 (nit): a profile that names none clears nothing, not every profile.
         if profile.is_some() && id.is_none() {
             return;
         }
+        self.forget(id);
+        let (store, runtime) = self.with(|s| (s.store.clone(), s.runtime.clone()));
         if let (Some(store), Some(rt)) = (store, runtime) {
             let work = usage::clear(&store, id);
             rt.spawn(async move {
@@ -434,8 +467,9 @@ fn usage_sink(cx: &mut App) -> Rc<AppUsage> {
 }
 
 /// The sink follows the history store (opened only while history is on), the core runtime and
-/// `completion.usage_ranking`.
-fn refresh_usage(cx: &mut App) {
+/// `completion.usage_ranking`. ## m5-t38-fr1 (I3): `history::set_store` calls it too, so a store
+/// that opens after a console attached is used.
+pub(crate) fn refresh_usage(cx: &mut App) {
     let Some(u) = cx.try_global::<Bindings>().and_then(|b| b.usage.clone()) else {
         return;
     };
@@ -457,6 +491,20 @@ fn refresh_usage(cx: &mut App) {
         s.runtime = runtime;
         s.ranking = ranking;
     });
+}
+
+// ## m5-t38-fr1 (I4)
+/// The app's usage sink, once a console attached.
+pub fn app_usage(cx: &App) -> Option<Rc<AppUsage>> {
+    cx.try_global::<Bindings>()?.usage.clone()
+}
+
+/// Test hook: how often a publish the explorer applied asked `console`'s service to refresh.
+#[doc(hidden)]
+pub fn refreshes(console: ConsoleId, cx: &App) -> u64 {
+    cx.try_global::<Bindings>()
+        .and_then(|b| b.by_console.get(&console))
+        .map_or(0, |b| b.refreshes)
 }
 
 /// Test hook: the catalog `console`'s service was last bound to (its identity), if any.

@@ -792,3 +792,350 @@ fn a_console_binds_its_profiles_open_catalog(cx: &mut TestAppContext) {
     });
     stop_core_runtime_test(cx);
 }
+
+// ## m5-t38-fr1 — the binding, usage and settings through the real `console::language` sync
+
+/// An explorer source whose every open makes a new catalog (as a reopened profile does), and
+/// which keeps each catalog's publisher.
+#[derive(Default)]
+struct Fresh {
+    made: std::sync::Mutex<Vec<(Arc<Catalog>, hacivat_meta::snapshot::Publisher)>>,
+}
+
+impl hacivat_app::explorer::live::CatalogSource for Fresh {
+    fn ensure(
+        &self,
+        _: Arc<hacivat_session::profile::Profile>,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<hacivat_introspect::hub::ProfileCatalog, hacivat_introspect::hub::HubError>,
+    > {
+        let catalog = Arc::new(Catalog::new(Arc::new(ServerFacts::new(
+            DbmsKind::Postgres,
+            IdentCtx::new(MetaDialect::Postgres),
+        ))));
+        let publisher = catalog.publisher().expect("the publisher");
+        self.made.lock().unwrap().push((catalog.clone(), publisher));
+        let pc = hacivat_introspect::hub::ProfileCatalog {
+            catalog: catalog.clone(),
+            handle: hacivat_introspect::engine::IntroHandle::detached(catalog),
+            cache: hacivat_introspect::hub::CacheMode::MemoryOnly(
+                hacivat_introspect::hub::MemoryOnlyReason::CacheUnavailable,
+            ),
+        };
+        Box::pin(async move { Ok(pc) })
+    }
+    fn shutdown(&self, _: hacivat_proto::ProfileId) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+    fn has_cache(&self, _: hacivat_proto::ProfileId) -> bool {
+        false
+    }
+}
+
+impl Fresh {
+    fn latest(&self) -> Arc<Catalog> {
+        self.made
+            .lock()
+            .unwrap()
+            .last()
+            .expect("a catalog")
+            .0
+            .clone()
+    }
+    fn count(&self) -> usize {
+        self.made.lock().unwrap().len()
+    }
+}
+
+/// A console the console host made (so `console::language` attached it), bound to its
+/// profile's catalog from a [`Fresh`] source.
+struct Bound {
+    vcx: &'static mut VisualTestContext,
+    console: ConsoleId,
+    editor: Entity<EditorView>,
+    service: Rc<SqlLanguageService>,
+    doc: DocId,
+    profile: hacivat_proto::ProfileId,
+    source: Arc<Fresh>,
+}
+
+fn bound_console(cx: &mut TestAppContext) -> Bound {
+    use hacivat_app::explorer::live as hlive;
+    let vcx = shell_with_fake(
+        cx,
+        "en",
+        hacivat_driver::fake::FakeDriver::new(DbmsKind::Postgres),
+    );
+    in_window(vcx, |window, _| window.activate_window());
+    let source = Arc::new(Fresh::default());
+    let as_source: Arc<dyn hlive::CatalogSource> = source.clone();
+    vcx.cx.update(|cx| hlive::set_source(as_source, cx));
+    let mut p = test_profile("orders-dev", Some(EnvTag::Dev), "127.0.0.1");
+    p.database = Some("app".to_string());
+    let profile = add_profile(vcx, p);
+    connect(vcx, "orders-dev");
+    let console = |vcx: &VisualTestContext| {
+        let tab = with_ws(vcx, |ws, _, _| ws.active_tab())?;
+        vcx.cx.read(|cx| Consoles::by_tab(cx, tab))
+    };
+    wait_until(vcx, "the console", |vcx| console(vcx).is_some());
+    let id = console(vcx).expect("the console");
+    vcx.cx.update(|cx| hlive::open(profile, cx));
+    wait_until(vcx, "the console bound to the open catalog", |vcx| {
+        vcx.cx.read(|cx| {
+            let open = hlive::profile_catalog(profile, cx)
+                .map(|(c, _)| hacivat_app::console::language::catalog_identity(&c));
+            open.is_some() && hacivat_app::console::language::bound_catalog(id, cx) == open
+        })
+    });
+    let (editor, service) = vcx.cx.read(|cx| {
+        let s = Consoles::get(cx, id).expect("the console");
+        (
+            s.editor.clone().expect("an editor"),
+            s.service.clone().expect("a service"),
+        )
+    });
+    let doc = vcx.cx.read(|cx| editor.read(cx).doc());
+    Bound {
+        vcx,
+        console: id,
+        editor,
+        service,
+        doc,
+        profile,
+        source,
+    }
+}
+
+impl Bound {
+    /// Types `O` after `SELECT * FR` and accepts the preselected `FROM` with Enter.
+    fn accept_from(&mut self) {
+        let editor = self.editor.clone();
+        in_window(self.vcx, |window, cx| {
+            editor.update(cx, |v, cx| {
+                v.set_text("SELECT * FR", cx);
+                v.select_range(11..11, cx);
+            });
+            let handle = gpui::Focusable::focus_handle(editor.read(cx), cx);
+            window.focus(&handle, cx);
+        });
+        self.vcx.simulate_input("O");
+        self.vcx
+            .executor()
+            .advance_clock(Duration::from_millis(100));
+        pump_until(self.vcx, "the FROM keyword", || {
+            self.vcx.cx.read(|cx| {
+                editor.read(cx).completion_popup().is_some_and(|p| {
+                    p.selected
+                        .is_some_and(|i| p.rows[i].label.as_ref() == "FROM")
+                })
+            })
+        });
+        settle_frames(self.vcx, 8);
+        self.vcx.executor().advance_clock(Duration::from_millis(80));
+        settle_frames(self.vcx, 8);
+        press_key(self.vcx, "enter");
+        self.vcx.run_until_parked();
+        let text = self
+            .vcx
+            .cx
+            .read(|cx| editor.read(cx).snapshot().buffer.to_string());
+        assert_eq!(text, "SELECT * FROM");
+    }
+
+    fn catalog_status(&self) -> hacivat_ui_editor::CatalogFreshness {
+        use hacivat_ui_editor::LanguageService as _;
+        self.service.status(self.doc).catalog
+    }
+}
+
+/// The `## m5-t36` carries through the real sync: a publish the explorer applied asks the
+/// service to refresh; a reopened catalog is bound in place of the old one; a closed
+/// subscription (`CatalogFreshness::Failed`) is bound again at once, with no other event.
+#[gpui::test]
+fn the_binding_follows_publishes_reopens_and_failures(cx: &mut TestAppContext) {
+    use hacivat_app::console::language;
+    use hacivat_app::explorer::live as hlive;
+    let b = bound_console(cx);
+    let first = b.source.latest();
+    // A publish.
+    let before = b.vcx.cx.read(|cx| language::refreshes(b.console, cx));
+    let ns = support::live::cached_schema(DbmsKind::Postgres, &["app", "public"], &["t1"]);
+    b.source.made.lock().unwrap()[0]
+        .1
+        .publish(vec![hacivat_meta::snapshot::CatalogChange::Put(Arc::new(
+            ns,
+        ))])
+        .expect("published");
+    wait_until(b.vcx, "a refresh for the publish", |vcx| {
+        vcx.cx.read(|cx| language::refreshes(b.console, cx)) > before
+    });
+    assert_eq!(
+        b.vcx.cx.read(|cx| language::bound_catalog(b.console, cx)),
+        Some(language::catalog_identity(&first)),
+        "a publish keeps the binding"
+    );
+    // A reopened catalog (a new one) is bound in its place.
+    let made = b.source.count();
+    let closed = b.vcx.cx.update(|cx| hlive::close(b.profile, cx));
+    wait_task(b.vcx, closed);
+    b.vcx.cx.update(|cx| hlive::open(b.profile, cx));
+    wait_until(b.vcx, "the reopened catalog bound", |vcx| {
+        b.source.count() > made
+            && vcx.cx.read(|cx| language::bound_catalog(b.console, cx))
+                == Some(language::catalog_identity(&b.source.latest()))
+    });
+    // A failed subscription is bound again by the service's own watch (M3).
+    pump_until(b.vcx, "the reopened binding live", || {
+        b.catalog_status() != hacivat_ui_editor::CatalogFreshness::Failed
+    });
+    b.service.close_catalog_for_test(b.doc);
+    assert_eq!(
+        b.catalog_status(),
+        hacivat_ui_editor::CatalogFreshness::Failed
+    );
+    pump_until(b.vcx, "the failed binding made again", || {
+        b.catalog_status() != hacivat_ui_editor::CatalogFreshness::Failed
+    });
+    stop_core_runtime_test(cx);
+}
+
+/// A sink that counts what it is told (installed after the console attached).
+#[derive(Default)]
+struct Counter(std::cell::Cell<usize>);
+
+impl UsageSink for Counter {
+    fn record(&self, _: UsageEntry) {
+        self.0.set(self.0.get() + 1);
+    }
+    fn top(&self, _: &str, _: usize) -> Vec<UsageScore> {
+        Vec::new()
+    }
+    fn clear(&self, _: Option<&str>) {}
+}
+
+/// R-M5-15 and D-061 through the real sync: an accept is counted while history is on and the
+/// profile records history, and not when either is off; a `[completion]` change reaches the
+/// open console.
+#[gpui::test]
+fn usage_gating_and_settings_follow_the_real_sync(cx: &mut TestAppContext) {
+    let mut b = bound_console(cx);
+    let counter = Rc::new(Counter::default());
+    b.service.set_usage_sink(counter.clone());
+    b.accept_from();
+    assert_eq!(counter.0.get(), 1, "history on, the profile records");
+    b.vcx.cx.update(|cx| {
+        hacivat_app::shell::update_settings(cx, |s| s.history.enabled = false);
+    });
+    b.vcx.run_until_parked();
+    b.accept_from();
+    assert_eq!(counter.0.get(), 1, "history off: not counted");
+    b.vcx.cx.update(|cx| {
+        hacivat_app::shell::update_settings(cx, |s| s.history.enabled = true);
+    });
+    b.vcx.run_until_parked();
+    let mut p = b
+        .vcx
+        .cx
+        .read(|cx| {
+            cx.global::<hacivat_app::connections::ConnectionsModel>()
+                .get(b.profile)
+        })
+        .expect("the profile")
+        .as_ref()
+        .clone();
+    p.record_history = false;
+    save_draft(b.vcx, hacivat_session::profile::ProfileDraft::edit(p));
+    wait_until(b.vcx, "the profile saved", |vcx| {
+        vcx.cx.read(|cx| {
+            cx.global::<hacivat_app::connections::ConnectionsModel>()
+                .get(b.profile)
+                .is_some_and(|p| !p.record_history)
+        })
+    });
+    b.accept_from();
+    assert_eq!(
+        counter.0.get(),
+        1,
+        "a profile that records no history: not counted"
+    );
+    // A settings change reaches the open console.
+    assert_eq!(
+        b.service.completion_settings().insertion.keyword_case,
+        sql_ide::completion::insert::KeywordCase::AsTyped
+    );
+    b.vcx.cx.update(|cx| {
+        hacivat_app::shell::update_settings(cx, |s| {
+            s.completion.keyword_case = hacivat_settings::CompletionKeywordCase::Lower;
+        });
+    });
+    b.vcx.run_until_parked();
+    assert_eq!(
+        b.service.completion_settings().insertion.keyword_case,
+        sql_ide::completion::insert::KeywordCase::Lower
+    );
+    stop_core_runtime_test(cx);
+}
+
+/// I3 and I4: a history store opened after the console attached receives its accepts, its
+/// ranking is cached, and "Clear completion history" empties that cache at once (the next
+/// `top` reads again).
+#[gpui::test]
+fn the_usage_store_follows_the_app_and_clear_empties_the_ranking(cx: &mut TestAppContext) {
+    use hacivat_exec::HistoryStore;
+    use hacivat_exec::history::usage;
+    let mut b = bound_console(cx);
+    let rt = b.vcx.cx.read(|cx| {
+        cx.global::<hacivat_app::connections::ConnectionsModel>()
+            .runtime()
+    });
+    b.vcx
+        .cx
+        .update(|cx| hacivat_app::history::set_store(None, cx));
+    let path = temp_root().join("t38-usage.db");
+    let (tx, rx) = std::sync::mpsc::channel();
+    rt.spawn(async move {
+        let s = HistoryStore::open(path, hacivat_exec::HistoryConfig::default())
+            .await
+            .expect("opens");
+        let _ = tx.send(s);
+    });
+    let store = rx.recv().expect("a store");
+    // Opened after the console attached.
+    b.vcx
+        .cx
+        .update(|cx| hacivat_app::history::set_store(Some(store.clone()), cx));
+    b.vcx.run_until_parked();
+    b.accept_from();
+    let rows = |store: Arc<HistoryStore>| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let profile = b.profile;
+        rt.spawn(async move {
+            let got = usage::top(&store, profile, None, 10, i64::MAX / 2).await;
+            let _ = tx.send(got.map(|v| v.len()).unwrap_or(0));
+        });
+        rx.recv().unwrap_or(0)
+    };
+    wait_until(b.vcx, "the accept in the store", |_| {
+        rows(store.clone()) == 1
+    });
+    let usage_sink = b
+        .vcx
+        .cx
+        .read(hacivat_app::console::language::app_usage)
+        .expect("the app's sink");
+    wait_until(b.vcx, "the ranking cached", |_| {
+        !b.service.usage_top(b.doc, 10).is_empty()
+    });
+    assert_eq!(usage_sink.cached_profiles(), 1);
+    let cleared = b
+        .vcx
+        .cx
+        .update(|cx| hacivat_app::history::clear::clear_completion_usage(None, cx));
+    assert_eq!(usage_sink.cached_profiles(), 0, "the cache goes at once");
+    assert!(b.service.usage_top(b.doc, 10).is_empty());
+    let _ = wait_task(b.vcx, cleared);
+    wait_until(b.vcx, "the rows gone", |_| rows(store.clone()) == 0);
+    stop_core_runtime_test(cx);
+}

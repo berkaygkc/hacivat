@@ -30,6 +30,10 @@ const CATALOG: &str = r#"{
         "references": { "schema": "public", "table": "users", "columns": ["id"] } } ] } ] } ] }"#;
 
 fn complete(cfg: CompletionConfig, text: &str) -> CompletionList {
+    complete_t(cfg, text, Trigger::Invoked)
+}
+
+fn complete_t(cfg: CompletionConfig, text: &str, trigger: Trigger) -> CompletionList {
     let text = text.to_owned();
     sql_text::stack::spawn_big_stack("outer-qualifier".into(), move || {
         let at = text.find('┃').expect("a caret");
@@ -52,7 +56,7 @@ fn complete(cfg: CompletionConfig, text: &str) -> CompletionList {
             &db.analysis(),
             FileId(0),
             TextSize::from(u32::try_from(at).unwrap()),
-            Trigger::Invoked,
+            trigger,
             &cfg,
         )
         .expect("not cancelled")
@@ -125,5 +129,113 @@ fn a_join_item_never_takes_over_an_outer_qualifier() {
     assert!(!joins.is_empty(), "a JOIN item for users: {:?}", l.items);
     for j in &joins {
         assert!(!j.starts_with("users ON"), "never bare: {j:?}");
+    }
+}
+
+// ## m5-t38-fr1 — the review's probes B and C, adopted as tests (printed with --nocapture)
+
+/// Probe B: in every shape where the block that owns the new item writes `users.` and an outer
+/// item answers it today, the inner `users` never comes bare, in either alias mode.
+#[test]
+fn probe_c11_cases() {
+    let cases = [
+        (
+            "b outer alias named users",
+            "SELECT * FROM orders users WHERE EXISTS (SELECT 1 FROM use┃ WHERE users.id = 1)",
+        ),
+        (
+            "c deeper nested qualifier",
+            "SELECT * FROM users WHERE EXISTS (SELECT 1 FROM use┃ WHERE EXISTS \
+             (SELECT 1 FROM orders o WHERE users.id = o.user_id))",
+        ),
+        (
+            "e upper-case qualifier",
+            "SELECT * FROM users WHERE EXISTS (SELECT 1 FROM use┃ WHERE USERS.name = 'x')",
+        ),
+        (
+            "f quoted outer",
+            "SELECT * FROM \"users\" WHERE EXISTS (SELECT 1 FROM use┃ WHERE users.name = 'x')",
+        ),
+        (
+            "k LATERAL",
+            "SELECT * FROM users, LATERAL (SELECT 1 FROM use┃ WHERE users.id = 1) x",
+        ),
+        (
+            "l ON clause",
+            "SELECT * FROM users WHERE EXISTS \
+             (SELECT 1 FROM orders o JOIN use┃ ON users.id = o.user_id)",
+        ),
+        (
+            "m comma join",
+            "SELECT * FROM users WHERE EXISTS \
+             (SELECT 1 FROM orders o, use┃ WHERE users.id = o.user_id)",
+        ),
+        (
+            "n schema-qualified qualifier",
+            "SELECT * FROM users WHERE EXISTS (SELECT 1 FROM use┃ WHERE public.users.id = 1)",
+        ),
+    ];
+    for mode in [AliasMode::Off, AliasMode::Plain] {
+        for (id, text) in cases {
+            let l = complete(with_aliases(mode), text);
+            let got = inserts(&l, "users");
+            eprintln!("PROBE B {mode:?} {id}: {got:?}");
+            assert!(
+                !got.iter().any(|t| t == "users"),
+                "{mode:?} {id}: never bare: {got:?}"
+            );
+        }
+    }
+    // d: the alias of a new inner relation never equals an outer name the block writes.
+    for (id, text, label, taken) in [
+        (
+            "d1 outer o, inner orders",
+            "SELECT * FROM orders o WHERE EXISTS (SELECT 1 FROM ord┃ WHERE o.id = 1)",
+            "orders",
+            "orders o",
+        ),
+        (
+            "d2 outer u, inner users",
+            "SELECT * FROM users u WHERE EXISTS (SELECT 1 FROM use┃ WHERE u.id = 1)",
+            "users",
+            "users u",
+        ),
+    ] {
+        let l = complete(with_aliases(AliasMode::Plain), text);
+        let got = inserts(&l, label);
+        eprintln!("PROBE B {id}: {got:?}");
+        assert!(!got.iter().any(|t| t == taken), "{id}: {got:?}");
+    }
+}
+
+/// Probe C: what a space after a relation keyword opens where a new name follows (`CREATE
+/// TABLE`, `SELECT … INTO`): never an existing table to overwrite by mistake.
+#[test]
+fn probe_after_word_triggers() {
+    for text in [
+        "CREATE TABLE ┃",
+        "CREATE TABLE IF NOT EXISTS ┃",
+        "SELECT id INTO ┃ FROM users",
+        "CREATE TEMP TABLE ┃",
+    ] {
+        let l = complete_t(CompletionConfig::default(), text, Trigger::Character(' '));
+        let labels: Vec<String> = l
+            .items
+            .iter()
+            .take(8)
+            .map(|i| format!("{}:{:?}", i.label, i.kind))
+            .collect();
+        eprintln!(
+            "PROBE C {text:?}: n={} incomplete={} unavailable={} {labels:?}",
+            l.items.len(),
+            l.is_incomplete,
+            l.unavailable
+        );
+        assert!(
+            !l.items
+                .iter()
+                .any(|i| i.kind == ItemKind::Table && &*i.label == "users"),
+            "{text:?}: an existing table offered as the new name: {labels:?}"
+        );
     }
 }

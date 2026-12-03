@@ -404,6 +404,11 @@ pub fn clear_completion_usage(
     profile: Option<ProfileId>,
     cx: &mut App,
 ) -> Task<Result<UsageCleared, HistoryError>> {
+    // ## m5-t38-fr1 (I4, named line): completion's cached ranking (and any read in flight) goes
+    // before the rows do.
+    if let Some(usage) = crate::console::language::app_usage(cx) {
+        usage.forget(profile);
+    }
     let Some(path) = history_path(cx) else {
         return Task::ready(Err(HistoryError::Disabled));
     };

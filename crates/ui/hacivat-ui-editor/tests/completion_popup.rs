@@ -57,6 +57,14 @@ struct Fake {
     next: Cell<u64>,
     /// Answers say more items exist (typing asks again in the background).
     incomplete: Cell<bool>,
+    // ## m5-t38-fr1 (named exception: the review's probes)
+    /// The notice every answer carries.
+    probe_notice: Cell<Option<hacivat_ui_editor::CompletionNotice>>,
+    /// From this request on (1-based), requests are declined (`RequestId::NONE`).
+    probe_decline_from: Cell<Option<usize>>,
+    /// From this request on (1-based), answers hold `probe_items` instead of `items`.
+    probe_items_from: Cell<Option<usize>>,
+    probe_items: RefCell<Vec<PopupItem>>,
 }
 
 impl Fake {
@@ -74,14 +82,24 @@ impl Fake {
     fn answer(&self, req: &CompletionRequest) -> CompletionResponse {
         let text = self.text.borrow();
         let start = word_start(&text, req.offset);
+        // ## m5-t38-fr1: the probes' answers.
+        let later = self
+            .probe_items_from
+            .get()
+            .is_some_and(|n| self.requests() >= n);
+        let items = if later {
+            self.probe_items.borrow().clone()
+        } else {
+            self.items.borrow().clone()
+        };
         CompletionResponse {
             version: req.version,
-            items: Arc::from(self.items.borrow().clone()),
+            items: Arc::from(items),
             replace: start..req.offset,
             valid_for: ValidFor::WordExtension,
             is_incomplete: self.incomplete.get(),
             // ## m5-t38-completion (named exception: the new field)
-            notice: None,
+            notice: self.probe_notice.get(),
         }
     }
 
@@ -147,6 +165,15 @@ impl LanguageService for Fake {
         cx: &mut gpui::App,
     ) -> RequestId {
         self.asked.borrow_mut().push(req);
+        // ## m5-t38-fr1: the probe that declines from its n-th request on.
+        if self
+            .probe_decline_from
+            .get()
+            .is_some_and(|n| self.requests() >= n)
+        {
+            drop(reply);
+            return RequestId::NONE;
+        }
         self.next.set(self.next.get() + 1);
         if self.hold.get() {
             self.held.borrow_mut().push((req, reply));
@@ -1460,4 +1487,185 @@ fn popup_requests_a_visible_frame_after_measuring(cx: &mut TestAppContext) {
     assert!(asked_for >= 1, "the measuring frame asked for the next one");
     assert!(popup_bounds(&mut o).is_some(), "the next frame draws it");
     assert_eq!(settle(o.vcx), 0, "then the window is idle");
+}
+
+// ## m5-t38-fr1 — the notices under review (the reviewer's probes A1-A5, adopted as tests)
+
+use hacivat_ui_editor::CompletionNotice;
+
+fn notice(o: &Opened<'_>) -> Option<CompletionNotice> {
+    popup(o).and_then(|p| p.notice)
+}
+
+fn loading_fake() -> Rc<Fake> {
+    let fake = Fake::with(Vec::new());
+    fake.probe_notice.set(Some(CompletionNotice::Loading));
+    fake.incomplete.set(true);
+    fake
+}
+
+/// Probe A1, pinned: "Loading suggestions…" asks again every 250 ms, at most 20 times (≤ 22
+/// requests with the first), then says "No suggestions" and closes after the 1.5 s hold.
+#[gpui::test]
+fn loading_retry_is_bounded(cx: &mut TestAppContext) {
+    let fake = loading_fake();
+    let mut o = open(cx, "SELECT * FROM cu", fake.clone());
+    run(&mut o, "editor.complete");
+    assert_eq!(notice(&o), Some(CompletionNotice::Loading));
+    let mut saw_empty = false;
+    for _ in 0..40 {
+        advance(&mut o, 250);
+        settle(o.vcx);
+        if notice(&o) == Some(CompletionNotice::Empty) {
+            saw_empty = true;
+            break;
+        }
+    }
+    assert!(saw_empty, "Loading turned into No suggestions");
+    assert!(fake.requests() <= 22, "bounded: {}", fake.requests());
+    advance(&mut o, 1600);
+    settle(o.vcx);
+    assert!(popup(&o).is_none(), "closed after the hold");
+}
+
+/// I2 (probe A2): a re-ask the service declines turns "Loading suggestions…" into "No
+/// suggestions" at once, which then closes.
+#[gpui::test]
+fn a_declined_reask_ends_loading(cx: &mut TestAppContext) {
+    let fake = loading_fake();
+    fake.probe_decline_from.set(Some(2));
+    let mut o = open(cx, "SELECT * FROM cu", fake.clone());
+    run(&mut o, "editor.complete");
+    assert_eq!(notice(&o), Some(CompletionNotice::Loading));
+    advance(&mut o, 250);
+    settle(o.vcx);
+    assert_eq!(fake.requests(), 2, "the re-ask was made (and declined)");
+    assert_eq!(notice(&o), Some(CompletionNotice::Empty));
+    advance(&mut o, 1600);
+    settle(o.vcx);
+    assert!(popup(&o).is_none(), "closed after the hold");
+}
+
+/// I2: an explicit request whose reply never comes says "Loading suggestions…" after 200 ms
+/// and "No suggestions" once LOADING_LIMIT (5 s) passed, then closes.
+#[gpui::test]
+fn loading_without_a_reply_ends_after_the_limit(cx: &mut TestAppContext) {
+    let fake = Fake::with(items(&["customers"]));
+    fake.hold.set(true);
+    let mut o = open(cx, "SELECT * FROM cu", fake.clone());
+    run(&mut o, "editor.complete");
+    assert!(popup(&o).is_none(), "nothing before 200 ms");
+    advance(&mut o, 200);
+    settle(o.vcx);
+    assert_eq!(notice(&o), Some(CompletionNotice::Loading));
+    advance(&mut o, 4900);
+    settle(o.vcx);
+    assert_eq!(
+        notice(&o),
+        Some(CompletionNotice::Loading),
+        "before the limit"
+    );
+    advance(&mut o, 200);
+    settle(o.vcx);
+    assert_eq!(notice(&o), Some(CompletionNotice::Empty), "after the limit");
+    assert_eq!(fake.requests(), 1, "the lost reply is not asked again");
+    advance(&mut o, 1600);
+    settle(o.vcx);
+    assert!(popup(&o).is_none());
+}
+
+/// M1 (probe A3): an answer that replaces "Loading…" opens the list as a first answer, so
+/// one whose items match nothing at the caret says "No suggestions".
+#[gpui::test]
+fn a_nonmatching_answer_after_loading_says_no_suggestions(cx: &mut TestAppContext) {
+    let fake = loading_fake();
+    fake.probe_items_from.set(Some(2));
+    *fake.probe_items.borrow_mut() = items(&["zebra"]);
+    let mut o = open(cx, "SELECT * FROM cu", fake.clone());
+    run(&mut o, "editor.complete");
+    assert_eq!(notice(&o), Some(CompletionNotice::Loading));
+    fake.probe_notice.set(None);
+    fake.incomplete.set(false);
+    advance(&mut o, 250);
+    settle(o.vcx);
+    assert_eq!(fake.requests(), 2);
+    assert_eq!(notice(&o), Some(CompletionNotice::Empty));
+}
+
+/// M2 (probe A4): a re-invoke while "No suggestions" holds drops the old hold, so its answer,
+/// arriving after that hold would have closed the popup, opens the list.
+#[gpui::test]
+fn a_reinvoke_during_the_empty_hold_keeps_its_answer(cx: &mut TestAppContext) {
+    let fake = Fake::with(Vec::new());
+    fake.probe_notice.set(Some(CompletionNotice::Empty));
+    let mut o = open(cx, "SELECT * FROM cu", fake.clone());
+    run(&mut o, "editor.complete");
+    assert_eq!(notice(&o), Some(CompletionNotice::Empty));
+    advance(&mut o, 1000);
+    fake.hold.set(true);
+    *fake.items.borrow_mut() = items(&["customers"]);
+    fake.probe_notice.set(None);
+    run(&mut o, "editor.complete");
+    assert_eq!(
+        notice(&o),
+        Some(CompletionNotice::Loading),
+        "the new request loads"
+    );
+    advance(&mut o, 600);
+    settle(o.vcx);
+    assert!(popup(&o).is_some(), "the old hold did not close it");
+    let resp = {
+        let r = fake.held.borrow();
+        fake.answer(&r[0].0)
+    };
+    o.vcx.update(|_, cx| fake.release(vec![resp], cx));
+    o.vcx.run_until_parked();
+    settle(o.vcx);
+    assert_eq!(labels(&o), vec!["customers".to_string()]);
+    assert_eq!(notice(&o), None);
+}
+
+/// I1 (probe A5): under a notice ↑ and ↓ keep their editor meaning: the caret moves and the
+/// notice closes.
+#[gpui::test]
+fn arrow_keys_under_a_notice_move_the_caret(cx: &mut TestAppContext) {
+    let fake = loading_fake();
+    let mut o = open(cx, "SELECT 1;\nSELECT * FROM cu", fake.clone());
+    run(&mut o, "editor.complete");
+    assert_eq!(notice(&o), Some(CompletionNotice::Loading));
+    assert!(!enabled(&o, "editor.complete_select_prev"));
+    assert!(!enabled(&o, "editor.complete_select_next"));
+    let before = o
+        .vcx
+        .read(|cx| o.editor.read(cx).snapshot().selection.main().head);
+    let id = press(&mut o, "up");
+    let after = o
+        .vcx
+        .read(|cx| o.editor.read(cx).snapshot().selection.main().head);
+    assert_ne!(
+        id, "editor.complete_select_prev",
+        "the editor's own command ran"
+    );
+    assert_ne!(before, after, "the caret moved");
+    assert!(popup(&o).is_none(), "the notice closed");
+}
+
+/// M5: the service's notices show as given ("No suggestions (timed out)", "No suggestions
+/// available here"), and an automatic request with nothing shows none.
+#[gpui::test]
+fn the_service_notices_show_for_explicit_requests_only(cx: &mut TestAppContext) {
+    for n in [CompletionNotice::TimedOut, CompletionNotice::NotHere] {
+        let fake = Fake::with(Vec::new());
+        fake.probe_notice.set(Some(n));
+        let mut o = open(cx, "SELECT * FROM cu", fake.clone());
+        run(&mut o, "editor.complete");
+        assert_eq!(notice(&o), Some(n));
+        let said = popup(&o).map(|p| p.announcement.to_string());
+        assert_eq!(said.as_deref(), Some(n.message_id()));
+        type_and_wait(&mut o, "s");
+        assert!(
+            popup(&o).is_none(),
+            "{n:?}: typing closes it, and the automatic ask shows none"
+        );
+    }
 }

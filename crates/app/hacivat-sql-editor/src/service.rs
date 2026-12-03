@@ -184,6 +184,10 @@ struct Lang {
     /// Accepted completions of this document may be counted (`set_usage_recording`: the app
     /// says so for a console with history on that is not private, D-061). Off until told.
     record_usage: bool,
+    // ## m5-t38-fr1 (M3)
+    /// Told (from a later task) when the bound catalog's subscription closed, so the app binds
+    /// again at once rather than at its next sync.
+    on_catalog_failed: Option<InvalidateFn>,
     // ## m5-t36-fr1
     /// The diagnostics of both stages mapped to one version (computed once per version, not
     /// per frame).
@@ -1169,6 +1173,13 @@ impl SqlLanguageService {
         *self.completion.borrow_mut() = config;
     }
 
+    // ## m5-t38-fr1 (test hook)
+    /// What completion reads of the settings now.
+    #[doc(hidden)]
+    pub fn completion_settings(&self) -> CompletionConfig {
+        self.completion.borrow().clone()
+    }
+
     fn send_config(&self, doc: DocId, sh: &DocShared) {
         let file = sh.lang.borrow().file;
         if let (Some(file), Some(host)) = (file, self.host.get()) {
@@ -1237,6 +1248,15 @@ impl SqlLanguageService {
                     let Some(sh) = weak.upgrade() else {
                         return;
                     };
+                    // ## m5-t38-fr1 (M3): a closed subscription ends the watch and tells the
+                    // app (deferred: the listener binds again, which replaces this task).
+                    if watched.closed.load(Ordering::Relaxed) {
+                        let listener = sh.lang.borrow().on_catalog_failed.clone();
+                        if let Some(l) = listener {
+                            cx.update(|cx| cx.defer(move |cx| l(cx)));
+                        }
+                        return;
+                    }
                     let asked = sh.lang.borrow().asked_generation;
                     if now <= asked || watched.writes.load(Ordering::Relaxed) <= 1 {
                         continue;
@@ -1260,6 +1280,26 @@ impl SqlLanguageService {
             drop(old);
         }
         self.reconfigure(doc, &sh, cx);
+    }
+
+    // ## m5-t38-fr1 (M3)
+    /// Calls `listener` (from a later task) when `doc`'s bound catalog subscription closes
+    /// (`CatalogFreshness::Failed`): the app binds again.
+    pub fn on_catalog_failed(&self, doc: DocId, listener: InvalidateFn) {
+        if let Some(sh) = self.shared_of(doc) {
+            sh.lang.borrow_mut().on_catalog_failed = Some(listener);
+        }
+    }
+
+    /// Test hook: marks `doc`'s bound catalog subscription closed, as the bridge does when the
+    /// catalog goes (feature `test-support`).
+    #[doc(hidden)]
+    pub fn close_catalog_for_test(&self, doc: DocId) {
+        if let Some(sh) = self.shared_of(doc)
+            && let Some(b) = sh.lang.borrow().binding.as_ref()
+        {
+            b.state.closed.store(true, Ordering::Relaxed);
+        }
     }
 
     /// The bound connection's session changed (a `SET search_path`, a `USE`).

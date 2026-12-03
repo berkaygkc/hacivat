@@ -3555,3 +3555,19 @@ M5 Task 38 (the `## m5-t07` "Left to Task 38" items). Engine side: ADR 0010 `## 
 - **Accept.** After the `input.complete` edit lands, the service hears `completion_accepted`
   (usage, R-M5-15).
 - **Shots:** the notice row is Task 44's (carry).
+
+## m5-t38-fr1 — the notices, review fix round 1 (supersedes the m5-t38 points named below)
+
+- **Keys under a notice** (supersedes "Keys"): the context is still `CompletionOpen` (Escape
+  closes the notice), but `editor.complete_select_next`/`_prev` are off while a notice shows,
+  so ↑ and ↓ fall through to the editor: the caret moves and the notice closes.
+- **"Loading suggestions…" always ends.** Its overall deadline is `LOADING_LIMIT` (5 s from its
+  first showing), whatever the service answers; a declined re-ask ends it at once. Both say
+  "No suggestions" for 1.5 s, then close.
+- **An answer after a notice** is a first answer (its items are matched afresh, and nothing
+  matching says "No suggestions").
+- **A re-invoke under a notice** drops the old notice's hold and shows "Loading suggestions…"
+  until the new request answers (R-DF-8: the popup keeps its place).
+- Tests: `hacivat-ui-editor/tests/completion_popup.rs` block `## m5-t38-fr1` (the review's
+  probes A1–A5 and the service notices; the test `Fake` gained `probe_notice`,
+  `probe_decline_from`, `probe_items_from`, named exception).

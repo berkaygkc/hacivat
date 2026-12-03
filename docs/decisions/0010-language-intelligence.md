@@ -9253,3 +9253,56 @@ case (named exception: that line asserted the C-M5-11 hazard). Mutation checked:
 - **Later (profile data):** `joins.vfk_rules` from the profile's `[completion]` section.
 - **Later (private consoles):** `set_usage_recording` takes the console's private flag once
   one exists (D-061).
+
+## m5-t38-fr1 — review fix round 1 (supersedes the m5-t38 points named below)
+
+(Strict review of `dc5e1cf1`: C-M5-11, the settings mapping, the triggers, FTL and the binding
+held. The reviewer's probes A1–A5 are tests in `hacivat-ui-editor/tests/completion_popup.rs`;
+the editor half is ADR 0007 `## m5-t38-fr1`.)
+
+- **I1 (↑/↓ under a notice).** `editor.complete_select_{next,prev}` are on only while the popup
+  has rows (`o.notice.is_none()`). Under a notice the keys keep their editor meaning: the caret
+  moves and the notice closes. Test `arrow_keys_under_a_notice_move_the_caret`.
+- **I2 ("Loading suggestions…" forever).** Supersedes `## m5-t38`'s notice rule for Loading:
+  - a re-ask the service declines (`RequestId::NONE`) turns a Loading notice into "No
+    suggestions" at once;
+  - Loading has an overall deadline, `LOADING_LIMIT` = 5 s from its first showing, that does not
+    depend on replies: then the request in flight is cancelled and the popup says "No
+    suggestions" (and closes 1.5 s later). The 20-re-ask cap stays.
+  - Tests `a_declined_reask_ends_loading`, `loading_without_a_reply_ends_after_the_limit`,
+    `loading_retry_is_bounded` (probe A1, pinned: ≤ 22 requests).
+- **I3 (a store opened after `attach`).** `history::set_store` (named line) calls
+  `console::language::refresh_usage`, so the sink takes the store the first Run opens. Test
+  `the_usage_store_follows_the_app_and_clear_empties_the_ranking`.
+- **I4 (Clear left the ranking).** `AppUsage::forget(profile)` drops the cached ranking and
+  moves a generation counter; a `top` read started before a record or a clear is not cached.
+  `history::clear::clear_completion_usage` (Settings' "Clear completion history" and profile
+  deletion, named line) and `UsageSink::clear` both go through it, before the rows are deleted.
+  Same test as I3 (the cache is empty at once; the rows go).
+- **M1.** An answer that replaces a notice is refiltered as a first answer, so an explicit
+  invoke whose answer matches nothing at the caret says "No suggestions". Test
+  `a_nonmatching_answer_after_loading_says_no_suggestions`.
+- **M2.** A re-invoke under a notice drops its hold: the popup says "Loading suggestions…" for
+  the new request (with its own deadline) until it answers. Test
+  `a_reinvoke_during_the_empty_hold_keeps_its_answer`.
+- **M3.** `SqlLanguageService::on_catalog_failed(doc, listener)` (named item): the bound
+  catalog's watch ends when the subscription closes and tells the app (deferred), which binds
+  again at once. Test hook `close_catalog_for_test`.
+- **M4 (row estimates).** `SnapshotView::row_estimate` answers `None` until Task 15b loads the
+  `Statistics` facet, so the real app shows no "~N rows" yet; the tests read them from
+  `MemCatalog` fixtures.
+- **M5 (tests).**
+  - Editor: the TimedOut and NotHere notices, and an automatic request that shows none
+    (`the_service_notices_show_for_explicit_requests_only`).
+  - App, through the real `console::language` sync with a test explorer source whose every
+    open makes a new catalog: `the_binding_follows_publishes_reopens_and_failures` (a publish
+    the explorer applied refreshes and keeps the binding; a reopened catalog is bound in its
+    place; a closed subscription is bound again with no other event), and
+    `usage_gating_and_settings_follow_the_real_sync` (history off and `record_history = false`
+    count nothing; a `[completion]` change reaches an open console). Test hooks:
+    `console::language::{refreshes, app_usage}`, `AppUsage::cached_profiles`,
+    `SqlLanguageService::completion_settings`.
+- **Nits.** Usage recording fails closed without `AppState`. `AppUsage::clear(Some(name))` for
+  a name that is no profile id clears nothing (it cleared every profile's cache).
+- **Probe C** (`sql-ide/src/completion/context.rs`, named line): PostgreSQL's `SELECT … INTO ┃` names a table it creates (`INTO_TABLE`), so it offers nothing: a space after `INTO` (one of the trigger words) no longer opens a list of existing tables to overwrite. The probes B (C-M5-11 shapes, both alias modes, and an alias never equal to an outer one) and C are tests in `sql-ide/tests/outer_qualifier.rs`.
+- **Mutation checks:** with the notice gate on ↑/↓ removed, the declined re-ask's Empty turned off, or the cache `forget` dropped from `clear_completion_usage`, `arrow_keys_under_a_notice_move_the_caret`, `a_declined_reask_ends_loading` and `the_usage_store_follows_the_app_and_clear_empties_the_ranking` fail.
