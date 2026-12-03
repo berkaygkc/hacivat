@@ -8784,3 +8784,83 @@ reviewer's probe is now `a_switch_to_a_younger_catalog_keeps_refreshing` (with i
 - **Rename:** `host_fr1`'s `a_panicking_write_resets_the_host` is now
   `a_catalog_that_panics_when_bound_fails_its_binding`. The earlier sections keep the old
   name.
+
+## m5-t42 — Settings keys, the formatter preview and the lint seams
+
+The UI is ADR 0007 `## m5-t42`. The engine-facing parts:
+
+- **Three keys added to `hacivat-settings`' append-only list** (named exception; ADR `## m5-t33b`'s
+  carry, R-M5-55; `## m5-t31`'s R-M5-80 switch):
+  - `completion.suggest_scope`: `"search_path"` (default) or `"all_schemas"` (`SuggestScope`,
+    `sql_ide`'s `InsertConfig::suggest_scope`).
+  - `completion.custom_aliases`: a table of `table = "alias"` (`CustomAliases`), written as one
+    inline table. Validated constructors: `AliasTable::new` (1–128 bytes, no control character,
+    no `=` or `,`, no blank at either end; `name` or `schema.name`) and `AliasWord::new` (1–64
+    bytes, a letter or `_` first, then letters, digits, `_`, `$`); at most 200 entries. An entry
+    the file holds that is not valid is left out with `settings-invalid-value`
+    (`completion.custom_aliases.<name>`) and stays in the file until the user changes the setting
+    (`Pref::from_item` reads strictly, so an unreadable file value is never "already meant").
+    Whether the dialect reads an alias as one word, a keyword or a taken name is still decided
+    where it is inserted (`sql_ide::completion::alias::generate_alias`), so a word valid here
+    and not there is not used. `CompletionSettings` is no longer `Copy`.
+  - `lint.missing_group_by_on_sqlite` (bool, default `true`; `LintSettings` has a hand-written
+    `Default` now), `sql_lint::LintConfig::missing_group_by_on_sqlite`.
+- **`[format]` → `FormatOptions`**: `hacivat_sql_editor::format_preview::format_options` (the
+  preset's options, then every option the user set; `identifier_case` has its one value).
+  **Carry (Task 40):** the reformat commands use this mapping, so the preview and the commands
+  never disagree.
+- **The preview runs on a big stack** (R-M5-25): `format_preview::PreviewRunner` starts one
+  `spawn_big_stack` thread per request (16 MiB, as `ParsePool::spawn`'s one-off fallback does; a
+  request is one click or one committed field, never a stream): split as the editor splits
+  (psql), parse each statement Tolerant, `format_range`, apply the edits, lex the result into
+  painted pieces; the answer comes back on a `futures` oneshot. No parse or format work runs on
+  the UI thread or the GPUI executor. **Deviation:** not the parse pool. On `m5` the pool is
+  `service::shared_pool` (private) and Task 36 moves it into the analysis host
+  (`AnalysisHost::shared().pool()`); a runner that holds neither leaves both untouched and
+  starts no pool or host while only the Settings page is open. The sample formats whole in
+  every preset (`the_sample_formats_whole_with_every_preset`).
+- **R-M5-70** is said in the Settings help, under the preview (`hv-settings-fmt-result-names`).
+- **The project lint file** (R-M5-35): Task 42 adds no reader; it shows what Task 40 hands it
+  (`settings_ui::lint::set_project_lint`), with `sql_lint::LintConfig`'s key rule (rule id >
+  group > `all`). `LintConfig::connection_profile` stays Task 40's (`## m5-t32`'s carry).
+- **Completion usage** (R-M5-15, R-M5-47): "Clear completion history" calls
+  `history::usage::clear(store, None)`; deleting a profile calls `usage::clear(store,
+  Some(profile))` (`## m5-t01c`'s carry). With the history off, the file is opened for that
+  clear only (no retention) and closed, as M4's "Clear query history" does. Until Task 36's
+  bodies merge, `usage::clear` is the stub and the two tests that count rows stay red.
+
+## m5-t42-fr1 — review fix round 1 (supersedes the m5-t42 points named below)
+
+- **I2, the new keys feed nothing yet: carries.**
+  - **Task 38:** map `completion.suggest_scope` into `InsertConfig::suggest_scope`
+    (`SuggestScope::{SearchPath, AllSchemas}` one to one) and `completion.custom_aliases` into
+    `InsertConfig::custom_aliases`, converting `hacivat_settings::CustomAliases` (its `iter()`
+    pairs, table then alias) into `sql_ide::completion::alias::CustomAliases` with one `insert`
+    per pair. Until then both are saved and shown but completion ignores them.
+  - **Task 40:** map `lint.missing_group_by_on_sqlite` into
+    `LintConfig::missing_group_by_on_sqlite`, and the `lint.rules` rows into the user layer's
+    `LintConfig::levels` (`Default` absent; `Off`/`Error`/`Warning`/`Info` as `RuleLevel`;
+    `WeakWarning` as `Info`, the nearest level `sql_lint` has), under the project file's layer
+    (`LintConfig::layered`). Until then both are saved and shown but lint ignores them.
+- **Task 43 (deviation 5's carry):** once Task 36 has merged, move `PreviewRunner`'s job onto
+  `AnalysisHost::shared().pool()` (one thread per request today, `## m5-t42`).
+- **M6, `AliasTable::new` (supersedes `## m5-t42`'s rule).** It also refuses Unicode format
+  characters (`Cf`: bidi embeddings, overrides and isolates such as U+202E, zero-width joiners,
+  the BOM, tags; `hacivat_settings::is_format_char`, the ranges listed by hand: the crate has no
+  Unicode-category table and no manifest change is allowed) and an empty dotted part (`.`,
+  `.a`, `a.`, `a..b`). `AliasWord` is unchanged (a letter or `_` first, then letters, digits,
+  `_` or `$`; a joiner is not alphanumeric, so it is refused); the field's error text now says
+  exactly that. Tests `m5_t42_alias_tables_refuse_format_characters_and_empty_parts` and the
+  review's P2/P3 as `m5_t42_alias_tables_round_trip_over_a_standard_table_and_odd_keys`.
+- **The preview's runner** gained `PreviewRunner::run(job)` (the test hook's panicking job goes
+  through it; a panic cancels the answer: `the_runner_answers_off_the_calling_thread`).
+
+## m5-t42-fr2 — review fix round 2 (supersedes the m5-t42-fr1 points named below)
+
+- **M9.** `is_format_char` is pinned at Unicode 15.1's 170 `Cf` code points
+  (`m5_t42_the_format_character_table_is_unicode_15_1`: a Unicode bump that adds some fails
+  there). `AliasTable::new` and `AliasWord::new` also refuse the default-ignorable characters
+  outside `Cf` that draw nothing (`is_invisible_char`: U+034F, U+FE00–FE0F, U+115F, U+1160,
+  U+3164, U+FFA0, U+2800; 22 code points); `AliasWord` needed it because the Hangul fillers are
+  letters to Unicode. Test `m5_t42_invisible_characters_are_refused_in_table_names_and_aliases`.
+- The preview's wrapping is ADR 0007 `## m5-t42-fr2` (I3).

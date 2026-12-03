@@ -162,9 +162,15 @@ fn first_time(set: &BundleSet, id: &str, what: &str) -> bool {
 
 /// Renders `id` from the `en` bundle alone, machine sink (the English search layer).
 pub(crate) fn render_english(rt: &Runtime, id: &str) -> Option<String> {
+    render_english_attr(rt, id, None)
+}
+
+// ## m5-t42-settings (named item): a message's attribute from the `en` bundle (the Settings
+// search's English layer for a lint rule's `.title`).
+pub(crate) fn render_english_attr(rt: &Runtime, id: &str, attr: Option<&str>) -> Option<String> {
     let set: &BundleSet = &rt.bundles.0;
     let en = english(set)?;
-    let pattern = pattern_of(&en.machine, id, None)?;
+    let pattern = pattern_of(&en.machine, id, attr)?;
     with_format_ctx(&rt.format, || {
         let mut errors = Vec::new();
         Some(

@@ -3357,3 +3357,173 @@ lines; `hacivat-sql-editor/src/{preview,service}.rs`.)
   - `preview_truth` and the frame-by-frame band tests.
 - **No surface yet.** The completion popup, the hover card and the squiggles stay with Tasks
   38/39. Their trait methods still decline, so no frame changes here.
+
+## m5-t42 — Settings › Completion, Formatting and Lint (`design/m5-language` surface 7)
+
+- **Pages.** Three sections follow Script libraries in the navigation (`Section::{Completion,
+  Formatting, Lint}`, "Tamamlama", "Biçimlendirme", "Denetim"); the Editor section gains
+  `editor.soft_wrap` ("Soft wrap" / "Satır sarma", ADR `## m5-t12b`'s carry) and
+  `editor.resolve_mode.{console,file}` (Playground · Script, D-055; where new documents start, the
+  status bar switches one). Every M5 key has a row (`settings_ui::rows::ALL_ROWS`, now a slice),
+  and every row is in the search index with D-074's Turkish-tolerant folding:
+  `every_m5_key_has_a_row_and_a_search_hit` collects the keys the store writes for a settings
+  file with every M5 key changed (54), checks each has a row in its section, finds each through
+  its Turkish title typed without Turkish letters and through its English title in a Turkish UI,
+  and types each English title into the page's search field.
+- **Lint rule titles** are their message's `.title` attribute (`lint-<id>.title`, T32's carry):
+  `SettingRow::attr`; `rows::title_of` renders it, `SearchRow::of` searches it, its English
+  layer through `L10n::t_english_attr` (a named item in `hacivat-l10n`) plus the rule id, so
+  `null-comparison` finds the rule in either language.
+- **Controls.** Rows are Segmented (as M3b/M4) except: the custom-alias field and the "Clear
+  completion history" button (Completion), the line width field and the names' fixed value
+  (Formatting), and the **Select rows** (`settings_ui::select_rows`, 200 px): the three
+  qualification rows, the alias form, the JOIN condition order, the literal case and every lint
+  rule's severity (NOTES draws the latter as a Select). Their labels ("Adlar çakışınca",
+  `o.customer_id = c.id`, "Anahtar sözcükler gibi", a pseudo-locale "Warning") overflowed the
+  control column as Segmented at 960 px (the shots' (b) check in `en-XA`/`tr-XT`, and
+  `the_m5_pages_fit_960x600_in_tr`, which checked the Segmented and Select controls only; see
+  `## m5-t42-fr1` for the rest). A field
+  saves on Enter or when the focus leaves it, as the M3b/M4 fields do; Escape puts the saved
+  value back.
+  - A rule's own severity is chosen while the user set none (Error · Warning · Info · Off); a
+    hand-edited `weak_warning` adds Hint while it is set.
+  - **Deviation:** "Custom" is not a segment of the preset row (a segment that does nothing when
+    pressed). The preview panel says "Custom: N options differ from the preset. Choosing a preset
+    resets them." under the sample. A note under the preset row would push every option down the
+    first time one changes (a layout jump the test caught); in the preview panel it moves
+    nothing.
+  - The "N more options" button (7 rows: type, function and literal case, column definitions
+    and `SET` alignment, the semicolon line, the final line break; the design's 19 included
+    options the formatter does not have) hides them on the page; a search shows them anyway.
+    Hiding them moves the focus to the button (a focused segment never disappears under the
+    keyboard).
+- **The formatter preview** formats a fixed PostgreSQL sample (the PO's Q2 query and a three-row
+  `VALUES` list) with the options in effect, off the UI thread (ADR 0010 `## m5-t42`). The
+  page asks once per change of `[format]` (`FormatControls::follow`); the old text stays until the
+  new one arrives, so no frame is blank. The sample is drawn as mono labels in the syntax
+  colours (`syn_keyword`, `syn_string`, `syn_number`, `syn_comment`), tabs as four spaces. (The
+  1,600 px threshold first chosen here is superseded by `## m5-t42-fr1`, R-M5-91.) Its least
+  height is 14 lines, so the Default layout's changes keep its height. **Still Focus (R-DF-8):** nothing a change
+  of option does moves an option row (`formatter_preview_updates_on_option_change` compares the
+  rows' offsets before and after keyword case, comma, width and preset changes). R-M5-70 (ADR
+  0010 `## m5-t30`'s carry) is said under the preview.
+- **The lint table**: grouped Correctness / Destructive / Suspicious / Style, each rule with its
+  id in `mono_micro` `text-3` under its name and its fix ("Safe fix" / "Fix, not one-click");
+  the SQLite switch of rule 8 (`lint.missing_group_by_on_sqlite`, R-M5-80, on) sits under that
+  rule; the `-- hacivat-lint: off rule-id` footnote ends the page. **The project file:**
+  `settings_ui::lint::set_project_lint(Some(ProjectLint { file, library, levels }))` hands the
+  page the `.hacivat/sql.toml` levels of the library in front; rules it covers (a rule id, a
+  group or `all`, most specific first, as `sql_lint::LintConfig` reads a layer) show "Off · set in
+  .hacivat/sql.toml" and no choices, and a notice says how many rules the file sets and that
+  Hacivat never writes it (R-M5-35). **Carry (Task 40):** read the file (untrusted library
+  content, `hacivat-scripts`' `fileio`) and call `set_project_lint` for the tab in front.
+- **Completion → the editor.** `completion.auto_popup` and `completion.after_relation_keyword`
+  reach `EditorConfig.completion` (ADR `## m5-t07`'s carry): at console creation
+  (`console::view::completion_config`, named item) and on change (`apply_editor_settings`).
+- **Clear completion history** clears every profile's usage counts
+  (`history::clear::clear_completion_usage(None)`, named item: on the core runtime; with the
+  history off, the file is opened for the clear only), then toasts how many names went (0: "There
+  was no completion history to clear."). Profile deletion calls it for the deleted profile
+  (`ConnectionsModel::delete_now`, named line; ADR 0010 `## m5-t01c`'s carry, R-M5-47).
+- **Tests** (`hacivat-app/tests/settings_m5.rs`): the plan's `every_m5_key_has_a_row_and_a_search_hit`,
+  `formatter_preview_updates_on_option_change`, `clear_completion_history_empties_the_table`;
+  and `deleting_a_profile_clears_its_completion_usage`,
+  `lint_rows_write_levels_and_show_the_project_file`,
+  `completion_rows_and_the_alias_field_write_through_update_settings`,
+  `the_m5_pages_fit_960x600_in_tr`. The two usage tests record through
+  `history::usage::record` and read `top`: on `m5` before Task 36 those are stubs, so the tests
+  are red until Task 36 merges (verified green on a throwaway local merge with `m5-t36` at
+  8fc53392; with the profile-deletion line removed, the deletion test fails there). The settings
+  shots' self-checks pass (`shots -- --include-ignored settings`, 184 shots, after the Select
+  rows). The tab shares the window with the results pane (292 px at 1440 × 900), so the
+  tests scroll a row into the page before clicking it, as a wheel does. Named exception:
+  `settings_ui.rs` `search_finds_rows_in_tr` lists the M5 rows its queries now also find
+  ("Girinti", "Tamamlama geçmişi", the WHERE rules).
+
+## m5-t42-fr1 — review fix round 1 (supersedes the m5-t42 points named below)
+
+- **I1, nothing cut at 960 px.** The `## m5-t42` fit test looked at the Segmented and Select
+  controls only; the alias field (320 px fixed: it ended at x = 997), seven lint rule ids
+  (204–218 px in the 200 px title column, at every width), the Turkish "set in" text, the
+  Turkish names value and the preview's lines were cut. Now:
+  - the alias field is the column's width, at most 320 px;
+  - a lint rule's id (mono, `text-3`) and the fix it offers sit under its Select in the control
+    column, as wrapping paragraphs (the id is read in full: users type it in
+    `-- hacivat-lint: off` comments); the title column holds the rule's name alone;
+  - the "set in" text and the names value are wrapping paragraphs;
+  - the preview's lines are drawn one word per label in a wrapping row: a line wider than the
+    box wraps at a word, never cut. **Deviation from R-M5-91's "horizontal scroll inside":** no
+    Hacivat surface scrolls sideways, and the frame checks (`hacivat-ui` `cut_by_clip`, the
+    shots' (b)) count a sideways cut as clipped, so a scrolling box would fail them; wrapping
+    keeps every word visible.
+  - `the_m5_pages_fit_960x600_in_{tr,en}` (one check, both languages; the review's G1): with a
+    project file set, every M5 page holds each Segmented, Select, row, the alias field, the
+    Clear button, the width field, the preview box and panel and the "more" button inside the
+    page, and the frame holds no cut, ellipsized or out-of-card text the General page did not
+    already draw (the explorer's). Mutations checked: a fixed 320 px alias field fails it (the
+    field ends at 997 px), and an id cut at 150 px fails it.
+- **R-M5-91, the preview beside the options at 1,440 px** (supersedes `## m5-t42`'s 1,600 px
+  threshold). The preview panel is 392 px (a 360 px box and its 16 px sides). The options and
+  the preview share one flex row that wraps: the options' basis is 520 px (16 px sides, the
+  200 px title column, the 16 px gap and the 260 px the widest Segmented needs, Turkish at
+  960 px) and they grow; the preview keeps its width. The page's own layout decides, in the
+  frame itself (no measuring frame, no flip): at 1,440 × 900 with the explorer the page is
+  1,163 px, the rows column 987 px, so the preview is beside them (options 595 px, controls
+  347 px); at 960 px it wraps under them. Test
+  `the_preview_sits_beside_the_options_at_1440_and_1600_in_tr` (the review's G4): the panel's
+  top is the first row's, and no Formatting row, Segmented or Select runs under it.
+- **M1, the clamp note never moves a row.** The line width row shows "20 to 1,000 characters"
+  beside the field, always, and "Set to 20 (20 to 1,000)" there after a typed width was set to a
+  bound: one caption line inside the field's height (no note under the row any more). The
+  formatter test checks the rows' offsets while it shows (the review's G2).
+- **M3, ruling R-M5-90.** "Clear completion history" asks first: "Clear the completion
+  history?", Clear history (Danger) and Cancel, Cancel focused and the default (Enter and Escape
+  cancel), as "Clear query history" asks. Tests `clearing_completion_history_asks_first` and the
+  Escape step of `clear_completion_history_empties_the_table`.
+- **M2.** A history file found damaged when opened for the clear (history off; set aside as a
+  backup, M4 RR-2) is reported ("…wasn't cleared from it"), never "cleared"
+  (`history::clear::UsageCleared::Damaged`).
+- **M4.** A preview that fails (its job panicked, or its thread could not start) clears the
+  preview, says "The preview is not available for these options." in the box (its height
+  kept), and is not asked again for the same options (no loop of failing jobs); the next change
+  asks again. Test `a_failed_preview_says_so_and_is_asked_again_on_change` (the test-support
+  hook `fixtures::fail_previews` makes the job panic).
+- **M5.** The preset row is a guard row (`rows::is_guard`): its arrows move the focus only
+  (choosing a preset resets the options); pressing the preset already chosen changes nothing
+  (the review's G3). Test `the_preset_row_is_a_guard`.
+- **M7.** Profile deletion clears the profile's completion usage after the profiles file was
+  written without it (in `ConnectionsModel::delete_now`'s task, after `Written::surface`), not
+  before the write.
+- **Test note.** The preview answers from a thread of its own, so the tests' settings shell
+  allows parking (as `wait_until` does).
+
+## m5-t42-fr2 — review fix round 2 (supersedes the m5-t42-fr1 points named below)
+
+- **I3, R-M5-91 amended: continuation rows look different from the formatter's lines**
+  (supersedes `## m5-t42-fr1`'s "one word per label in a wrapping row"). The preview keeps
+  wrapping (a sideways scroller fails `cut_by_clip`), but wraps itself, as the editor's soft
+  wrap does:
+  - a gutter numbers the formatter's own lines; a continuation row has no number;
+  - a continuation row starts `CONTINUATION_STEP` (4) columns past its line's indent (at most
+    half the box);
+  - rows are cut at a word against the box's budget in characters (a word wider than a row at
+    a character); nothing is cut off (`formatting::preview_rows`, pure).
+  - **Real metrics.** The budget is measured, not assumed: the preview font's advance (64 `0`s
+    shaped once per size, as the editor's `layout_cache` does) against the box's inner width
+    (the 392 px panel less its 12 px sides, the box's 8 px padding and border) less the gutter
+    (two digits and 8 px). With Fragment Mono at 11.5 px (about 6.9 px a character) that is
+    about 47 characters, so at the Default width (100) the WHERE line of the sample (69
+    characters) is row 7 and one continuation row; widths above about 47 are previewed through
+    continuation rows, each still on its own numbered line.
+  - Tests: `preview_rows` unit tests (`a_long_line_is_one_numbered_row_and_indented_continuations`
+    at a 30-character budget, `two_real_lines_are_two_numbered_rows`,
+    `a_word_wider_than_the_box_goes_on_below`) build on a known budget; the app's
+    `the_preview_numbers_only_the_formatters_lines` (960 px) and the formatter test check that
+    the gutter numbers are exactly 1..=the formatter's lines, and, reading the budget the frame
+    used (the test platform's metrics are not real), that rows exceed lines exactly when a line
+    is longer than the budget.
+- **M8, every text checked.** `the_m5_pages_fit_960x600_in_{tr,en}` scrolls each M5 page from
+  its top to its bottom in half-page steps and checks every frame; every text the page draws
+  (the page's own, its Segmented and Select labels) must have been in view once, and none may
+  be cut, ellipsized or out of its card. It found one more: the literal case Select ellipsized
+  "Anahtar sözcükler gibi" at 200 px; the Select rows are 236 px now.

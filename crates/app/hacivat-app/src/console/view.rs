@@ -1853,13 +1853,30 @@ fn take_fresh(cx: &App, profile: ProfileId) -> Option<Option<String>> {
     Some(fresh.remove(at).1)
 }
 
+// ## m5-t42-settings (named item; ADR 0007 `## m5-t07`)
+/// When the completion list opens by itself, from `[completion]`.
+pub(crate) fn completion_config(
+    settings: &hacivat_settings::Settings,
+) -> hacivat_ui_editor::completion::CompletionConfig {
+    hacivat_ui_editor::completion::CompletionConfig {
+        auto_popup: settings.completion.auto_popup,
+        after_words: settings.completion.after_relation_keyword,
+    }
+}
+
 /// The editor's configuration from the `[editor]` settings.
 fn editor_config(cx: &App) -> EditorConfig {
+    // ## m5-t42-settings (named line): and the `[completion]` ones.
+    let completion = cx
+        .try_global::<AppState>()
+        .map(|s| completion_config(&s.settings))
+        .unwrap_or_default();
     let s = cx
         .try_global::<AppState>()
         .map(|s| s.settings.editor)
         .unwrap_or_default();
     EditorConfig {
+        completion,
         tab_size: s.tab_size.get(),
         insert_spaces: s.insert_spaces,
         copy_line_without_selection: s.copy_line_without_selection,
