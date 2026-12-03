@@ -949,6 +949,11 @@ pub(crate) fn dispatch_in(p: &mut Parser<'_>, table: &'static [StmtEntry]) -> St
             }
         }
         None => {
+            // ## m5-t16c (C-M5-12): MariaDB's top-level labelled and loop blocks are one
+            // statement, never cut at their first `;`.
+            if let Some(kind) = crate::grammar::mysql::compound::top_level_block(p) {
+                return kind;
+            }
             p.skip_unknown_statement();
             StmtKind::Unknown
         }

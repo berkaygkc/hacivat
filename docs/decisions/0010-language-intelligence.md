@@ -8130,3 +8130,175 @@ dangerous rows each, MariaDB 1 on every line, all from Task 16b's forms. Named e
   4177) entered them; MariaDB's two 1221 rows of `m5-t20-fr3` are we-rejects. Neither fix above
   moves a listed row (both statements were dangerous rows only), so the confirming run's listings
   equal these.
+
+## m5-t16c — MySQL/MariaDB grammar completeness (R-M5-81: the ≥ 980 ‰ gate)
+
+(Task 16c, a controller-ruled task (R-M5-81) after Task 16b. Worklist: the pinned we-reject
+listings of CI run 46968950308 (`docker-full` on Task 20's `cf0b7912`; MySQL 8.0.46 and 8.4.13,
+MariaDB 10.6.28, 10.11.19 and 11.4.13), equal to the committed ones. Code
+`src/grammar/mysql/{select,expr,dml,ddl,utility,compound}.rs`, `src/grammar/core/atom.rs`
+(`CAST` hooks), `src/parser.rs` (`dispatch_in`'s unknown head, C-M5-12); grammar `core.ungram`,
+`pg_stmt.ungram`, `sqlite_stmt.ungram`, `mysql_stmt.ungram` (regenerated with `cargo xtask
+gen-syntax`); tests `sql-parser/tests/mysql_t16c.rs` (new) and `sql-split/tests/split.rs`
+(`mariadb_labelled_blocks_are_one_unit`); the probe rows and test assertions named below; the
+re-enabled gate tests in `hacivat-exec/tests/docker_m5_parse_oracle.rs`; the pinned listings.)
+
+### The rate, per line (R-M5-73: deliberate gap entries out of the denominator)
+
+No server ran here (no Docker). The rate was computed locally: a throw-away harness (not
+committed) rebuilt every corpus statement's server verdict from the pinned listings plus our
+Strict verdicts at `cf0b7912` (it reproduced every pinned listing byte for byte), then ran
+`Report::build` over the new Strict verdicts at each line's server version. The corpus is
+unchanged (no statement added, moved or removed; split probe rows keep their first source), so
+the server answers are the run's own.
+
+| line | before (`cf0b7912`) | after (this branch, predicted) | dangerous | unexplained |
+|---|---|---|---|---|
+| mysql80 (8.0.46) | 956 ‰ (1748/1828) | **982 ‰** (1804/1836) | 0 | 0 |
+| mysql84 (8.4.13) | 956 ‰ (1749/1829) | **982 ‰** (1805/1837) | 0 | 0 |
+| mariadb106 (10.6.28) | 958 ‰ (1741/1817) | **984 ‰** (1796/1825) | 0 | 0 |
+| mariadb1011 (10.11.19) | 958 ‰ (1741/1817) | **984 ‰** (1796/1825) | 0 | 0 |
+| mariadb114 (11.4.13) | 958 ‰ (1743/1819) | **984 ‰** (1798/1827) | 0 | 0 |
+
+The denominators grow by the `gap` probe rows this task closed (now `ok`, so in the rate) and
+shrink by one where `CREATE SPATIAL REFERENCE SYSTEM` became `UNKNOWN_STMT` (unsupported, see
+below). The pinned listings were rewritten from the same computation
+(`HACIVAT_DIFFERENTIAL_WRITE=1` over the rebuilt verdicts): every row that left a we-reject
+listing is a statement the server read and Strict now accepts; those the server answered with an
+error after its twin's 1064 entered `<line>-accepted-on-error.tsv` (reviewed: 1146/1054 missing
+table or column, 1142 privilege, 1792 read-only transaction, 3667/4177 `JSON_TABLE` without its
+alias, 1235 "not supported yet" for `CAST(… AS … ARRAY)` outside an index and a numeric
+`JSON_TABLE` default: every one a check after the grammar's rules). The `not-comparable`,
+`unsupported-ps` and `sqlparser-gaps` listings and `early-answers.tsv` do not move. The confirming
+`docker-full` run is the controller's.
+
+### What the grammar reads now (each from the server's answer; probe rows flipped or split)
+
+- **Both products:** repeated `DISTINCT`/`DISTINCTROW`; `FULL` as a table alias (`a FULL JOIN b
+  ON …` is `a` aliased `full`, then an inner join; `FULL OUTER JOIN` stays an error); `member` as
+  a name (no `OF` after it); `SQL_CACHE` on MySQL 8 too; `ORDER BY`/`LIMIT` after a multi-table
+  `UPDATE` (refused after the parse: 1146 on MySQL, 1792 on MariaDB came first; a multi-table
+  `DELETE` still has no such place); `UTC_DATE`, `UTC_TIME`, `UTC_TIMESTAMP` without brackets
+  (`LITERAL`); `SUBSTR`/`MID` in their `FROM` form and `WEIGHT_STRING(s AS CHAR(n)|BINARY(n))`
+  (`SPECIAL_FORM_CALL`); `JSON_TABLE` without its alias (the servers refuse it after the parse:
+  supersedes `m5-t16b`'s "alias required" refusal), `… ON ERROR … ON EMPTY` in either order, a
+  whole-number `DEFAULT n ON EMPTY|ERROR`; `ALTER TABLE t` with no action; the `ALTER TABLE`
+  subcommands `TRUNCATE|DROP|COALESCE|DISCARD … PARTITION …`, `DISCARD|IMPORT TABLESPACE`,
+  `REMOVE PARTITIONING`, `EXCHANGE PARTITION p WITH TABLE t [WITH|WITHOUT VALIDATION]`,
+  `ENABLE|DISABLE KEYS`, `FORCE`, `ORDER BY …`, `CONVERT TO CHARACTER SET cs [COLLATE c]`, `RENAME
+  INDEX|KEY i TO j` (`ALTER_TABLE_CMD`, `pg_stmt.ungram`'s node with MySQL alternatives); `CREATE
+  TABLE t` alone (privilege error first; "at least 1 column" comes later); loadable functions
+  `CREATE [AGGREGATE] FUNCTION [IF NOT EXISTS] f RETURNS STRING|INTEGER|REAL|DECIMAL SONAME
+  'lib'` (`CreateFunction`; no `DEFINER` before one); `KILL [CONNECTION|QUERY] (expr)` with the
+  expression a node (a query in it a `SUBQUERY_EXPR`, superseding `m5-t16-fr1` (I1)'s refusal of
+  this form; the opaque run still refuses `SELECT`/`VALUES`/`TABLE`/`WITH`); `SET CHARSET
+  DEFAULT | CHARACTER SET DEFAULT`; `SHOW CREATE DATABASE|SCHEMA IF NOT EXISTS db`.
+- **MySQL only:** `offset` and `returning` as names (also after `AS`); a `GROUPS` frame (refused
+  after the parse); `TABLE …` and `VALUES …` statements with their trailing `INTO` (supersedes
+  `m5-t15-fr1`'s "no `INTO`"); an `INTO` in the last operand of the statement's own set operation
+  (`SELECT a FROM t UNION SELECT b INTO @x FROM u`; another operator after it stays an error);
+  `NTH_VALUE(…) FROM FIRST|LAST`, `RESPECT|IGNORE NULLS` on `FIRST_VALUE`, `LAST_VALUE`,
+  `NTH_VALUE`, `LAG`, `LEAD`; `CAST(ts AT TIME ZONE [INTERVAL] 'tz' AS DATETIME)` (8.0.22+);
+  `CAST(x AS type ARRAY)` (8.0.17+; `CONVERT` takes none); a response after `EXISTS PATH`;
+  `CREATE PROCEDURE|TRIGGER IF NOT EXISTS` (8.0.29+); `ALTER INDEX i VISIBLE|INVISIBLE`, `ALTER
+  CHECK|CONSTRAINT c [NOT] ENFORCED` (8.0.16+/8.0.19+); `ALTER USER USER() IDENTIFIED BY …`
+  (`USER_NAME { 'USER' '(' ')' }`); `ANALYZE TABLE t UPDATE HISTOGRAM ON … [WITH n BUCKETS |
+  USING DATA 'json']` (`USING DATA` 8.0.31+) and `DROP HISTOGRAM ON …`, one table.
+- **MariaDB only:** `window` as a name; `CURRENT_ROLE` without brackets (`LITERAL`); `CAST(… AS
+  VARCHAR(n))`; `NATURAL INNER JOIN`; `FOR UPDATE … WAIT n`, `LOCK IN SHARE MODE WAIT n`; `LIMIT
+  [n [, m]] ROWS EXAMINED k` on a query; the DDL lock wait `WAIT n | NOWAIT` after `ALTER TABLE
+  t`, `CREATE INDEX … (cols)` and `DROP TABLE …`; `[NOT] IGNORED` indexes (10.6+); `RENAME TABLE
+  IF EXISTS`; the table options `ENCRYPTED` and `ENCRYPTION_KEY_ID`; a role list of plain names in
+  `CREATE ROLE` (a list with a host part stays `m5-t20-fr2`'s 1064); `BEGIN NOT ATOMIC` inside a
+  stored program's body; `FETCH GROUP NEXT ROW` in a stored function.
+
+Version gates follow R-M5-88: a known older server is `VersionGate` at the word, an unknown
+version reads the form.
+
+### Left out (the we-rejects that stay, with the reason)
+
+- **Executable comments** (`/*!…*/`, `/*M!…*/` with code inside; 7 rows per MySQL line, 9 per
+  MariaDB line, the SAFE-06 `M1` rows among them): the parser never reads a comment's body as
+  code; the classifier denies them (`ExecutableComment`). Deliberate, fail closed.
+- **Refusals raised in a grammar action** that the broken twin cannot see (`m5-t20`'s caveat):
+  `CREATE PROCEDURE p() RETURN 1` (1313), `HANDLER` and `SET autocommit` in a trigger (1314,
+  1445), `SET [@@[session.]]password = …` (1193). The servers refuse these statements; Strict
+  keeps refusing them.
+- **Refusals after the parse that we keep** (the server never runs the statement): `SELECT ALL
+  DISTINCT` (1221), misplaced or doubled `INTO` (3953, 3954, 1327 for an undeclared local),
+  `VALUES ROW()` (3942), `INTO` inside `INSERT … SELECT` and `CREATE TABLE … AS SELECT`,
+  MariaDB's `WITH ROLLUP … ORDER BY` and `SQL_CACHE SQL_NO_CACHE` (1221, `m5-t20-fr3`).
+- **Safety:** `EXPLAIN ANALYZE INSERT|UPDATE|DELETE` (MySQL; it runs the statement:
+  `m5-t16-fr1` keeps `EXPLAIN ANALYZE` to queries so an `Explain` never hides a write); a query
+  inside the opaque `PARTITION BY` clause (`HASH(a + (SELECT 1))`, `LESS THAN ((TABLE u))`).
+- **P-M3b-8:** MariaDB system versioning (`FOR SYSTEM_TIME …`, `WITH SYSTEM VERSIONING`,
+  `PERIOD FOR SYSTEM_TIME`, `DELETE HISTORY`) stays classifier-unsupported.
+- **Not written (small, each a shared-node or lexer change for one row):** the bracketed table
+  list `FROM (a, b)` (`ParenFromItem::from_item` would become a list for every consumer), `ADD
+  COLUMN (a INT, b INT)` (the same for `AddColumn::column_def`), quoted user variables
+  `@`quoted`` (the lexer reads `@` + a quoted name as an account's host), MySQL's `MEMBER` without
+  `OF` (the shared precedence table), MariaDB's `PROCEDURE ANALYSE()`.
+
+No new deliberate gap entry; the `gaps_t15.sql`/`gaps_t16.sql` sections are unchanged (their
+entries this task closed stay tagged, so they count in neither rate; R-M5-73's count check in
+`corpora_hold_every_input` is untouched).
+
+### `CREATE SPATIAL REFERENCE SYSTEM` (the Task 35 carry)
+
+It is read as one not-modelled statement: `NotModelled` at its head, `UNKNOWN_STMT`, nothing
+inside read as `CREATE SPATIAL INDEX` (no more syntax errors in its body). No statement kind
+models a spatial reference system (a server-wide catalog object), so Strict fails closed and the
+classifier denies it; its gap row (`gaps_t16.sql`, 1295) stays a we-reject, now `[unsupported]`.
+
+### C-M5-12: a labelled MariaDB block is one statement
+
+The cut was not the splitter's: `sql-split` keeps `lbl: BEGIN NOT ATOMIC … END lbl`, `lbl: LOOP
+… END LOOP lbl` and the other labelled blocks whole in the editor and the execution split, with
+and without a client flavor (pinned: `mariadb_labelled_blocks_are_one_unit`). The parser cut
+them: an unknown head (a label, `LOOP`, `IF`, …) was skipped to its first `;`, so the `END …`
+tail became a second statement. Now (`compound::top_level_block`, from `dispatch_in`'s
+no-row branch, MariaDB outside `sql_mode=ORACLE`, top level only): `lbl: BEGIN NOT ATOMIC … END
+[lbl]` is a `Compound`; `[lbl:] LOOP|WHILE|REPEAT …`, `IF …`, `CASE …` and a labelled `BEGIN`
+without `NOT ATOMIC` are one `UNKNOWN_STMT` holding the block's statement node, `NotModelled` at
+the head (no statement kind models a top-level loop; fail closed, as before). MySQL is unchanged
+(no top-level compound statements; its split cuts them too).
+
+### Shared-rule changes (named exceptions, `## m5-t16c`)
+
+`core.ungram`: `LockingClause` (`WAIT number`), `AlterTableStmt` (no action; `WAIT n | NOWAIT`),
+`CreateFunctionStmt` (the loadable-function alternative), `CharacterSetClause` (`DEFAULT`),
+`LimitClause` (`ROWS EXAMINED`, the leading limit optional), `IndexOption` (`[NOT] IGNORED`),
+`CreateIndexStmt` and `DropStmt` (`WAIT n | NOWAIT`), `CallExpr` (`FROM FIRST|LAST`,
+`RESPECT|IGNORE NULLS`), `CastExpr` (`AT TIME ZONE`, `ARRAY`), `SpecialFormCall` (`WEIGHT_STRING`,
+`SUBSTR`, `MID`), `SpecialFormArg` (`AS TypeRef`), `Literal` (`UTC_*`); `pg_stmt.ungram`:
+`AlterTableCmd` (the MySQL alternatives), `RenameStmt` (`IfExists?`); `sqlite_stmt.ungram`:
+`AnalyzeStmt` (the histogram forms); `mysql_stmt.ungram`: `UserName` (`USER()`), `AdminStmt`
+(`'KILL' 'ident'? Expr`), `FetchCursorStmt` (`FETCH GROUP NEXT ROW`). No new node kind, so no
+`VisitExhaustive`, walker or diagnostics arm is needed; `AlterTableCmd::name_ref()`/`name()`
+became `name_refs()`/`names()` (no caller). PostgreSQL and SQLite still refuse every new form
+(their rules never produce the tokens; `ALTER TABLE t` with no action still fails there by the
+dialect's own placeholder).
+
+Probe and assertion changes (named exceptions, each with this evidence): `probes.txt`,
+`stmt_probes.txt`, `t16b_probes.txt` (a `# ## m5-t16c` note; rows flipped `err|gap → ok` or split
+per product; a split row's first line keeps the corpus entry's gap tag);
+`tests/mysql_query.rs` (`update_order_limit_and_table_into_follow_the_parsed_shape`, the
+multi-table rows of `mysql_dml_parses`, the GROUPS/VARCHAR/SQL_CACHE/WAIT/FULL JOIN/JSON_TABLE
+rows of `mysql_expressions_parse` and `mysql_queries_parse`), `tests/m5_t15_review_hostile.rs`
+(`multi_table_update_with_limit_is_rejected_after_partition_or_index_hint` now asserts `Update`),
+`tests/mysql_t16b.rs` (`json_table_alias_is_required`, the fuzz's response/alias/`EXISTS PATH`
+models).
+
+### The gate tests (R-M5-81 closed)
+
+`mysql_parse_agrees_with_the_server` and `mariadb_parse_agrees_with_the_server` are
+`#[ignore = "docker"]` like every Docker test of the file (`xtask docker test` runs the ignored
+tests, so they run in every `docker-full` run again); the `HACIVAT_M5_GATE` switch is removed.
+
+### Carries
+
+- **Controller:** the confirming `docker-full` run (the listings are predicted from run
+  46968950308's answers; an exact-set move names its row).
+- **Task 26:** `KILL (subquery)`, loadable functions, `ALTER USER USER()`, MariaDB's top-level
+  labelled `BEGIN NOT ATOMIC` (`Compound`) and `ROWS EXAMINED` now reach the classifier as
+  their kinds; the SAFE-06 `M11` row (`CREATE FUNCTION … SONAME`) parses as `CreateFunction`.

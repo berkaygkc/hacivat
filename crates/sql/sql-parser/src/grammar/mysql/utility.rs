@@ -176,6 +176,18 @@ fn set_assignment(p: &mut Parser<'_>) {
             }
             c.complete(p, K::COLLATE_CONSTRAINT);
         }
+    } else if ((p.at_kw(kw::CHARACTER) && p.nth_at_kw(1, kw::SET)) || p.at_kw(kw::CHARSET))
+        && p.nth_at_kw(if p.at_kw(kw::CHARSET) { 1 } else { 2 }, kw::DEFAULT)
+    {
+        // ## m5-t16c: `SET CHARACTER SET DEFAULT | CHARSET DEFAULT` (both servers: every line
+        // of Task 20's differential, CI run 46968950308).
+        let c = p.start();
+        p.bump();
+        if !p.at_kw(kw::DEFAULT) {
+            p.bump(); // SET
+        }
+        p.bump(); // DEFAULT
+        c.complete(p, K::CHARACTER_SET_CLAUSE);
     } else if (p.at_kw(kw::CHARACTER) && p.nth_at_kw(1, kw::SET)) || p.at_kw(kw::CHARSET) {
         charset_clause(p);
     } else if p.at_kw(kw::TRANSACTION)
@@ -855,6 +867,17 @@ pub(crate) fn show_statement(p: &mut Parser<'_>) -> StmtKind {
     match after {
         After::Nothing => {}
         After::Object => {
+            // ## m5-t16c: `SHOW CREATE DATABASE|SCHEMA IF NOT EXISTS db` (both servers: every
+            // line of Task 20's differential, CI run 46968950308); the three words are `IDENT`s.
+            let database = refs.get(1).is_some_and(|w| {
+                w.eq_ignore_ascii_case("DATABASE") || w.eq_ignore_ascii_case("SCHEMA")
+            });
+            if database && p.at_kw(kw::IF) && p.nth_at_kw(1, kw::NOT) && p.nth_at_kw(2, kw::EXISTS)
+            {
+                for _ in 0..3 {
+                    p.bump_remap(K::IDENT);
+                }
+            }
             if expect_qualified_name(p, 2).is_none() {
                 let m = p.start();
                 m.complete(p, K::QUALIFIED_NAME);
@@ -1419,6 +1442,21 @@ pub(crate) fn admin_statement(p: &mut Parser<'_>) -> StmtKind {
         return StmtKind::Unknown;
     }
     admin_product_gates(p);
+    // ## m5-t16c: `KILL [CONNECTION | QUERY] (expr)`: the thread id an expression (`KILL (SELECT
+    // id FROM t LIMIT 1)`, `KILL (TABLE u)` read on MySQL 8.0 and 8.4, the `SELECT`/`WITH` forms
+    // on MariaDB 10.6, 10.11 and 11.4 too: Task 20's differential, CI run 46968950308), its query
+    // a `SUBQUERY_EXPR` node (supersedes ## m5-t16-fr1 (I1)'s refusal for this form).
+    let kill = at_word(p, "KILL");
+    let option = usize::from(nth_word(p, 1, "CONNECTION") || nth_word(p, 1, "QUERY"));
+    if kill && p.nth(1 + option) == K::L_PAREN {
+        p.bump(); // KILL
+        if option == 1 {
+            p.bump_remap(K::IDENT);
+        }
+        crate::grammar::core::expr_or_missing(p);
+        finish_statement(p);
+        return StmtKind::Admin;
+    }
     p.bump(); // the head
     let mut n = 0usize;
     let mut after_paren = false;
@@ -1665,6 +1703,43 @@ pub(crate) fn deallocate_children(p: &mut Parser<'_>) {
     expect_name(p, K::NAME);
 }
 
+/// ## m5-t16c: MySQL's `UPDATE HISTOGRAM ON col, … [WITH n BUCKETS | USING DATA 'json']` and
+/// `DROP HISTOGRAM ON col, …` after one table (MySQL 8.0 and 8.4 read them in Task 20's
+/// differential, CI run 46968950308; `USING DATA` is 8.0.31+), at `UPDATE|DROP`; MariaDB has
+/// none (`UnsupportedFeature`).
+fn histogram(p: &mut Parser<'_>, tables: usize) {
+    super::only_on(p, false);
+    if tables != 1 {
+        p.error(E::UnexpectedToken);
+    }
+    let update = p.at_kw(kw::UPDATE);
+    p.bump(); // UPDATE | DROP
+    p.bump(); // HISTOGRAM
+    p.expect_kw(kw::ON);
+    loop {
+        expect_name(p, K::NAME_REF);
+        if !p.eat(K::COMMA) {
+            break;
+        }
+    }
+    if !update {
+        return;
+    }
+    if p.at_kw(kw::WITH) && p.nth(1) == K::NUMBER && nth_word(p, 2, "BUCKETS") {
+        p.bump();
+        p.bump();
+        p.bump();
+    } else if p.at_kw(kw::USING) && nth_word(p, 1, "DATA") {
+        let gate = super::mysql_since(p, 8, 0, 31);
+        if matches!(gate, super::Gate::No | super::Gate::Older(..)) {
+            super::apply_gate(p, gate);
+        }
+        p.bump();
+        p.bump();
+        p.expect(K::STRING, E::UnexpectedToken);
+    }
+}
+
 /// The `ANALYZE` row: `ANALYZE_STMT { 'ANALYZE' ('NO_WRITE_TO_BINLOG' | 'LOCAL')? ('TABLE' |
 /// 'TABLES') QUALIFIED_NAME (',' QUALIFIED_NAME)* }`. MySQL's histogram forms and MariaDB's
 /// `ANALYZE stmt` (which runs the statement) and `PERSISTENT FOR …` are not read (fail closed).
@@ -1688,10 +1763,15 @@ pub(crate) fn analyze_statement(p: &mut Parser<'_>) -> StmtKind {
         return StmtKind::Unknown;
     }
     p.bump();
+    let mut tables = 0;
     loop {
+        tables += 1;
         if expect_qualified_name(p, 2).is_none() || !p.eat(K::COMMA) {
             break;
         }
+    }
+    if (p.at_kw(kw::UPDATE) || p.at_kw(kw::DROP)) && nth_word(p, 1, "HISTOGRAM") {
+        histogram(p, tables);
     }
     if !(p.at(K::SEMICOLON) || p.at_eof()) {
         // `UPDATE HISTOGRAM …`, `DROP HISTOGRAM …`, `PERSISTENT FOR …`. ## m5-t35-fr1: not read

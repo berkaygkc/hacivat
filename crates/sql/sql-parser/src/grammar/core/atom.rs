@@ -354,8 +354,20 @@ pub(crate) fn cast_call(p: &mut Parser<'_>) -> CompletedMarker {
         p.bump(); // CAST
         p.bump(); // (
         expr_or_missing(p);
+        // ## m5-t16c: MySQL 8.0.22+'s `CAST(ts AT TIME ZONE [INTERVAL] '+00:00' AS DATETIME[(n)])`.
+        let at_time_zone =
+            is_mysql(p) && p.at_kw(kw::AT) && p.nth_at_kw(1, kw::TIME) && p.nth_at_kw(2, kw::ZONE);
+        if at_time_zone {
+            crate::grammar::mysql::expr::cast_at_time_zone(p);
+        }
         if p.expect_kw(kw::AS) {
+            if at_time_zone && !p.at_kw(kw::DATETIME) {
+                p.error(E::UnexpectedToken);
+            }
             type_ref(p);
+            if is_mysql(p) {
+                crate::grammar::mysql::expr::cast_array(p);
+            }
         }
         expect_r_paren(p);
     });

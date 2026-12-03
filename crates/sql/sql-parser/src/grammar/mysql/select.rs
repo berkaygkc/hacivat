@@ -103,19 +103,21 @@ fn with_then_statement(p: &mut Parser<'_>) -> StmtKind {
 }
 
 /// The `VALUES` row: `Values`, or `Select` when a set operation or a query clause follows.
-/// ## m5-t15-fr1: a statement that starts with `VALUES` or `TABLE` takes no `INTO` (an INTO is a
-/// SELECT's): `TABLE t INTO @x` and `TABLE t ORDER BY a INTO @x` are both errors (Inferred; Task
-/// 20 checks).
+/// ## m5-t16c (supersedes ## m5-t15-fr1's "no `INTO`"): on MySQL a statement that starts with
+/// `VALUES` or `TABLE` takes the trailing `INTO` of its own query (`TABLE t INTO @x`, `TABLE t
+/// ORDER BY a INTO @x`, `VALUES ROW(1) ORDER BY 1 INTO @x` read on MySQL 8.0 and 8.4 in Task 20's
+/// differential, CI run 46968950308): a `Select` with its `INTO_CLAUSE`. MariaDB: no evidence,
+/// still an error.
 pub(crate) fn values_statement(p: &mut Parser<'_>) -> StmtKind {
     if oracle_mode_unsupported(p) {
         return StmtKind::Unknown;
     }
     let m = p.start();
     values_children(p, false);
-    let kind = if query_continues(p) {
+    let kind = if query_continues(p) || mysql_into_follows(p) {
         let first = m.complete(p, K::VALUES_STMT);
         let body = query_expr(p, u8::MAX, Level::Top, Some(first));
-        trailing(p, Level::Nested, body.is_some_and(|b| b.1));
+        trailing(p, own_query_level(p), body.is_some_and(|b| b.1));
         StmtKind::Select
     } else {
         m.abandon(p);
@@ -133,10 +135,10 @@ pub(crate) fn table_statement(p: &mut Parser<'_>) -> StmtKind {
     }
     let m = p.start();
     table_children(p);
-    let kind = if query_continues(p) {
+    let kind = if query_continues(p) || mysql_into_follows(p) {
         let first = m.complete(p, K::TABLE_STMT);
         let body = query_expr(p, u8::MAX, Level::Top, Some(first));
-        trailing(p, Level::Nested, body.is_some_and(|b| b.1));
+        trailing(p, own_query_level(p), body.is_some_and(|b| b.1));
         StmtKind::Select
     } else {
         m.abandon(p);
@@ -144,6 +146,21 @@ pub(crate) fn table_statement(p: &mut Parser<'_>) -> StmtKind {
     };
     finish_statement(p);
     kind
+}
+
+/// ## m5-t16c: MySQL's `INTO` right after a `VALUES` or `TABLE` statement's body.
+fn mysql_into_follows(p: &Parser<'_>) -> bool {
+    !is_mariadb(p) && p.at_kw(kw::INTO)
+}
+
+/// ## m5-t16c: the level of a `VALUES` or `TABLE` statement's own query: MySQL's may hold the
+/// trailing `INTO` (`Top`), MariaDB's may not.
+fn own_query_level(p: &Parser<'_>) -> Level {
+    if is_mariadb(p) {
+        Level::Nested
+    } else {
+        Level::Top
+    }
 }
 
 /// Whether a query body starts here: `SELECT`, `VALUES`, `TABLE` or `(`.
@@ -213,12 +230,28 @@ fn query_expr(
         }
         let m = lhs.precede(p);
         while peek_set_op(p) == Some(op_level) {
+            if into {
+                p.error(E::UnexpectedToken);
+                into = false;
+            }
             p.bump();
             if p.at_kw(kw::ALL) || p.at_kw(kw::DISTINCT) {
                 p.bump();
             }
-            if query_expr(p, op_level - 1, Level::Nested, None).is_none() {
-                p.expect_kw(kw::SELECT);
+            // ## m5-t16c: on MySQL the statement's own query may hold its `INTO` in the last
+            // operand of a set operation (`SELECT a FROM t UNION SELECT b INTO @x FROM u` reads
+            // on MySQL 8.0 and 8.4 in Task 20's differential, CI run 46968950308; deprecated): the
+            // operand reads it, and another operator after it is an error (above).
+            let operand = if level == Level::Top && !is_mariadb(p) {
+                Level::Top
+            } else {
+                Level::Nested
+            };
+            match query_expr(p, op_level - 1, operand, None) {
+                None => {
+                    p.expect_kw(kw::SELECT);
+                }
+                Some((_, operand_into)) => into = operand_into,
             }
         }
         lhs = m.complete(p, K::SET_OPERATION);
@@ -397,27 +430,31 @@ fn at_select_modifier(p: &Parser<'_>) -> bool {
 
 /// The select options, in any order (the server's `select_option_list`): `ALL`, `DISTINCT`,
 /// `DISTINCTROW` as `DISTINCT_CLAUSE`s (one only: "Incorrect usage of ALL and DISTINCT"), the
-/// others as runs in `SELECT_MODIFIERS` (`SQL_CACHE` is MariaDB's; MySQL 8 removed it).
+/// others as runs in `SELECT_MODIFIERS` (## m5-t16c: MySQL 8.0/8.4 still read `SQL_CACHE`, a
+/// deprecated no-op: `SELECT SQL_CACHE a FROM t` reads on both in Task 20's differential).
 fn select_options(p: &mut Parser<'_>) {
-    let mut distinct = false;
+    // ## m5-t16c: `DISTINCT` and `DISTINCTROW` may repeat (`SELECT DISTINCT DISTINCT a` reads on
+    // MySQL 8.0/8.4 and MariaDB 10.6/10.11/11.4: Task 20's differential, CI run 46968950308);
+    // `ALL` with either is the server's "Incorrect usage of ALL and DISTINCT" (MySQL 1221 after
+    // its parse, a syntax error on MariaDB), `ALL` twice is not read (no evidence).
+    let (mut all, mut distinct) = (false, false);
     // ## m5-t20-fr3: `SQL_CACHE` with `SQL_NO_CACHE` is ER_WRONG_USAGE (1221) on MariaDB 10.6,
     // 10.11 and 11.4 (Task 20's differential, CI run 46892724060; a refusal its twin cannot see).
     let (mut cache, mut no_cache) = (false, false);
     loop {
         if p.at_kw(kw::DISTINCT) || p.at_kw(kw::ALL) || p.at_kw(kw::DISTINCTROW) {
-            if distinct {
+            let is_all = p.at_kw(kw::ALL);
+            if all || (is_all && distinct) {
                 p.error(E::UnexpectedToken);
             }
-            distinct = true;
+            all |= is_all;
+            distinct |= !is_all;
             let d = p.start();
             p.bump();
             d.complete(p, K::DISTINCT_CLAUSE);
         } else if at_select_modifier(p) {
             let m = p.start();
             while at_select_modifier(p) {
-                if at_word(p, "SQL_CACHE") && !is_mariadb(p) {
-                    p.error(E::UnsupportedFeature);
-                }
                 cache |= at_word(p, "SQL_CACHE");
                 no_cache |= p.at_kw(kw::SQL_NO_CACHE);
                 if cache && no_cache {
@@ -490,7 +527,11 @@ fn select_alias(p: &mut Parser<'_>) {
     }
     if p.at(K::STRING) {
         p.bump();
-    } else if has_as && !(nth_is_name(p, 0) && !stops_name(p)) {
+    } else if has_as
+        && !(nth_is_name(p, 0) && !stops_name(p))
+        // ## m5-t16c: `SELECT a AS offset`, `AS returning` (MySQL), `AS window` (MariaDB).
+        && !super::expr::unreserved_name_word(p, 0)
+    {
         p.error(E::ExpectedIdentifier);
     } else {
         name(p, K::NAME);
@@ -503,7 +544,11 @@ fn select_alias(p: &mut Parser<'_>) {
 // ## m5-t16: `pub(crate)` (`LOCK TABLES`).
 pub(crate) fn table_alias(p: &mut Parser<'_>, with_columns: bool) {
     let has_as = p.at_kw(kw::AS);
-    if !has_as && !nth_name_ok(p, 0) {
+    // ## m5-t16c: neither server reserves `FULL` (there is no full join): `FROM a FULL JOIN b ON
+    // …` is `a` aliased `full`, then an inner join (MySQL 8.0/8.4 and MariaDB 10.6/10.11/11.4 in
+    // Task 20's differential, CI run 46968950308).
+    let full = p.at_kw(kw::FULL) && !super::nth_reserved(p, 0);
+    if !has_as && !(full || nth_name_ok(p, 0)) {
         return;
     }
     let m = p.start();
@@ -625,10 +670,8 @@ fn join_type(p: &mut Parser<'_>) -> (bool, bool) {
         p.eat_kw(kw::OUTER);
         outer = true;
     } else if p.at_kw(kw::INNER) {
-        if natural && is_mariadb(p) {
-            // MariaDB's natural joins are `NATURAL [LEFT|RIGHT [OUTER]] JOIN`.
-            p.error(E::UnexpectedToken);
-        }
+        // ## m5-t16c: MariaDB reads `NATURAL INNER JOIN` too (10.6, 10.11 and 11.4 in Task 20's
+        // differential, CI run 46968950308; the Knowledge Base's syntax omits it).
         p.bump();
     } else if !natural && p.at_kw(kw::CROSS) {
         p.bump();
@@ -741,7 +784,8 @@ fn table_ref(p: &mut Parser<'_>) -> CompletedMarker {
 /// either way, nothing for the classifier to know). The document is any expression (a subquery
 /// stays a `SUBQUERY_EXPR`, a call a `CALL_EXPR`); the path is one string literal
 /// ([`json_string`]); the alias is required ("The alias is required"; MariaDB's
-/// `ER_JSON_TABLE_ALIAS_REQUIRED`) and takes no column list. No `LATERAL`, partition list or
+/// `ER_JSON_TABLE_ALIAS_REQUIRED`), checked after the parse (## m5-t16c: read without one), and
+/// takes no column list. No `LATERAL`, partition list or
 /// index hint follows a table function (`from_item` leaves them to the caller: an error).
 fn json_table(p: &mut Parser<'_>) -> CompletedMarker {
     let m = p.start();
@@ -765,10 +809,11 @@ fn json_table(p: &mut Parser<'_>) -> CompletedMarker {
         }
         expect_r_paren(p);
     });
+    // ## m5-t16c: the alias is required, but by a check after the parse (MySQL 8.0/8.4 answer
+    // 3667, MariaDB 10.6/10.11/11.4 4177 after reading the whole statement in Task 20's
+    // differential, CI run 46968950308): the grammar reads a table function without one.
     if p.at_kw(kw::AS) || nth_name_ok(p, 0) {
         table_alias(p, false);
-    } else {
-        p.error(E::ExpectedIdentifier);
     }
     m.complete(p, K::JSON_TABLE)
 }
@@ -866,28 +911,42 @@ fn json_column_type(p: &mut Parser<'_>) {
 }
 
 /// The responses of a `PATH` column: `JSON_BEHAVIOR { ('NULL' | 'ERROR' | 'DEFAULT' Expr) 'ON'
-/// ('EMPTY' | 'ERROR') }` (Task 14c's node; MySQL's responses are a subset), `ON EMPTY` before `ON ERROR`, each at most once (the
-/// manuals' order; MySQL still takes `ON ERROR … ON EMPTY` with a deprecation warning since
-/// 8.0.20: a gap, `UnsupportedFeature`). A response after `EXISTS PATH` is an error; it is read
-/// anyway so a `DEFAULT (subquery)` stays a node in the tree.
+/// ('EMPTY' | 'ERROR') }` (Task 14c's node; MySQL's responses are a subset), `ON EMPTY` and `ON
+/// ERROR` each at most once, in either order (## m5-t16c: the servers read `ON ERROR … ON
+/// EMPTY`). A response after `EXISTS PATH` is an error on MariaDB (## m5-t16c: MySQL reads it);
+/// it is read anyway so a `DEFAULT (subquery)` stays a node in the tree.
 fn json_responses(p: &mut Parser<'_>, exists: bool) {
     let (mut empty, mut error) = (false, false);
     while p.at_kw(kw::NULL) || p.at_kw(kw::ERROR) || p.at_kw(kw::DEFAULT) {
-        if exists {
+        // ## m5-t16c: MySQL 8.0 and 8.4 read a response after `EXISTS PATH` (`b INT EXISTS PATH
+        // '$' NULL ON EMPTY` in Task 20's differential, CI run 46968950308); MariaDB does not.
+        if exists && is_mariadb(p) {
             p.error(E::UnexpectedToken);
         }
         let r = p.start();
         if p.eat_kw(kw::DEFAULT) {
-            json_string(p);
+            // ## m5-t16c: a whole number as the default (`DEFAULT 0 ON EMPTY` reads on every
+            // MySQL and MariaDB line of Task 20's differential, CI run 46968950308; MySQL refuses
+            // it after the parse).
+            if p.at(K::NUMBER)
+                && p.current_text().bytes().all(|b| b.is_ascii_digit())
+                && p.nth_at_kw(1, kw::ON)
+            {
+                let l = p.start();
+                p.bump();
+                l.complete(p, K::LITERAL);
+            } else {
+                json_string(p);
+            }
         } else {
             p.bump(); // NULL | ERROR
         }
         if p.expect_kw(kw::ON) {
             if p.at_kw(kw::EMPTY) {
+                // ## m5-t16c: `… ON ERROR … ON EMPTY` reads on every MySQL and MariaDB line of
+                // Task 20's differential (CI run 46968950308; MySQL warns it is deprecated).
                 if empty {
                     p.error(E::UnexpectedToken);
-                } else if error {
-                    p.error(E::UnsupportedFeature);
                 }
                 empty = true;
                 p.bump();
@@ -1175,7 +1234,9 @@ pub(crate) fn window_spec(p: &mut Parser<'_>) {
 /// `FRAME_CLAUSE { ('ROWS' | 'RANGE') (FRAME_BOUND | 'BETWEEN' FRAME_BOUND 'AND' FRAME_BOUND) }`.
 fn frame(p: &mut Parser<'_>) {
     let m = p.start();
-    if p.at_kw(kw::GROUPS) {
+    // ## m5-t16c: MySQL 8.0/8.4 read a `GROUPS` frame (and refuse it after the parse: 1146 came
+    // first in Task 20's differential); MariaDB has none.
+    if p.at_kw(kw::GROUPS) && is_mariadb(p) {
         p.error(E::UnsupportedFeature);
     }
     p.bump(); // ROWS | RANGE | GROUPS
@@ -1236,12 +1297,25 @@ pub(crate) fn order_by(p: &mut Parser<'_>) {
 pub(crate) fn limit_clause(p: &mut Parser<'_>, offset_ok: bool) {
     let m = p.start();
     p.bump(); // LIMIT
-    limit_option(p);
-    if p.at(K::COMMA) || p.at_kw(kw::OFFSET) {
-        if !offset_ok {
-            p.error(E::UnexpectedToken);
+    // ## m5-t16c: MariaDB's `LIMIT [n [, m]] ROWS EXAMINED k` on a query (`offset_ok`; MariaDB
+    // 10.6, 10.11 and 11.4 read `LIMIT ROWS EXAMINED 100` and `LIMIT 1 ROWS EXAMINED 100` in Task
+    // 20's differential, CI run 46968950308): it stops the query, never changes what it reads.
+    let examined = |p: &Parser<'_>| {
+        offset_ok && is_mariadb(p) && p.at_kw(kw::ROWS) && nth_word(p, 1, "EXAMINED")
+    };
+    if !examined(p) {
+        limit_option(p);
+        if p.at(K::COMMA) || p.at_kw(kw::OFFSET) {
+            if !offset_ok {
+                p.error(E::UnexpectedToken);
+            }
+            p.bump();
+            limit_option(p);
         }
-        p.bump();
+    }
+    if examined(p) {
+        p.bump(); // ROWS
+        p.bump(); // EXAMINED
         limit_option(p);
     }
     m.complete(p, K::LIMIT_CLAUSE);
@@ -1358,7 +1432,9 @@ fn locking_clause(p: &mut Parser<'_>) {
     m.complete(p, K::LOCKING_CLAUSE);
 }
 
-/// `NOWAIT` or `SKIP LOCKED` (MariaDB's `WAIT n` is an error: not read).
+/// `NOWAIT` or `SKIP LOCKED`; ## m5-t16c: MariaDB's `WAIT n` (a whole number of seconds; MariaDB
+/// 10.6, 10.11 and 11.4 read `FOR UPDATE WAIT 1` in Task 20's differential, CI run
+/// 46968950308), an error on MySQL.
 fn lock_wait(p: &mut Parser<'_>) {
     if p.at_kw(kw::NOWAIT) {
         p.bump();
@@ -1366,7 +1442,15 @@ fn lock_wait(p: &mut Parser<'_>) {
         p.bump();
         p.bump();
     } else if at_word(p, "WAIT") {
-        p.error(E::UnsupportedFeature);
+        if !is_mariadb(p) {
+            p.error(E::UnsupportedFeature);
+        }
+        p.bump(); // WAIT
+        if p.at(K::NUMBER) && p.current_text().bytes().all(|b| b.is_ascii_digit()) {
+            p.bump();
+        } else {
+            p.error(E::UnexpectedToken);
+        }
     }
 }
 

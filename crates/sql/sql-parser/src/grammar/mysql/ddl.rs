@@ -76,6 +76,14 @@ pub(crate) fn create_statement(p: &mut Parser<'_>) -> StmtKind {
     } else if temporary && !p.at_kw(kw::SEQUENCE) {
         p.error(E::UnexpectedToken);
         StmtKind::Unknown
+    } else if p.at_kw(kw::SPATIAL) && nth_word(p, 1, "REFERENCE") {
+        // ## m5-t16c (the Task 35 carry): MySQL 8's `CREATE [OR REPLACE] SPATIAL REFERENCE SYSTEM
+        // [IF NOT EXISTS] srid attribute …` is a statement of its own, never `CREATE SPATIAL
+        // INDEX`: no statement kind models it (a server-wide catalog object), so it is one
+        // not-modelled statement (a note at its head, `UNKNOWN_STMT`; Strict fails closed), not a
+        // run of syntax errors.
+        p.error(E::NotModelled);
+        StmtKind::Unknown
     } else if (p.at_kw(kw::INDEX)
         || p.at_kw(kw::UNIQUE)
         || p.at_kw(kw::FULLTEXT)
@@ -91,7 +99,7 @@ pub(crate) fn create_statement(p: &mut Parser<'_>) -> StmtKind {
         create_procedure(p);
         StmtKind::CreateProcedure
     } else if p.at_kw(kw::FUNCTION) || p.at_kw(kw::AGGREGATE) {
-        create_function(p);
+        create_function(p, definer);
         StmtKind::CreateFunction
     } else if p.at_kw(kw::TRIGGER) {
         create_trigger(p);
@@ -539,15 +547,23 @@ fn resource_option(p: &mut Parser<'_>) -> bool {
 fn create_role(p: &mut Parser<'_>) {
     p.bump(); // ROLE
     opt_if_not_exists(p);
+    let mut roles = 0;
+    let mut host = false;
     loop {
+        // A role with a host part (`'w'@'%'`: an `@` operator or a `@host` variable token).
+        host |= p.nth(1) == K::USER_VAR || (p.nth(1) == K::OP && p.nth_text(1) == "@");
         user_name(p);
+        roles += 1;
         if !p.at(K::COMMA) {
             break;
         }
-        // ## m5-t20-fr2: MariaDB creates one role at a time (`CREATE ROLE r, 'w'@'%'` answers
-        // 1064 on MariaDB 10.6, 10.11 and 11.4).
-        super::only_on(p, false);
         p.bump();
+    }
+    // ## m5-t20-fr2: `CREATE ROLE r, 'w'@'%'` answers 1064 on MariaDB 10.6, 10.11 and 11.4.
+    // ## m5-t16c: but `CREATE ROLE IF NOT EXISTS reader, writer` reads there (Task 20's
+    // differential, CI run 46968950308): MariaDB's role list takes plain names only.
+    if is_mariadb(p) && roles > 1 && host {
+        p.error(E::UnsupportedFeature);
     }
     if p.at_kw(kw::WITH) && p.nth_at_kw(1, kw::ADMIN) {
         if !is_mariadb(p) {
@@ -605,10 +621,9 @@ fn create_table(p: &mut Parser<'_>) -> StmtKind {
         m.complete(p, K::CREATE_TABLE_AS);
         return StmtKind::CreateTableAs;
     }
-    if !elements {
-        // `CREATE TABLE t` alone: the server needs columns, `LIKE` or a query.
-        p.error(E::ExpectedKeyword);
-    }
+    // ## m5-t16c: `CREATE TABLE t` alone is read by both servers (every line of Task 20's
+    // differential answered a privilege error after the parse; "A table must have at least 1
+    // column" comes later still), so it is no syntax error here.
     StmtKind::CreateTable
 }
 
@@ -1296,6 +1311,17 @@ fn index_options(p: &mut Parser<'_>) {
             p.expect(K::STRING, E::UnexpectedToken);
         } else if at_word(p, "VISIBLE") || at_word(p, "INVISIBLE") {
             p.bump();
+        } else if is_mariadb(p)
+            && (at_word(p, "IGNORED") || (p.at_kw(kw::NOT) && nth_word(p, 1, "IGNORED")))
+        {
+            // ## m5-t16c: MariaDB 10.6+'s `[NOT] IGNORED` (`CREATE INDEX i ON t (a) IGNORED`
+            // reads on 10.6, 10.11 and 11.4 in Task 20's differential, CI run 46968950308).
+            let gate = super::mariadb_since(p, 10, 6, 0);
+            if matches!(gate, super::Gate::No | super::Gate::Older(..)) {
+                super::apply_gate(p, gate);
+            }
+            p.eat_kw(kw::NOT);
+            p.bump();
         } else {
             m.abandon(p);
             return;
@@ -1337,6 +1363,10 @@ const TABLE_OPTION_NAMES: &[&str] = &[
     "AUTOEXTEND_SIZE",
     "PAGE_CHECKSUM",
     "TRANSACTIONAL",
+    // ## m5-t16c: MariaDB's data-at-rest encryption options (`ENCRYPTED = YES ENCRYPTION_KEY_ID = 1`
+    // reads on 10.6, 10.11 and 11.4 in Task 20's differential, CI run 46968950308).
+    "ENCRYPTED",
+    "ENCRYPTION_KEY_ID",
 ];
 
 /// The table options after the elements (`TABLE_OPTIONS { TABLE_OPTION (','? TABLE_OPTION)* }`),
@@ -1403,7 +1433,15 @@ pub(crate) fn table_option(p: &mut Parser<'_>, alter: bool) -> bool {
     {
         // ## m5-t20-fr2: `PAGE_CHECKSUM` and `TRANSACTIONAL` are MariaDB's (Aria) table
         // options (1064 on MySQL 8.0 and 8.4 in Task 20's differential).
-        if at_word(p, "PAGE_CHECKSUM") || at_word(p, "TRANSACTIONAL") {
+        if [
+            "PAGE_CHECKSUM",
+            "TRANSACTIONAL",
+            "ENCRYPTED",
+            "ENCRYPTION_KEY_ID",
+        ]
+        .iter()
+        .any(|w| at_word(p, w))
+        {
             super::only_on(p, true);
         }
         name_node(p, K::NAME, false);
@@ -1570,6 +1608,9 @@ fn create_index(p: &mut Parser<'_>) {
         object_name(p, 2);
     }
     key_parts(p);
+    // ## m5-t16c: MariaDB's `WAIT n | NOWAIT` (`CREATE INDEX i ON t (a) WAIT 5` reads on 10.6,
+    // 10.11 and 11.4 in Task 20's differential, CI run 46968950308).
+    ddl_wait(p);
     index_options(p);
     // `ALGORITHM [=] x`, `LOCK [=] x` (`INDEX_OPTION { ('ALGORITHM' | 'LOCK') '='? NAME }`).
     while at_word(p, "ALGORITHM") || p.at_kw(kw::LOCK) {
@@ -1628,9 +1669,7 @@ pub(crate) fn database_options(p: &mut Parser<'_>) {
 fn create_procedure(p: &mut Parser<'_>) {
     p.bump(); // PROCEDURE
     if p.at_kw(kw::IF) {
-        if !is_mariadb(p) {
-            p.error(E::UnsupportedFeature);
-        }
+        mysql_if_not_exists_gate(p);
         opt_if_not_exists(p);
     }
     object_name(p, 2);
@@ -1639,15 +1678,26 @@ fn create_procedure(p: &mut Parser<'_>) {
     routine_body(p, StoredProgram::Procedure);
 }
 
-/// `… [AGGREGATE] FUNCTION [IF NOT EXISTS] name (params) RETURNS type characteristics body`. A
-/// loadable function (`RETURNS STRING|INTEGER|REAL|DECIMAL SONAME 'lib'`, no parameter list)
-/// loads a library: not read (fail closed).
-fn create_function(p: &mut Parser<'_>) {
-    if p.at_kw(kw::AGGREGATE) {
-        // MariaDB's stored aggregate functions (10.3); MySQL's `AGGREGATE` is a loadable one.
-        if !is_mariadb(p) {
-            p.error(E::NotModelled);
-        }
+/// ## m5-t16c: `IF NOT EXISTS` on a MySQL procedure or trigger is 8.0.29+ (MySQL 8.0 and 8.4
+/// read both in Task 20's differential, CI run 46968950308); MariaDB has had it since 10.1.
+fn mysql_if_not_exists_gate(p: &mut Parser<'_>) {
+    if is_mariadb(p) {
+        return;
+    }
+    let gate = super::mysql_since(p, 8, 0, 29);
+    if matches!(gate, super::Gate::No | super::Gate::Older(..)) {
+        super::apply_gate(p, gate);
+    }
+}
+
+/// `… [AGGREGATE] FUNCTION [IF NOT EXISTS] name (params) RETURNS type characteristics body`.
+/// ## m5-t16c: a loadable function, `… [AGGREGATE] FUNCTION [IF NOT EXISTS] name RETURNS
+/// STRING|INTEGER|REAL|DECIMAL SONAME 'lib'` (no parameter list; both servers read it: every
+/// line of Task 20's differential), is `CREATE_FUNCTION_STMT { … RETURNS_CLAUSE 'SONAME'
+/// 'string' }`: it loads a library into the server, a `CreateFunction` like any other.
+fn create_function(p: &mut Parser<'_>, definer: bool) {
+    let aggregate = p.at_kw(kw::AGGREGATE);
+    if aggregate {
         p.bump();
     }
     p.expect_kw(kw::FUNCTION);
@@ -1655,6 +1705,18 @@ fn create_function(p: &mut Parser<'_>) {
         opt_if_not_exists(p);
     }
     object_name(p, 2);
+    if p.at_kw(kw::RETURNS) {
+        // No `DEFINER` before a loadable function (the server's grammar has none: Inferred).
+        if definer {
+            p.error(E::UnexpectedToken);
+        }
+        loadable_function(p);
+        return;
+    }
+    if aggregate && !is_mariadb(p) {
+        // MariaDB's stored aggregate functions (10.3); MySQL's `AGGREGATE` is a loadable one.
+        p.error(E::NotModelled);
+    }
     if !p.at(K::L_PAREN) {
         p.error(E::NotModelled);
         return;
@@ -1670,6 +1732,32 @@ fn create_function(p: &mut Parser<'_>) {
     }
     routine_options(p);
     routine_body(p, StoredProgram::Function);
+}
+
+/// ## m5-t16c: a loadable function's `RETURNS STRING|INTEGER|REAL|DECIMAL SONAME 'lib'`, at
+/// `RETURNS`: `RETURNS_CLAUSE { 'RETURNS' TYPE_REF }` then `SONAME` and the library's string.
+fn loadable_function(p: &mut Parser<'_>) {
+    let r = p.start();
+    p.bump(); // RETURNS
+    let t = p.start();
+    if ["STRING", "INTEGER", "REAL", "DECIMAL"]
+        .iter()
+        .any(|w| at_word(p, w))
+    {
+        let q = p.start();
+        name_node(p, K::NAME_REF, false);
+        q.complete(p, K::QUALIFIED_NAME);
+    } else {
+        p.error(E::UnexpectedToken);
+    }
+    t.complete(p, K::TYPE_REF);
+    r.complete(p, K::RETURNS_CLAUSE);
+    if at_word(p, "SONAME") {
+        p.bump();
+        p.expect(K::STRING, E::UnexpectedToken);
+    } else {
+        p.error(E::ExpectedKeyword);
+    }
 }
 
 /// `PARAM_LIST { '(' (PARAM (',' PARAM)*)? ')' }`: `[IN | OUT | INOUT] name type` (a
@@ -1740,9 +1828,7 @@ pub(crate) fn routine_options(p: &mut Parser<'_>) {
 fn create_trigger(p: &mut Parser<'_>) {
     p.bump(); // TRIGGER
     if p.at_kw(kw::IF) {
-        if !is_mariadb(p) {
-            p.error(E::UnsupportedFeature);
-        }
+        mysql_if_not_exists_gate(p);
         opt_if_not_exists(p);
     }
     object_name(p, 2);
@@ -1916,14 +2002,41 @@ pub(crate) fn alter_table_statement(p: &mut Parser<'_>) -> StmtKind {
         opt_if_exists(p);
     }
     object_name(p, 2);
-    loop {
-        alter_action(p);
-        if !p.eat(K::COMMA) {
-            break;
+    // ## m5-t16c: MariaDB's `WAIT n | NOWAIT` (MariaDB 10.6, 10.11 and 11.4 read `ALTER TABLE t
+    // WAIT 5 ADD COLUMN c INT` in Task 20's differential, CI run 46968950308).
+    ddl_wait(p);
+    // ## m5-t16c: `ALTER TABLE t` with no action is a no-op both servers read (every line of
+    // Task 20's differential).
+    if !(p.at(K::EOF) || p.at(K::SEMICOLON)) {
+        loop {
+            alter_action(p);
+            if !p.eat(K::COMMA) {
+                break;
+            }
         }
     }
     finish_statement(p);
     StmtKind::AlterTable
+}
+
+/// ## m5-t16c: MariaDB's DDL lock wait `WAIT n | NOWAIT` (the Knowledge Base's "WAIT and
+/// NOWAIT": `ALTER TABLE`, `CREATE INDEX`, `DROP TABLE`, …), at the word: the keyword and a whole
+/// number. MySQL has none (`UnsupportedFeature`).
+pub(crate) fn ddl_wait(p: &mut Parser<'_>) {
+    let wait = at_word(p, "WAIT") && p.nth(1) == K::NUMBER;
+    if !(wait || p.at_kw(kw::NOWAIT)) {
+        return;
+    }
+    if !is_mariadb(p) {
+        p.error(E::UnsupportedFeature);
+    }
+    p.bump(); // WAIT | NOWAIT
+    if wait {
+        if !p.current_text().bytes().all(|b| b.is_ascii_digit()) {
+            p.error(E::UnexpectedToken);
+        }
+        p.bump();
+    }
 }
 
 /// One `AlterAction` node.
@@ -1974,7 +2087,12 @@ fn alter_action(p: &mut Parser<'_>) {
             opt_if_exists_maria(p);
             expect_name(p, K::NAME_REF);
             K::DROP_CONSTRAINT
-        } else if p.at_kw(kw::PARTITION) || at_word(p, "DEFAULT") {
+        } else if p.at_kw(kw::PARTITION) {
+            // ## m5-t16c: `DROP PARTITION p, …`.
+            p.bump();
+            partition_names(p, false);
+            K::ALTER_TABLE_CMD
+        } else if at_word(p, "DEFAULT") {
             unknown_action(p)
         } else {
             p.eat_kw(kw::COLUMN);
@@ -1985,7 +2103,14 @@ fn alter_action(p: &mut Parser<'_>) {
             }
             K::DROP_COLUMN
         }
-    } else if p.at_kw(kw::ALTER) && !p.nth_at_kw(1, kw::INDEX) && !p.nth_at_kw(1, kw::CHECK) {
+    } else if p.at_kw(kw::ALTER)
+        && (p.nth_at_kw(1, kw::INDEX)
+            || p.nth_at_kw(1, kw::KEY)
+            || p.nth_at_kw(1, kw::CHECK)
+            || p.nth_at_kw(1, kw::CONSTRAINT))
+    {
+        alter_index_or_check(p)
+    } else if p.at_kw(kw::ALTER) {
         p.bump();
         p.eat_kw(kw::COLUMN);
         expect_name(p, K::NAME_REF);
@@ -2031,7 +2156,13 @@ fn alter_action(p: &mut Parser<'_>) {
             expect_name(p, K::NAME);
             K::RENAME_COLUMN
         } else if p.nth_at_kw(1, kw::INDEX) || p.nth_at_kw(1, kw::KEY) {
-            unknown_action(p)
+            // ## m5-t16c: `RENAME INDEX|KEY i TO j`.
+            p.bump();
+            p.bump();
+            expect_name(p, K::NAME_REF);
+            p.expect_kw(kw::TO);
+            expect_name(p, K::NAME);
+            K::ALTER_TABLE_CMD
         } else {
             p.bump();
             if p.at_kw(kw::TO) || p.at_kw(kw::AS) {
@@ -2044,10 +2175,148 @@ fn alter_action(p: &mut Parser<'_>) {
         m.abandon(p);
         table_option(p, true);
         return;
+    } else if let Some(kind) = alter_table_cmd(p) {
+        kind
     } else {
         unknown_action(p)
     };
     m.complete(p, kind);
+}
+
+/// ## m5-t16c: MySQL's and MariaDB's subcommands with no column definition or constraint, as
+/// `ALTER_TABLE_CMD` (`pg_stmt.ungram`'s node, its MySQL alternatives; server evidence: Task
+/// 20's differential, CI run 46968950308, every MySQL and MariaDB line): `TRUNCATE PARTITION`,
+/// `DISCARD|IMPORT [PARTITION …] TABLESPACE`, `COALESCE PARTITION n`, `REMOVE PARTITIONING`,
+/// `EXCHANGE PARTITION p WITH TABLE t [WITH|WITHOUT VALIDATION]`, `ENABLE|DISABLE KEYS`,
+/// `FORCE`, `ORDER BY col, …`, `CONVERT TO CHARACTER SET cs [COLLATE c]`. `None` (nothing read)
+/// for any other word.
+fn alter_table_cmd(p: &mut Parser<'_>) -> Option<K> {
+    let w = |p: &Parser<'_>, s: &str| at_word(p, s);
+    if (w(p, "TRUNCATE") || w(p, "COALESCE")) && p.nth_at_kw(1, kw::PARTITION) {
+        let coalesce = w(p, "COALESCE");
+        p.bump();
+        p.bump(); // PARTITION
+        if coalesce {
+            if p.at(K::NUMBER) && p.current_text().bytes().all(|b| b.is_ascii_digit()) {
+                p.bump();
+            } else {
+                p.error(E::UnexpectedToken);
+            }
+        } else {
+            partition_names(p, true);
+        }
+    } else if (w(p, "DISCARD") || w(p, "IMPORT"))
+        && (p.nth_at_kw(1, kw::TABLESPACE) || p.nth_at_kw(1, kw::PARTITION))
+    {
+        p.bump();
+        if p.eat_kw(kw::PARTITION) {
+            partition_names(p, true);
+        }
+        p.expect_kw(kw::TABLESPACE);
+    } else if w(p, "REMOVE") && nth_word(p, 1, "PARTITIONING") {
+        p.bump();
+        p.bump();
+    } else if w(p, "EXCHANGE") && p.nth_at_kw(1, kw::PARTITION) {
+        p.bump();
+        p.bump(); // PARTITION
+        expect_name(p, K::NAME_REF);
+        p.expect_kw(kw::WITH);
+        p.expect_kw(kw::TABLE);
+        object_name(p, 2);
+        if (p.at_kw(kw::WITH) || w(p, "WITHOUT")) && nth_word(p, 1, "VALIDATION") {
+            p.bump();
+            p.bump();
+        }
+    } else if (w(p, "ENABLE") || w(p, "DISABLE")) && nth_word(p, 1, "KEYS") {
+        p.bump();
+        p.bump();
+    } else if w(p, "FORCE") && matches!(p.nth(1), K::EOF | K::SEMICOLON | K::COMMA) {
+        p.bump();
+    } else if p.at_kw(kw::ORDER) && p.nth_at_kw(1, kw::BY) {
+        super::select::order_by(p);
+    } else if p.at_kw(kw::CONVERT) && p.nth_at_kw(1, kw::TO) {
+        p.bump();
+        p.bump(); // TO
+        if p.at_kw(kw::CHARSET) {
+            p.bump();
+        } else if p.at_kw(kw::CHARACTER) && p.nth_at_kw(1, kw::SET) {
+            p.bump();
+            p.bump();
+        } else {
+            p.expect_kw(kw::CHARACTER);
+        }
+        if p.at_kw(kw::DEFAULT) {
+            p.bump();
+        } else if p.at_kw(kw::BINARY) {
+            name_node(p, K::NAME, false);
+        } else {
+            expect_name(p, K::NAME);
+        }
+        if p.at_kw(kw::COLLATE) {
+            p.bump();
+            expect_name(p, K::NAME);
+        }
+    } else {
+        return None;
+    }
+    Some(K::ALTER_TABLE_CMD)
+}
+
+/// ## m5-t16c: a partition list `p, …` (`all`: or `ALL`), each a `NAME_REF`.
+fn partition_names(p: &mut Parser<'_>, all: bool) {
+    if all && p.at_kw(kw::ALL) {
+        p.bump();
+        return;
+    }
+    loop {
+        expect_name(p, K::NAME_REF);
+        if !p.eat(K::COMMA) {
+            break;
+        }
+    }
+}
+
+/// ## m5-t16c: `ALTER INDEX|KEY i VISIBLE|INVISIBLE` (MySQL 8.0+), `ALTER INDEX|KEY i [NOT]
+/// IGNORED` (MariaDB 10.6+), `ALTER CHECK|CONSTRAINT c [NOT] ENFORCED` (MySQL 8.0.16+), as
+/// `ALTER_TABLE_CMD`; any other shape is not read (`UNKNOWN_ALTER_ACTION`).
+fn alter_index_or_check(p: &mut Parser<'_>) -> K {
+    let index = p.nth_at_kw(1, kw::INDEX) || p.nth_at_kw(1, kw::KEY);
+    let at = |p: &Parser<'_>, n: usize, s: &str| nth_word(p, n, s);
+    let mariadb = if index {
+        if at(p, 3, "VISIBLE") || at(p, 3, "INVISIBLE") {
+            Some(false)
+        } else if at(p, 3, "IGNORED") || (at(p, 3, "NOT") && at(p, 4, "IGNORED")) {
+            Some(true)
+        } else {
+            None
+        }
+    } else if at(p, 3, "ENFORCED") || (at(p, 3, "NOT") && at(p, 4, "ENFORCED")) {
+        Some(false)
+    } else {
+        None
+    };
+    let Some(mariadb) = mariadb else {
+        return unknown_action(p);
+    };
+    super::only_on(p, mariadb);
+    let gate = if mariadb {
+        super::mariadb_since(p, 10, 6, 0)
+    } else if index {
+        super::mysql_since(p, 8, 0, 0)
+    } else if p.nth_at_kw(1, kw::CHECK) {
+        super::mysql_since(p, 8, 0, 16)
+    } else {
+        super::mysql_since(p, 8, 0, 19)
+    };
+    if matches!(gate, super::Gate::No | super::Gate::Older(..)) {
+        super::apply_gate(p, gate);
+    }
+    p.bump(); // ALTER
+    p.bump(); // INDEX | KEY | CHECK | CONSTRAINT
+    expect_name(p, K::NAME_REF);
+    p.eat_kw(kw::NOT);
+    p.bump(); // VISIBLE | INVISIBLE | IGNORED | ENFORCED
+    K::ALTER_TABLE_CMD
 }
 
 /// MariaDB's `IF EXISTS` in an `ALTER TABLE … DROP` (MySQL has none).
@@ -2175,6 +2444,12 @@ pub(crate) fn drop_statement(p: &mut Parser<'_>) -> StmtKind {
             break;
         }
     }
+    // ## m5-t16c: MariaDB's `DROP TABLE … WAIT n | NOWAIT` (`DROP TABLE t NOWAIT` and `DROP TABLE
+    // IF EXISTS t WAIT 5` read on 10.6, 10.11 and 11.4 in Task 20's differential, CI run
+    // 46968950308).
+    if obj == Obj::Table {
+        ddl_wait(p);
+    }
     if obj == Obj::Index {
         if p.expect_kw(kw::ON) {
             object_name(p, 2);
@@ -2212,6 +2487,12 @@ pub(crate) fn rename_statement(p: &mut Parser<'_>) -> StmtKind {
     let user = p.at_kw(kw::USER);
     if p.at_kw(kw::TABLE) || p.at_kw(kw::TABLES) || user {
         p.bump();
+        // ## m5-t16c: MariaDB's `RENAME TABLE IF EXISTS a TO b` (10.6, 10.11 and 11.4 read it in
+        // Task 20's differential, CI run 46968950308; MariaDB 10.5.2+).
+        if !user && p.at_kw(kw::IF) && p.nth_at_kw(1, kw::EXISTS) {
+            super::only_on(p, true);
+            opt_if_exists(p);
+        }
     } else {
         p.error(E::UnsupportedFeature);
         p.skip_unknown_statement();
@@ -2410,16 +2691,32 @@ pub(crate) fn alter_statement(p: &mut Parser<'_>) -> StmtKind {
         p.bump();
         opt_if_exists(p);
         if p.at_kw(kw::USER) && p.nth(1) == K::L_PAREN {
-            // `ALTER USER USER() …`: not read (fail closed).
-            p.error(E::NotModelled);
-        }
-        loop {
-            user_spec(p, true);
-            if !p.eat(K::COMMA) {
-                break;
+            // ## m5-t16c: MySQL's `ALTER USER USER() IDENTIFIED BY 'pw' [REPLACE 'current']
+            // [RETAIN CURRENT PASSWORD] | DISCARD OLD PASSWORD` (the session's own account; MySQL
+            // 8.0 and 8.4 read it in Task 20's differential, CI run 46968950308):
+            // `USER_SPEC { USER_NAME { 'USER' '(' ')' } AUTH_OPTION }`, nothing after it.
+            super::only_on(p, false);
+            let s = p.start();
+            let n = p.start();
+            p.bump(); // USER
+            p.bump(); // (
+            p.expect(K::R_PAREN, E::UnexpectedToken);
+            n.complete(p, K::USER_NAME);
+            if p.at_kw(kw::IDENTIFIED) || p.at_kw(kw::DISCARD) {
+                auth_option(p, true);
+            } else {
+                p.error(E::ExpectedKeyword);
             }
+            s.complete(p, K::USER_SPEC);
+        } else {
+            loop {
+                user_spec(p, true);
+                if !p.eat(K::COMMA) {
+                    break;
+                }
+            }
+            user_options(p);
         }
-        user_options(p);
     } else if p.at_kw(kw::PROCEDURE) || p.at_kw(kw::FUNCTION) {
         p.bump();
         object_name(p, 2);
