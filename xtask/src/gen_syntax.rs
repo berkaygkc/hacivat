@@ -2159,6 +2159,8 @@ mod tests {
             "NotifyStmt",
             "DiscardStmt",
             "RefreshMatviewStmt",
+            // ## m5-t26 (R-M5-92, named exception): `DROP OWNED BY`.
+            "DropOwnedStmt",
             "PartitionSpec",
             // ## m5-t14c: PostgreSQL's DDL nodes core names (`pg_stmt.ungram`).
             "OfType",

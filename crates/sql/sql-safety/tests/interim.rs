@@ -1056,6 +1056,8 @@ fn no_sqlparser_type_in_the_interim_public_api() {
                     "pub kind: Option<StmtKind>,",
                     "pub effects: Option<EffectSet>,",
                     "pub flags: Option<RiskFlags>,",
+                    // ## m5-t26 (named exception): the silent second opinion.
+                    "pub second_silent: bool,",
                     "pub fn classify_own_stubbed(sql: &str, ctx: &ClassifyCtx, stub: &OwnWalkStub) -> SafetyReport {",
                     "pub fn own_walk_record(text: &str, ctx: &ClassifyCtx) -> Option<Vec<(String, String)>> {",
                     // ## m5-t26 (named exception): the walk's own effects (the `.nextval` carry).

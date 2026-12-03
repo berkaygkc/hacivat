@@ -95,6 +95,8 @@ Stmt =
 | NotifyStmt
 | DiscardStmt
 | RefreshMatviewStmt
+// ## m5-t26 (shared-rule change, R-M5-92): PostgreSQL's `DROP OWNED BY` (`pg_stmt.ungram`).
+| DropOwnedStmt
 // ## m5-t16 (shared-rule change): MySQL's/MariaDB's statements (`mysql_stmt.ungram`): the ones
 // Task 1a declared ahead, and the statements only a stored program holds, so a routine's,
 // trigger's or event's body and every block in it hold statement nodes.

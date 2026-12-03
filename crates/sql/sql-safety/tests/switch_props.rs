@@ -771,26 +771,83 @@ fn pg_cross_check_through_classify() {
     let new = classify(sql, &c);
     assert_eq!(new.own_parser_gap.len(), 1, "{new:?}");
     assert_eq!(strip(new), strip(classify_interim_reference(sql, &c)));
-    // The PG-wire flavours share PostgreSQL's plan and rule: the same gap is recorded, the
-    // report is libpg_query's (PARSE-01's PG-wire row, "either fails", is a controller question,
-    // ADR 0005 `## m5-t26`).
+    // A statement both read stays libpg_query's report on a PG-wire flavour too.
     let cr = ClassifyCtx::new(
         DialectCtx::new(DialectId::PgWire(PgWireFlavor::Cockroach), None),
         ClientFlavor::None,
         Expect::Script,
     );
-    for sql in [sql, "SELECT 1"] {
-        let r = classify(sql, &cr);
-        assert_eq!(
-            r.own_parser_gap.len(),
-            usize::from(sql != "SELECT 1"),
-            "{r:?}"
+    let r = classify("SELECT 1", &cr);
+    assert!(r.own_parser_gap.is_empty());
+    assert_eq!(strip(r), strip(classify_interim_reference("SELECT 1", &cr)));
+}
+
+/// R-M5-92: a statement libpg_query accepts and our Strict parser refuses is our gap. On
+/// PostgreSQL (R-M5-6) it is recorded in `own_parser_gap` and not denied: the report is
+/// libpg_query's. On every PG-wire flavour (PARSE-01's PG-wire row: libpg_query is not
+/// Redshift's, Cockroach's or Yugabyte's parser) it is recorded **and** denied with `ParseError`
+/// in every `Profile` × `Actor` cell.
+#[test]
+fn a_pg_wire_gap_denies_and_a_postgres_gap_is_recorded() {
+    let ctx = |d: DialectId| {
+        ClassifyCtx::new(
+            DialectCtx::new(d, None),
+            ClientFlavor::None,
+            Expect::SingleStatement,
+        )
+    };
+    let gaps = [
+        "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+        "CHECKPOINT",
+        "COMMIT PREPARED 'gid'",
+    ];
+    for sql in gaps {
+        // libpg_query reads it (no parse error on the reference).
+        let reference = classify_interim_reference(sql, &ctx(DialectId::Postgres));
+        assert!(
+            !golden::reason_codes(&reference).contains("ParseError"),
+            "{sql}: libpg_query must read it"
         );
+        let pg = classify(sql, &ctx(DialectId::Postgres));
+        assert_eq!(pg.own_parser_gap.len(), 1, "{sql}: {pg:?}");
+        assert!(!golden::reason_codes(&pg).contains("ParseError"), "{sql}");
         assert_eq!(
-            strip(r),
-            strip(classify_interim_reference(sql, &cr)),
-            "{sql}"
+            Verdicts::of(&pg).cells,
+            Verdicts::of(&reference).cells,
+            "{sql}: PostgreSQL decides as libpg_query's report"
         );
+        for flavor in [
+            PgWireFlavor::Redshift,
+            PgWireFlavor::Cockroach,
+            PgWireFlavor::Yugabyte,
+            PgWireFlavor::Timescale,
+            PgWireFlavor::Other,
+        ] {
+            let r = classify(sql, &ctx(DialectId::PgWire(flavor)));
+            assert_eq!(r.own_parser_gap.len(), 1, "{sql} {flavor:?}");
+            assert!(
+                golden::reason_codes(&r).contains("ParseError"),
+                "{sql} {flavor:?}: {r:?}"
+            );
+            assert_eq!(r.request_class, CoarseClass::Unknown, "{sql} {flavor:?}");
+            for p in golden::PROFILES {
+                for a in golden::ACTORS {
+                    assert!(
+                        matches!(decide(&r, p, a).verdict, Verdict::Deny(_)),
+                        "{sql} {flavor:?} {p:?}/{a:?}"
+                    );
+                }
+            }
+        }
+    }
+    // R-M5-92's gap fix: `DROP OWNED BY` is read now, on PostgreSQL and PG-wire alike.
+    for d in [
+        DialectId::Postgres,
+        DialectId::PgWire(PgWireFlavor::Redshift),
+    ] {
+        let r = classify("DROP OWNED BY r1, r2", &ctx(d));
+        assert!(r.own_parser_gap.is_empty(), "{d:?}: {r:?}");
+        assert!(!golden::reason_codes(&r).contains("ParseError"), "{d:?}");
     }
 }
 
@@ -1241,4 +1298,192 @@ fn the_reference_is_never_called_by_product_code() {
         })
         .collect();
     assert_eq!(uses.len(), 1, "{uses:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The T16c hostile review's two must-fix items: what our walk alone reads once sqlparser stops
+// failing on a form (the second opinion stubbed silent). Our MySQL grammar on this branch may
+// not read the forms yet (Task 16c adds them): such a form is our Strict refusal, which denies in
+// every cell (fail closed) and is counted as pending; `t16c_forms_are_read_by_our_grammar`
+// (ignored until Task 16c merges) requires the grammar to read every one of them.
+
+/// The loadable-function forms (`SONAME`) and the destructive or second-table `ALTER TABLE`
+/// subcommands, per MySQL-family dialect.
+const T16C_SONAME: [(DialectId, &str); 4] = [
+    (
+        DialectId::MySql,
+        "CREATE FUNCTION f RETURNS STRING SONAME 'lib.so'",
+    ),
+    (
+        DialectId::MariaDb,
+        "CREATE FUNCTION f RETURNS INTEGER SONAME 'lib.so'",
+    ),
+    (
+        DialectId::MariaDb,
+        "CREATE OR REPLACE FUNCTION f RETURNS REAL SONAME 'lib.so'",
+    ),
+    (
+        DialectId::MariaDb,
+        "CREATE OR REPLACE AGGREGATE FUNCTION f RETURNS DECIMAL SONAME 'lib.so'",
+    ),
+];
+
+const T16C_ALTER_DESTROYS: [&str; 5] = [
+    "ALTER TABLE t TRUNCATE PARTITION p0",
+    "ALTER TABLE t TRUNCATE PARTITION ALL",
+    "ALTER TABLE t DROP PARTITION p0, p1",
+    "ALTER TABLE t DISCARD TABLESPACE",
+    "ALTER TABLE t DISCARD PARTITION p0 TABLESPACE",
+];
+
+const T16C_EXCHANGE: &str = "ALTER TABLE t EXCHANGE PARTITION p WITH TABLE u";
+
+fn silent(d: DialectId, sql: &str) -> SafetyReport {
+    use sql_safety::own_backend_hooks::{OwnWalkStub, classify_own_stubbed};
+    let c = ClassifyCtx::new(
+        DialectCtx::new(d, None),
+        ClientFlavor::None,
+        Expect::SingleStatement,
+    );
+    classify_own_stubbed(
+        sql,
+        &c,
+        &OwnWalkStub {
+            second_silent: true,
+            ..OwnWalkStub::default()
+        },
+    )
+}
+
+/// Whether our Strict parser reads `sql` on `d` (else the form waits for Task 16c's grammar).
+fn our_grammar_reads(d: DialectId, sql: &str) -> bool {
+    let c = ClassifyCtx::new(
+        DialectCtx::new(d, None),
+        ClientFlavor::None,
+        Expect::SingleStatement,
+    );
+    sql_safety::own_backend_hooks::own_walk_effects(sql, &c).is_some()
+}
+
+fn denied_everywhere(r: &SafetyReport) -> bool {
+    golden::PROFILES.iter().all(|p| {
+        golden::ACTORS
+            .iter()
+            .all(|a| matches!(decide(r, *p, *a).verdict, Verdict::Deny(_)))
+    })
+}
+
+/// A loadable function loads a shared library into the server: process execution, which the
+/// `ddl` profile denies (it is never plain DDL), whatever the second opinion says.
+#[test]
+fn a_loadable_function_is_process_execution() {
+    let mut read = 0;
+    for (d, sql) in T16C_SONAME {
+        let r = silent(d, sql);
+        assert!(
+            matches!(
+                decide(&r, Profile::Ddl, Actor::Human).verdict,
+                Verdict::Deny(_)
+            ),
+            "{d:?} {sql}: {r:?}"
+        );
+        if our_grammar_reads(d, sql) {
+            read += 1;
+            assert!(
+                r.request_effects
+                    .contains(sql_safety::EffectSet::PROCESS_EXEC),
+                "{d:?} {sql}: {r:?}"
+            );
+            assert!(
+                golden::reason_codes(&r).contains("ProcessExec"),
+                "{d:?} {sql}"
+            );
+        } else {
+            assert!(denied_everywhere(&r), "{d:?} {sql}: our refusal denies");
+        }
+    }
+    println!("HV-FACT t26 soname_forms_read={read}/{}", T16C_SONAME.len());
+}
+
+/// `TRUNCATE PARTITION`, `DROP PARTITION` and `DISCARD … TABLESPACE` destroy the table's data:
+/// a destructive pattern on `t`, `ddl_destructive` at the gate, a confirmation (never an allow)
+/// under the `ddl` profile. `EXCHANGE PARTITION p WITH TABLE u` writes `u`: `u` among the
+/// written objects, a destructive pattern on `u`, a confirmation under `ddl`.
+#[test]
+fn destructive_alter_table_subcommands_need_a_confirmation() {
+    use sql_safety::{DestructiveKind, GateClass};
+    let mut read = 0;
+    for d in [DialectId::MySql, DialectId::MariaDb] {
+        for sql in T16C_ALTER_DESTROYS.iter().chain([&T16C_EXCHANGE]) {
+            let r = silent(d, sql);
+            let verdict = decide(&r, Profile::Ddl, Actor::Human).verdict;
+            assert!(!matches!(verdict, Verdict::Allow), "{d:?} {sql}: {r:?}");
+            if !our_grammar_reads(d, sql) {
+                assert!(denied_everywhere(&r), "{d:?} {sql}: our refusal denies");
+                continue;
+            }
+            read += 1;
+            let item = &r.items[0];
+            assert_eq!(gate_class(item), GateClass::DdlDestructive, "{d:?} {sql}");
+            assert!(
+                matches!(&verdict, Verdict::Confirm(rs)
+                    if rs.iter().any(|x| x.code == ReasonCode::Destructive)),
+                "{d:?} {sql}: {verdict:?}"
+            );
+            let target = |name: &str| {
+                item.destructive.iter().any(|x| {
+                    !x.kind.is_unsafe_dml()
+                        && x.target
+                            .as_ref()
+                            .is_some_and(|t| t.name.parts.last().is_some_and(|p| &*p.text == name))
+                })
+            };
+            if *sql == T16C_EXCHANGE {
+                assert!(target("u"), "{d:?} {sql}: {:?}", item.destructive);
+                assert!(
+                    item.touched.writes.iter().any(|o| o
+                        .name
+                        .parts
+                        .last()
+                        .is_some_and(|p| &*p.text == "u")),
+                    "{d:?} {sql}: {:?}",
+                    item.touched
+                );
+            } else {
+                assert!(target("t"), "{d:?} {sql}: {:?}", item.destructive);
+                assert!(
+                    item.destructive.iter().any(|x| matches!(
+                        x.kind,
+                        DestructiveKind::Truncate | DestructiveKind::Drop { .. }
+                    )),
+                    "{d:?} {sql}"
+                );
+            }
+        }
+    }
+    println!(
+        "HV-FACT t26 alter_partition_forms_read={read}/{}",
+        2 * (T16C_ALTER_DESTROYS.len() + 1)
+    );
+}
+
+/// Task 16c's grammar reads every form above (ignored until Task 16c merges into `m5` and this
+/// branch: then the two tests above check the walk on every form, none pending).
+#[test]
+#[ignore = "T16c: our MySQL grammar reads these forms from Task 16c's merge (R-M5-75)"]
+fn t16c_forms_are_read_by_our_grammar() {
+    let mut missing = Vec::new();
+    for (d, sql) in T16C_SONAME {
+        if !our_grammar_reads(d, sql) {
+            missing.push(format!("{d:?} {sql}"));
+        }
+    }
+    for d in [DialectId::MySql, DialectId::MariaDb] {
+        for sql in T16C_ALTER_DESTROYS.iter().chain([&T16C_EXCHANGE]) {
+            if !our_grammar_reads(d, sql) {
+                missing.push(format!("{d:?} {sql}"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{missing:#?}");
 }

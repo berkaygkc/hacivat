@@ -8162,3 +8162,24 @@ dangerous rows each, MariaDB 1 on every line, all from Task 16b's forms. Named e
   classifier-unsupported, so denied; after merging, regenerate the interim golden's `t20:` rows with
   `HACIVAT_GOLDEN_WRITE=1` if corpus statements changed: the writer is the interim reference); the
   SQLite grammar owner (its rows); Task 45 (the reference's deletion, ADR 0005).
+
+## m5-t26-r92-r93 — rulings R-M5-92 and R-M5-93 (supersede `## m5-t26`'s two open points)
+
+- **R-M5-92.** On the PG-wire flavours our Strict parser's gap denies (`ParseError`) and is
+  recorded; on PostgreSQL it is only recorded (R-M5-6). Every PG grammar gap is therefore a PG-wire
+  false denial until the grammar reads the form (67 golden cases record one on PostgreSQL).
+- **`DROP OWNED BY` (named exception, shared-rule change):** `pg_stmt.ungram` `DropOwnedStmt =
+  'DROP' 'OWNED' 'BY' Name (',' Name)* ('CASCADE' | 'RESTRICT')?`, listed in `core.ungram`'s
+  statements, `StmtKind::DropOwned` (`DROP_OWNED_STMT`), the PG statement table's `DROP OWNED` row
+  (`ddl::drop_owned_statement`, roles by `role_spec`). Generated files regenerated; at merge with
+  T16c re-run `gen-syntax`. `pg_supported_kinds.toml` `[[also_accepted]]` `DropOwnedStmt` (frozen
+  file, changed under R-M5-92); the PG differential stays at 0 dangerous and 100 % kind agreement;
+  35 we-reject rows removed from the pinned listings.
+- **R-M5-93.** The classifier's 10 KB bound is ≤ 5 ms best for now. **Carry → Task 43:**
+  `validate_strict` costs ~1.1 ms per 10 KB (with ~0.7 ms of parse): bring the classifier back to
+  2 ms, then 1 ms.
+- **T16c hostile review, two own-walk items (ADR 0005 `## m5-t26`):** a `CREATE_FUNCTION_STMT`
+  with `SONAME` is `PROCESS_EXEC`; `ALTER_TABLE_CMD` (`Rule::AlterTableCmd`, MySQL/MariaDB) reads
+  `TRUNCATE|DROP PARTITION`, `DISCARD … TABLESPACE` (destructive on the table) and `EXCHANGE
+  PARTITION … WITH TABLE u` (writes `u`, destructive on `u`) by their first words. The tests
+  wait for Task 16c's grammar (`t16c_forms_are_read_by_our_grammar`, ignored until it merges).

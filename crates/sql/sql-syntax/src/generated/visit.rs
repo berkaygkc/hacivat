@@ -1,4 +1,4 @@
-// grammar-digest: fnv1a-64:f0694ce34378f5da
+// grammar-digest: fnv1a-64:07b2494185482c01
 //! The own-tree visitors (R-M5-32): `Visit` with walk-through defaults (resolve, lint, IDE)
 //! and `VisitExhaustive` with no default bodies (the classifier's own-tree walk, Task 23).
 //!
@@ -1922,6 +1922,11 @@ pub trait Visit {
         Walk::Children
     }
 
+    fn visit_drop_owned_stmt(&mut self, node: &ast::DropOwnedStmt) -> Walk {
+        let _ = node;
+        Walk::Children
+    }
+
     fn visit_pragma_assign(&mut self, node: &ast::PragmaAssign) -> Walk {
         let _ = node;
         Walk::Children
@@ -3079,6 +3084,9 @@ pub fn dispatch<V: Visit + ?Sized>(v: &mut V, node: &SyntaxNode) -> Walk {
         K::OBJECT_SIGNATURE => v.visit_object_signature(&ast::ObjectSignature {
             syntax: node.clone(),
         }),
+        K::DROP_OWNED_STMT => v.visit_drop_owned_stmt(&ast::DropOwnedStmt {
+            syntax: node.clone(),
+        }),
         K::PRAGMA_ASSIGN => v.visit_pragma_assign(&ast::PragmaAssign {
             syntax: node.clone(),
         }),
@@ -3872,6 +3880,8 @@ pub trait VisitExhaustive {
     fn visit_rel_options(&mut self, node: &ast::RelOptions) -> Walk;
 
     fn visit_object_signature(&mut self, node: &ast::ObjectSignature) -> Walk;
+
+    fn visit_drop_owned_stmt(&mut self, node: &ast::DropOwnedStmt) -> Walk;
 
     fn visit_pragma_assign(&mut self, node: &ast::PragmaAssign) -> Walk;
 
@@ -5013,6 +5023,9 @@ pub fn dispatch_exhaustive<V: VisitExhaustive + ?Sized>(v: &mut V, node: &Syntax
             syntax: node.clone(),
         }),
         K::OBJECT_SIGNATURE => v.visit_object_signature(&ast::ObjectSignature {
+            syntax: node.clone(),
+        }),
+        K::DROP_OWNED_STMT => v.visit_drop_owned_stmt(&ast::DropOwnedStmt {
             syntax: node.clone(),
         }),
         K::PRAGMA_ASSIGN => v.visit_pragma_assign(&ast::PragmaAssign {

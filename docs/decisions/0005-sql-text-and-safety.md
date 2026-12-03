@@ -2561,3 +2561,67 @@ parses with our parser only).
   `backend/second_opinion.rs`, `views.rs`, `own::finalize` and `interim_verdicts.tsv`.
 - **Release packaging:** set `HACIVAT_GIT_SHA` so `SafetyReport.backends` names the parser's
   revision.
+
+### Rulings R-M5-92 and R-M5-93 (supersede the two items left open above)
+
+**R-M5-92 (PG-wire): PARSE-01's PG-wire row holds.** R-M5-6's exception is PostgreSQL's only
+(plan :120, "The one exception is R-M5-6: on PostgreSQL"); libpg_query is not the parser of
+Redshift, Cockroach, Yugabyte or the other PG-wire engines, so it cannot be the authority there.
+`PgCrossChecked` now records our gap **and** denies it (`ParseError`, every cell) on every
+`DialectId::PgWire(_)`; on PostgreSQL the gap is recorded and never denied, as before.
+`switch_props.rs` `a_pg_wire_gap_denies_and_a_postgres_gap_is_recorded` pins both for three
+statements libpg_query reads and our Strict parser refuses (`SET SESSION CHARACTERISTICS …`,
+`CHECKPOINT`, `COMMIT PREPARED`), on all five PG-wire flavours.
+
+The M3 gate test (`hacivat-exec/tests/gate.rs` `production_one_typed_name_approves_one_occurrence`,
+Redshift `DROP OWNED BY a, b`) met our gap: `DROP OWNED BY role [, …] [CASCADE | RESTRICT]` is
+valid PostgreSQL (`DropOwnedStmt`), so the gap is closed in our PG grammar (named exceptions):
+`pg_stmt.ungram` `DropOwnedStmt`, `core.ungram`'s statement list (a shared-rule change, regenerated
+with `gen-syntax`; T16c's parallel MySQL edits to the same file are reconciled by re-running it at
+merge), `sql_syntax::StmtKind::DropOwned` (`DROP_OWNED_STMT`), the PG statement table's `DROP
+OWNED` row and `ddl::drop_owned_statement` (each role a `RoleSpec`; `none`, a reserved word, an
+empty list or two behaviours refused), `data/pg/own_kinds.toml` `DropOwned` → `DropOwned` (the
+kind the PG backend gives `DropOwnedStmt`), the own walk's `visit_drop_owned_stmt` arm. The gate
+test keeps its several-targets denial unchanged. The frozen `pg_supported_kinds.toml` gains an
+`[[also_accepted]]` row `DropOwnedStmt` → `DropOwned` under this ruling; the PG differential (run
+locally on the fetched `REL_17_2` and `REL_18_6` corpora): dangerous bucket 0, kind agreement
+41,686/41,686 and 46,611/46,611, 35 `DropOwnedStmt` rows left the pinned we-reject listings
+(15 + 20, `HACIVAT_DIFFERENTIAL_WRITE=1`; removals only), rate_supported unchanged at 997 ‰. Parser
+tests updated as named exceptions: `pg_ddl.rs` (`DROP OWNED r` stays unknown; the accepted and
+refused `DROP OWNED BY` forms), `pg_utility.rs` (the row's example), `seams.rs` (the fragment rule
+core names).
+
+**R-M5-93 (speed): the switched path's bound is ≤ 5 ms best per 10 KB** (measured 2.9–3.5 ms
+best; classification runs on the pool, never on the UI thread: R-M5-21's reasoning).
+`classify_10kb_per_dialect` asserts it and prints p95 and the comparison with the spec's 1 ms and
+the interim 2 ms (`HV-FACT t26 classify_10kb … over_spec over_interim bound_ms=5`); M3's
+`classify_10kb_unit_under_1ms` is re-pointed to the same bound (`SWITCHED_BOUND_MS`, named
+exception citing R-M5-93; its lexing-mode readings are bounded by readings × 5 ms). **Carry to
+Task 43:** speed up `validate_strict` (~1.1 ms per 10 KB: two whole-tree passes with
+`meets_requirements` and `children_allowed_with` per node) to the interim 2 ms, then the spec's
+1 ms; the PO list holds it.
+
+### The T16c hostile review's two must-fix items (own walk under-reports; sqlparser masks both today)
+
+The own walk is primary after the switch, so it must not lean on sqlparser's `ParseError`:
+
+1. **Loadable functions** (`CREATE [OR REPLACE] [AGGREGATE] FUNCTION f RETURNS … SONAME 'lib'`):
+   `statement()` gives a `CREATE_FUNCTION_STMT` holding a `SONAME` token `PROCESS_EXEC` with
+   `ProcessExec` (as `INSTALL PLUGIN`), so the `ddl` profile denies it (it was `CreateOther`/`DDL`
+   with no reason).
+2. **`ALTER TABLE` subcommands that destroy data or write another table**
+   (`visit_alter_table_cmd` was `Structure`; now `Rule::AlterTableCmd`, MySQL and MariaDB, read by
+   the subcommand's first words): `TRUNCATE PARTITION …|ALL` and `DISCARD [PARTITION …] TABLESPACE`
+   → `DestructiveKind::Truncate` on the altered table, `DROP PARTITION …` → `Drop`; `EXCHANGE
+   PARTITION p WITH TABLE u` → `WRITE_DATA` (`WriteData`), `u` and `t` among the touched writes, and
+   `Truncate` on `u` (its rows are replaced). Each makes the item `DdlDestructive` at the gate, a
+   confirmation under `ddl`. A destructive pattern both walks name (same kind and target) is kept
+   once, so a production confirmation never counts one object twice.
+
+Tests (`switch_props.rs`, the second opinion stubbed silent through the new
+`OwnWalkStub::second_silent`): `a_loadable_function_is_process_execution`,
+`destructive_alter_table_subcommands_need_a_confirmation`. On this branch our MySQL grammar (before
+Task 16c) refuses these forms, so each is our Strict refusal and denied in every cell (asserted);
+`t16c_forms_are_read_by_our_grammar` (`#[ignore = "T16c: …"]`) requires the grammar to read them
+all, and the two tests then check the walk on every form. **Carry to the T16c merge:** remove the
+ignore once Task 16c is in.

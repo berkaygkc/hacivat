@@ -258,7 +258,15 @@ fn analyse_view(
     // Our Strict parse and walk.
     let (own, own_kind) = own_reading(view, ctx, whole, stub);
     // The second opinion.
-    let second = second_reading(view, lexed, &t, ctx, 0);
+    let second = match stub {
+        // ## m5-t26: the test hook's silent second opinion (`OwnWalkStub::second_silent`).
+        Some(s) if s.second_silent => Second {
+            acc: Acc::default(),
+            kind: own_kind,
+            agreement: Ok(()),
+        },
+        _ => second_reading(view, lexed, &t, ctx, 0),
+    };
     if let Err(code) = second.agreement {
         acc.doubt(code, whole);
     }
@@ -268,6 +276,16 @@ fn analyse_view(
         acc.doubt(ReasonCode::ParserDisagreement, whole);
     }
     let kind = own_kind.or(acc.kind).or(second.kind);
+    // ## m5-t26: a destructive pattern both walks name (same kind, same target) counts once, so
+    // a production confirmation never asks twice for one object.
+    let mut own = own;
+    own.destructive.retain(|d| {
+        !second
+            .acc
+            .destructive
+            .iter()
+            .any(|s| s.kind == d.kind && s.target == d.target)
+    });
     acc.absorb(own);
     acc.absorb(second.acc);
     acc.kind = kind;
@@ -861,6 +879,11 @@ pub(crate) enum Rule {
     /// A column reference: on MySQL and MariaDB a qualified `….nextval` (any case, quoted or
     /// not) is MariaDB's sequence pseudo-column, which advances the sequence.
     ColumnRef,
+    // ## m5-t26 (T16c hostile review)
+    /// A MySQL/MariaDB `ALTER TABLE` subcommand that names no column: `TRUNCATE PARTITION`,
+    /// `DROP PARTITION` and `DISCARD [PARTITION …] TABLESPACE` destroy the table's data;
+    /// `EXCHANGE PARTITION p WITH TABLE u` replaces `u`'s rows (a write of `u`).
+    AlterTableCmd,
     /// `SET PASSWORD …`: changes an account.
     Password,
     /// One `SET` assignment: a `GLOBAL`/`PERSIST` scope (or `@@global.`) changes the server.
@@ -970,6 +993,7 @@ impl<'c, 'a> OwnWalk<'c, 'a> {
                         .add(EffectSet::SEQUENCE, ReasonCode::SequenceAdvance, range);
                 }
             }
+            Rule::AlterTableCmd => self.alter_table_cmd(node),
             Rule::Password => self
                 .acc
                 .add(EffectSet::PRIVILEGE, ReasonCode::PrivilegeGrant, range),
@@ -1144,6 +1168,14 @@ impl<'c, 'a> OwnWalk<'c, 'a> {
                         .reason(ReasonCode::AdminControl, range, name.map(Into::into));
                 }
             }
+            // ## m5-t26 (T16c hostile review): MySQL's/MariaDB's loadable function, `CREATE
+            // [OR REPLACE] [AGGREGATE] FUNCTION f RETURNS … SONAME 'lib'`, loads a shared
+            // library into the server (as `INSTALL PLUGIN` does): process execution, whatever
+            // else the statement is.
+            SyntaxKind::CREATE_FUNCTION_STMT if has_word(node, &["SONAME"]) => {
+                effects |= EffectSet::PROCESS_EXEC;
+                reasons.push(ReasonCode::ProcessExec);
+            }
             SyntaxKind::CALL_STMT => self.procedure(node),
             SyntaxKind::ADMIN_STMT => {
                 let words = head_words(node, 1);
@@ -1179,6 +1211,66 @@ impl<'c, 'a> OwnWalk<'c, 'a> {
         if top {
             self.kind = report_kind;
         }
+    }
+
+    // ## m5-t26 (T16c hostile review)
+    /// An `ALTER TABLE` subcommand (`Rule::AlterTableCmd`), read by its first words: the
+    /// partition and tablespace forms that destroy data are destructive (`Truncate`, `Drop`) on
+    /// the altered table; `EXCHANGE PARTITION p WITH TABLE u` writes `u` (a data write, `u` among
+    /// the touched writes) and is destructive for `u` (its rows are replaced).
+    fn alter_table_cmd(&mut self, node: &SyntaxNode) {
+        use crate::destructive::DestructiveKind as D;
+        use crate::report::{ObjectKind, ObjectRef};
+        let d = self.ctx.dialect.id;
+        if !matches!(d, DialectId::MySql | DialectId::MariaDb) {
+            return;
+        }
+        let range = node.text_range();
+        let words = head_words(node, 2);
+        let is = |i: usize, w: &str| words.get(i).is_some_and(|x| x.eq_ignore_ascii_case(w));
+        let table = |n: &SyntaxNode| {
+            n.children()
+                .find(|c| c.kind() == SyntaxKind::QUALIFIED_NAME)
+                .and_then(|q| qualified_of(&q, d))
+                .map(|name| ObjectRef {
+                    name,
+                    kind: ObjectKind::Table,
+                })
+        };
+        let altered = node
+            .ancestors()
+            .find(|a| a.kind() == SyntaxKind::ALTER_TABLE_STMT)
+            .and_then(|a| table(&a));
+        let kind = if is(0, "TRUNCATE") && is(1, "PARTITION") {
+            D::Truncate
+        } else if is(0, "DROP") && is(1, "PARTITION") {
+            D::Drop { cascade: false }
+        } else if is(0, "DISCARD") && has_word(node, &["TABLESPACE"]) {
+            D::Truncate
+        } else if is(0, "EXCHANGE") && is(1, "PARTITION") {
+            let other = table(node);
+            if let Some(o) = &other {
+                self.acc.touched.writes.push(o.clone());
+            }
+            if let Some(t) = &altered {
+                self.acc.touched.writes.push(t.clone());
+            }
+            self.acc
+                .add(EffectSet::WRITE_DATA, ReasonCode::WriteData, Some(range));
+            self.acc.destructive.push(DestructiveReason {
+                kind: D::Truncate,
+                range,
+                target: other,
+            });
+            return;
+        } else {
+            return;
+        };
+        self.acc.destructive.push(DestructiveReason {
+            kind,
+            range,
+            target: altered,
+        });
     }
 
     /// The routine a `CALL` runs: never a builtin function (its denial from the deny list),
@@ -1556,7 +1648,8 @@ own_walk_rules! {
     visit_constraint_attribute(ConstraintAttribute) => Structure;
     visit_table_not_null(TableNotNull) => Structure;
     visit_exclude_elem(ExcludeElem) => Structure;
-    visit_alter_table_cmd(AlterTableCmd) => Structure;
+    // ## m5-t26 (T16c hostile review): the partition and tablespace subcommands.
+    visit_alter_table_cmd(AlterTableCmd) => AlterTableCmd;
     visit_alter_column_cmd(AlterColumnCmd) => Structure;
     visit_identity_alter_option(IdentityAlterOption) => Structure;
     visit_generic_options(GenericOptions) => Structure;
@@ -1651,6 +1744,8 @@ own_walk_rules! {
     visit_notify_stmt(NotifyStmt) => Statement;
     visit_discard_stmt(DiscardStmt) => Statement;
     visit_refresh_matview_stmt(RefreshMatviewStmt) => Statement;
+    // ## m5-t26 (R-M5-92): PG `DROP OWNED BY` (its row: `DropOwned`).
+    visit_drop_owned_stmt(DropOwnedStmt) => Statement;
     visit_handler_stmt(HandlerStmt) => Statement;
     visit_admin_stmt(AdminStmt) => Statement;
     visit_compound_stmt(CompoundStmt) => Statement;
@@ -1748,6 +1843,10 @@ pub mod hooks {
         pub kind: Option<StmtKind>,
         pub effects: Option<EffectSet>,
         pub flags: Option<RiskFlags>,
+        /// ## m5-t26: the second opinion stands aside (sqlparser parses the view, agrees on
+        /// its tokens and kind, and reads nothing of its own): what our walk alone gives once
+        /// sqlparser stops failing on a form (the T16c review's probes).
+        pub second_silent: bool,
     }
 
     /// [`super::classify_own`] with the own walk's answer replaced by `stub`.

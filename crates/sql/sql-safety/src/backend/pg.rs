@@ -141,7 +141,8 @@ impl Backend for PgBackend {
 /// Strict refusal, `UNKNOWN_STMT`, a kind without an own-kinds row) is recorded
 /// (`SafetyReport.own_parser_gap`) and never denied for that (`alg/11` PARSE-01's matrix over
 /// `alg/13` SAFE-02 step 5's "any backend failure", the conflict R-M5-6 names). Agreement
-/// changes nothing. The PG-wire flavours take the same rule (they share PostgreSQL's plan).
+/// changes nothing. On the PG-wire flavours (R-M5-92) our gap is recorded **and** denies
+/// (`ParseError`): libpg_query is not their server's parser (PARSE-01's PG-wire row).
 pub(crate) struct PgCrossChecked;
 
 impl Backend for PgCrossChecked {
@@ -741,10 +742,16 @@ fn analyse_inner(
                     check @ super::own::PgCheck::Disagree { .. } => {
                         super::own::apply_pg_check(&mut r, check);
                     }
-                    // R-M5-6 on the whole PG plan, the PG-wire flavours included (`plan_for`
-                    // gives them PostgreSQL's plan); `alg/11` PARSE-01's PG-wire row ("either
-                    // fails") is a controller question (ADR 0005 `## m5-t26`).
-                    super::own::PgCheck::OwnGap => gaps.push(*range),
+                    // R-M5-6's no-denial rule is PostgreSQL's alone. R-M5-92: on a PG-wire
+                    // flavour (Redshift, Cockroach, Yugabyte, …) libpg_query is not the server's
+                    // parser, so `alg/11` PARSE-01's PG-wire row holds ("either fails"): our
+                    // gap is recorded and denies (`ParseError`).
+                    super::own::PgCheck::OwnGap => {
+                        gaps.push(*range);
+                        if matches!(ctx.dialect.id, DialectId::PgWire(_)) {
+                            doubt(&mut r, ReasonCode::ParseError);
+                        }
+                    }
                 }
             }
             for code in &doubts {

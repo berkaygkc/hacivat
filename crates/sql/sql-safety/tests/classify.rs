@@ -1849,7 +1849,8 @@ fn ten_kb_unit() -> String {
 /// parse and protobuf decode, and its fingerprint, are ~1.4 ms of PostgreSQL's ~2 ms;
 /// `sqlparser`'s tokenize and parse ~0.85 ms of the interim path's ~1.5 ms), so the assertion
 /// is T10's interim 2 ms, taken as T10 took it: on the fastest run, so a busy machine does not
-/// fail it (ledger: C1 ruling; T20 measures, T30 decides against the budget).
+/// fail it (ledger: C1 ruling; T20 measures, T30 decides against the budget). ## m5-t26 (named
+/// exception): since the switch the bound is R-M5-93's [`SWITCHED_BOUND_MS`] (5 ms).
 #[test]
 #[ignore = "perf"]
 fn classify_10kb_unit_under_1ms() {
@@ -1864,10 +1865,10 @@ fn classify_10kb_unit_under_1ms() {
         .unwrap();
 }
 
-// ## m5-t26 (R-M5-21): the switched classifier per 10 KB unit, per dialect, next to the interim
-// reference on the same unit: best and p95 printed (`HV-FACT t26 classify_10kb …`) against the
-// spec's 1 ms; the assertion stays the interim 2 ms on the best run (R-M5-21's default while
-// 1 ms is missed: classification runs on the pool, never on the UI thread).
+// ## m5-t26 (R-M5-21, ruling R-M5-93): the switched classifier per 10 KB unit, per dialect, next
+// to the interim reference on the same unit: best and p95 printed (`HV-FACT t26 classify_10kb …`)
+// and reported against the spec's 1 ms and the interim 2 ms; the assertion is R-M5-93's ≤ 5 ms on
+// the best run (classification runs on the pool, never on the UI thread).
 #[test]
 #[ignore = "perf"]
 fn classify_10kb_per_dialect() {
@@ -1892,7 +1893,7 @@ fn classify_10kb_per_dialect() {
                 r.backends.iter().any(|b| b.name == "sql-parser"),
                 "{d:?}: the switched plan"
             );
-            let (best, _, p95, _) = measure(&unit, &ctx, RUNS, 2.0);
+            let (best, _, p95, _) = measure(&unit, &ctx, RUNS, SWITCHED_BOUND_MS);
             let (ibest, ip95) = {
                 let per = |t: f64| t / (unit.len() as f64 / 10_240.0) * 1e3;
                 let mut times: Vec<f64> = (0..RUNS)
@@ -1907,18 +1908,31 @@ fn classify_10kb_per_dialect() {
             };
             println!(
                 "HV-FACT t26 classify_10kb dialect={d:?} best_ms={best:.3} p95_ms={p95:.3} \
-                 interim_best_ms={ibest:.3} interim_p95_ms={ip95:.3} budget_ms=1"
+                 interim_best_ms={ibest:.3} interim_p95_ms={ip95:.3} spec_ms=1 interim_ms=2 \
+                 over_spec={} over_interim={} bound_ms={SWITCHED_BOUND_MS}",
+                best > 1.0,
+                best > 2.0
             );
-            if best >= 2.0 {
+            if best > SWITCHED_BOUND_MS {
                 over.push(format!("{d:?}: {best:.3} ms per 10 KB"));
             }
         }
-        assert!(over.is_empty(), "over the interim 2 ms: {over:?}");
+        assert!(
+            over.is_empty(),
+            "over R-M5-93's {SWITCHED_BOUND_MS} ms: {over:?}"
+        );
     })
     .unwrap()
     .join()
     .unwrap();
 }
+
+// ## m5-t26 (named exception, ruling R-M5-93): since the classifier switch our Strict parse runs
+// on every statement (~0.7 ms parse + ~1.1 ms `validate_strict` per 10 KB), so the bound is the
+// switched path's ≤ 5 ms best per 10 KB (classification runs on the pool, never on the UI
+// thread, R-M5-21's reasoning); the spec's 1 ms and the interim 2 ms are printed beside it. T43
+// carries the `validate_strict` speed-up back to 2 ms, then 1 ms.
+const SWITCHED_BOUND_MS: f64 = 5.0;
 
 fn budget() {
     const RUNS: usize = 200;
@@ -1935,15 +1949,15 @@ fn budget() {
             CoarseClass::Read,
             "{d:?}"
         );
-        let (best, p50, p95, rounds) = measure(&unit, &ctx, RUNS, 2.0);
+        let (best, p50, p95, rounds) = measure(&unit, &ctx, RUNS, SWITCHED_BOUND_MS);
         eprintln!(
-            "{d:?}: classify best {best:.3}, p50 {p50:.3}, p95 {p95:.3} ms per 10 KB, {rounds} round(s) (budget 1 ms; interim assertion 2 ms on the best)"
+            "{d:?}: classify best {best:.3}, p50 {p50:.3}, p95 {p95:.3} ms per 10 KB, {rounds} round(s) (budget 1 ms; interim 2 ms; assertion R-M5-93 {SWITCHED_BOUND_MS} ms on the best)"
         );
-        assert!(best < 2.0, "{d:?}: {best:.3} ms per 10 KB");
+        assert!(best < SWITCHED_BOUND_MS, "{d:?}: {best:.3} ms per 10 KB");
     }
     // Fix round 1, C2: a unit whose bytes the lexing modes read differently is classified once
     // per reading (PostgreSQL 2, MySQL/MariaDB up to 4). Printed for the report; bounded by
-    // the readings × the interim 2 ms.
+    // the readings × the switched bound (## m5-t26: R-M5-93; it was the interim 2 ms).
     let marked = unit.replacen("'İstanbul'", "'İst\\anbul' AND c.note = \"x\"", 1);
     // Round 2: known modes read once; unknown modes lex the other readings and classify only
     // those that cut other tokens (here MySQL's `ANSI_QUOTES`: `"x"` becomes an identifier).
@@ -1957,9 +1971,9 @@ fn budget() {
             (
                 "known modes",
                 single(d).with_known_modes(LexModes::default_for(d)),
-                2.0,
+                SWITCHED_BOUND_MS,
             ),
-            ("unknown modes", single(d), 2.0 * readings),
+            ("unknown modes", single(d), SWITCHED_BOUND_MS * readings),
         ] {
             let (best, p50, _, rounds) = measure(&marked, &ctx, RUNS / 4, bound);
             eprintln!(
