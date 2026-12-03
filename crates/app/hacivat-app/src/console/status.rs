@@ -16,6 +16,21 @@
 //! count, the carets and "Mixed line endings" before the path; Ln/Col after it. The segment
 //! refreshes the windows only when a part appears or leaves (typing re-renders the cells, not
 //! the status bar).
+//!
+//! ## m5-t41 (D-055, R-M5-16; design/m5-language surface 5, ADR 0007 `## m5-t41`)
+//! The right group reads `[catalog] [Reduced] [mode] [Wrap] [Ln, Col] [engine]`:
+//! - **the catalog** ([`SegmentPart::Catalog`]) only while the console's catalog loads or after
+//!   it failed (`hacivat_sql_editor::LangSegments::catalog`);
+//! - **Reduced** also reads "Reduced analysis" when only the service's large-file rule applies
+//!   (the editor's tier is full); both carry their explanation as a tooltip;
+//! - **the resolve mode** ([`SegmentPart::Mode`]): "Playground" / "Script", a button that toggles
+//!   the document's mode ([`toggle_resolve_mode`], also `console.toggle_resolve_mode`);
+//! - **Wrap** ([`SegmentPart::Wrap`]): "Wrap: On" / "Wrap: Off", a button that turns the
+//!   editor's soft wrap on or off; disabled in reduced mode, its tooltip says why.
+//!
+//! The language parts are read from the service when the editor's status changes and when the
+//! mode is toggled ([`EditorSegment::refresh_lang`]). Catalog, Reduced and the mode never give
+//! way; Wrap gives way right after the engine version (`connections::status::give_editor`).
 
 use hacivat_l10n::{Count, NoArgs, ids};
 use hacivat_ui::text::{Label, TextSource};
@@ -38,6 +53,11 @@ use hacivat_ui_core::gpui_surface::{
 };
 
 use crate::l10n_global::tr;
+// ## m5-t41
+use std::rc::Weak;
+
+use hacivat_sql_editor::{CatalogSegment, LangSegments, ModeSegment, SqlLanguageService};
+use hacivat_ui_editor::{DocId, SoftWrap};
 
 /// The status bar's editor segment of one console.
 pub struct EditorSegment {
@@ -49,14 +69,27 @@ pub struct EditorSegment {
     // ## m3c-t41-chrome
     /// The parts it shows now (a change refreshes the status bar).
     parts: Vec<SegmentPart>,
+    // ## m5-t41
+    /// The document's language service and its id (`None`: no language segments).
+    lang_of: Option<(Weak<SqlLanguageService>, DocId)>,
+    /// The language parts the service asks for.
+    lang: LangSegments,
 }
 
 // ## m3c-t41-chrome
 /// A part of the editor segment, in the status bar's order (NOTES surface 6 and 17).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SegmentPart {
-    /// "Reduced mode": a trust signal, never gives way.
+    // ## m5-t41
+    /// "Loading catalog…" / "Catalog not loaded": never gives way.
+    Catalog,
+    /// "Reduced mode" (or "Reduced analysis"): a trust signal, never gives way.
     Reduced,
+    // ## m5-t41
+    /// "Playground" / "Script": the resolve mode's button, never gives way.
+    Mode,
+    /// "Wrap: On" / "Wrap: Off": the soft wrap button.
+    Wrap,
     /// The "Mixed line endings" button.
     LineEndings,
     /// "3 carets".
@@ -69,8 +102,12 @@ pub enum SegmentPart {
 
 impl SegmentPart {
     /// Every part, left to right.
-    pub const ALL: [SegmentPart; 5] = [
+    pub const ALL: [SegmentPart; 8] = [
+        // ## m5-t41
+        SegmentPart::Catalog,
         SegmentPart::Reduced,
+        SegmentPart::Mode,
+        SegmentPart::Wrap,
         SegmentPart::LineEndings,
         SegmentPart::Carets,
         SegmentPart::Selected,
@@ -78,14 +115,22 @@ impl SegmentPart {
     ];
 }
 
-/// The parts `status` shows (`eol`: the editor is offered the line endings button).
-fn parts_of(status: EditorStatus, eol: bool) -> Vec<SegmentPart> {
+/// The parts `status` shows (`eol`: the editor is offered the line endings button; `lang`: the
+/// language service's parts, ## m5-t41).
+fn parts_of(status: EditorStatus, eol: bool, lang: &LangSegments) -> Vec<SegmentPart> {
     SegmentPart::ALL
         .into_iter()
         .filter(|p| match p {
+            // ## m5-t41
+            SegmentPart::Catalog => lang.catalog.is_some(),
+            SegmentPart::Mode => lang.mode.is_some(),
+            SegmentPart::Wrap => true,
             // ## m4b-t14-tabs (named exception, carries-w1 T14/T18): a T2 preview's
             // "Read-only preview" takes the same cell (a trust signal too).
-            SegmentPart::Reduced => matches!(status.tier, Tier::Reduced | Tier::Preview),
+            // ## m5-t41: or "Reduced analysis".
+            SegmentPart::Reduced => {
+                matches!(status.tier, Tier::Reduced | Tier::Preview) || lang.reduced_analysis
+            }
             SegmentPart::LineEndings => status.mixed_line_endings && eol,
             SegmentPart::Carets => status.carets > 1,
             SegmentPart::Selected => status.selected_chars > 0,
@@ -95,8 +140,13 @@ fn parts_of(status: EditorStatus, eol: bool) -> Vec<SegmentPart> {
 }
 
 impl EditorSegment {
-    /// A segment that follows `editor`.
-    pub fn new(editor: &Entity<EditorView>, cx: &mut Context<Self>) -> Self {
+    /// A segment that follows `editor`; `service` (## m5-t41): the language service the
+    /// editor's document is open in, whose segments it shows.
+    pub fn new(
+        editor: &Entity<EditorView>,
+        service: Option<&Rc<SqlLanguageService>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let status = editor.read(cx).status();
         let subscription = cx.subscribe(editor, |this, editor, event: &EditorEvent, cx| {
             if matches!(
@@ -104,26 +154,77 @@ impl EditorSegment {
                 EditorEvent::StatusChanged | EditorEvent::TierChanged(_)
             ) {
                 let now = editor.read(cx).status();
-                if now != this.status {
-                    this.status = now;
-                    // ## m3c-t41-chrome: a part that appears or leaves changes the status
-                    // bar's cells.
-                    let parts = parts_of(now, eol_offered(&editor, cx));
-                    if parts != this.parts {
-                        this.parts = parts;
-                        cx.refresh_windows();
+                // ## m5-t41: the service's parts follow the editor's (the tier, a large file).
+                let lang = this.read_lang();
+                if now != this.status || lang != this.lang {
+                    // ## m5-t41: the View menu's Soft wrap check follows.
+                    if now.soft_wrap != this.status.soft_wrap {
+                        cx.defer(crate::menus::rebuild);
                     }
+                    this.status = now;
+                    this.lang = lang;
+                    this.sync_parts(&editor, cx);
                     cx.notify();
                 }
             }
         });
-        EditorSegment {
+        // ## m5-t41
+        let lang_of = service.map(|s| (Rc::downgrade(s), editor.read(cx).doc()));
+        let mut segment = EditorSegment {
             status,
             renders: 0,
             _subscription: subscription,
             editor: editor.downgrade(),
-            parts: parts_of(status, eol_offered(editor, cx)),
+            parts: Vec::new(),
+            lang_of,
+            lang: LangSegments::default(),
+        };
+        segment.lang = segment.read_lang();
+        segment.parts = parts_of(status, eol_offered(editor, cx), &segment.lang);
+        segment
+    }
+
+    // ## m5-t41
+    /// The language service's parts for the document now.
+    fn read_lang(&self) -> LangSegments {
+        self.lang_of
+            .as_ref()
+            .and_then(|(service, doc)| Some(service.upgrade()?.lang_segments(*doc)))
+            .unwrap_or_default()
+    }
+
+    // ## m3c-t41-chrome: a part that appears or leaves changes the status bar's cells.
+    fn sync_parts(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
+        let parts = parts_of(self.status, eol_offered(editor, cx), &self.lang);
+        if parts != self.parts {
+            self.parts = parts;
+            cx.refresh_windows();
         }
+    }
+
+    // ## m5-t41
+    /// Reads the language service's parts again (the mode was toggled, the catalog moved).
+    pub fn refresh_lang(&mut self, cx: &mut Context<Self>) {
+        let lang = self.read_lang();
+        if lang == self.lang {
+            return;
+        }
+        self.lang = lang;
+        if let Some(editor) = self.editor.upgrade() {
+            self.sync_parts(&editor, cx);
+        }
+        cx.notify();
+    }
+
+    /// The language parts it shows (## m5-t41).
+    pub fn lang(&self) -> LangSegments {
+        self.lang
+    }
+
+    /// The document's language service and id, when it has one (## m5-t41).
+    pub fn language(&self) -> Option<(Rc<SqlLanguageService>, DocId)> {
+        let (service, doc) = self.lang_of.as_ref()?;
+        Some((service.upgrade()?, *doc))
     }
 
     // ## m3c-t41-chrome
@@ -165,8 +266,15 @@ impl Render for EditorSegment {
             .min_w(px(0.0))
             .overflow_hidden()
             .gap(px(t.spacing.md));
+        let segment = cx.entity().downgrade();
         for part in self.parts.clone() {
-            if let Some(element) = part_element(part, self.status, &self.editor, cx) {
+            let at = PartCtx {
+                status: self.status,
+                lang: self.lang,
+                editor: &self.editor,
+                segment: &segment,
+            };
+            if let Some(element) = part_element(part, at, cx) {
                 row = row.child(element);
             }
         }
@@ -200,11 +308,16 @@ impl SegmentCell {
 
 impl Render for SegmentCell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (status, editor) = {
+        let (status, editor, lang) = {
             let s = self.segment.read(cx);
-            (s.status, s.editor.clone())
+            (s.status, s.editor.clone(), s.lang)
         };
+        let segment = self.segment.downgrade();
         let selector = match self.part {
+            // ## m5-t41
+            SegmentPart::Catalog => "status-cell-catalog",
+            SegmentPart::Mode => "status-cell-mode",
+            SegmentPart::Wrap => "status-cell-wrap",
             SegmentPart::Reduced => "status-cell-reduced",
             SegmentPart::LineEndings => "status-cell-eol",
             SegmentPart::Carets => "status-cell-carets",
@@ -217,32 +330,50 @@ impl Render for SegmentCell {
             .flex_row()
             .items_center()
             .min_w(px(0.0))
-            .children(part_element(self.part, status, &editor, cx))
+            .children(part_element(
+                self.part,
+                PartCtx {
+                    status,
+                    lang,
+                    editor: &editor,
+                    segment: &segment,
+                },
+                cx,
+            ))
     }
 }
 
-/// The element of `part` for `status`; `None` when the part shows nothing.
-fn part_element(
-    part: SegmentPart,
-    s: EditorStatus,
-    editor: &WeakEntity<EditorView>,
-    cx: &App,
-) -> Option<AnyElement> {
+// ## m5-t41
+/// What a part is drawn from: the editor's status, the language parts, the editor and the
+/// segment (its buttons act through them).
+#[derive(Clone, Copy)]
+struct PartCtx<'a> {
+    status: EditorStatus,
+    lang: LangSegments,
+    editor: &'a WeakEntity<EditorView>,
+    segment: &'a WeakEntity<EditorSegment>,
+}
+
+/// The element of `part` for `at.status`; `None` when the part shows nothing.
+fn part_element(part: SegmentPart, at: PartCtx<'_>, cx: &App) -> Option<AnyElement> {
+    let s = at.status;
+    let editor = at.editor;
     let theme = *Theme::get(cx);
     let t = theme.tokens;
     let ink = t.colors.text_2.to_hsla();
     let style = t.type_ramp.caption;
     match part {
-        SegmentPart::Reduced if s.tier == Tier::Reduced => Some(
-            Label::new(
-                tr(cx, ids::hv::EDITOR_REDUCED, NoArgs),
-                TextSource::Fluent,
-                style,
-                t.colors.text.to_hsla(),
-            )
-            .id("editor-segment-reduced")
-            .into_any_element(),
-        ),
+        // ## m5-t41
+        SegmentPart::Catalog => at.lang.catalog.map(|c| catalog_part(c, cx)),
+        SegmentPart::Mode => at.lang.mode.map(|m| mode_button(m, at.segment.clone(), cx)),
+        SegmentPart::Wrap => Some(wrap_button(s, editor.clone(), cx)),
+        // ## m5-t41: with its explanation as a tooltip.
+        SegmentPart::Reduced if s.tier == Tier::Reduced => Some(reduced_part(
+            tr(cx, ids::hv::EDITOR_REDUCED, NoArgs),
+            tr(cx, ids::hv::STATUS_REDUCED_TIP, NoArgs),
+            "editor-segment-reduced",
+            cx,
+        )),
         // ## m4b-t14-tabs (named exception, carries-w1 T14/T18): "Read-only preview".
         SegmentPart::Reduced if s.tier == Tier::Preview => Some(
             Label::new(
@@ -254,6 +385,13 @@ fn part_element(
             .id("editor-segment-preview")
             .into_any_element(),
         ),
+        // ## m5-t41: only the service's large-file rule applies.
+        SegmentPart::Reduced if at.lang.reduced_analysis => Some(reduced_part(
+            tr(cx, ids::hv::STATUS_REDUCED_ANALYSIS, NoArgs),
+            tr(cx, ids::hv::STATUS_REDUCED_ANALYSIS_TIP, NoArgs),
+            "editor-segment-reduced-analysis",
+            cx,
+        )),
         // ## m3c-t34-editor (named exception, NOTES 17 and M3c-16): "Mixed line endings", after
         // Reduced mode; its menu normalises to one ending (never automatic).
         // ## fix round 1 (M3): not on a read-only editor.
@@ -321,6 +459,217 @@ fn part_element(
         ),
         _ => None,
     }
+}
+
+// ## m5-t41 -------------------------------------------------------------------------------------
+
+/// "Reduced mode" / "Reduced analysis" (a trust signal, `text` ink) with its explanation as a
+/// tooltip (R-M5-16).
+fn reduced_part(label: SharedString, tip: SharedString, id: &'static str, cx: &App) -> AnyElement {
+    let t = Theme::get(cx).tokens;
+    div()
+        .id("editor-segment-reduced-tip")
+        .flex_none()
+        .child(
+            Label::new(
+                label,
+                TextSource::Fluent,
+                t.type_ramp.caption,
+                t.colors.text.to_hsla(),
+            )
+            .id(id),
+        )
+        .tooltip(move |_, cx| Tip::view(tip.clone(), cx))
+        .into_any_element()
+}
+
+/// "Loading catalog…" (a static amber marker) or "Catalog not loaded" (`circle-alert`), with
+/// what it means for completion as a tooltip.
+fn catalog_part(c: CatalogSegment, cx: &App) -> AnyElement {
+    use hacivat_ui::icon::{Icon, IconName, IconSize};
+    let t = Theme::get(cx).tokens;
+    let (label, tip, marker) = match c {
+        CatalogSegment::Loading => (
+            tr(cx, ids::hv::STATUS_CATALOG_LOADING, NoArgs),
+            tr(cx, ids::hv::STATUS_CATALOG_LOADING_TIP, NoArgs),
+            div()
+                .flex_none()
+                .size(px(6.0))
+                .rounded_full()
+                .bg(t.colors.amber.to_hsla())
+                .into_any_element(),
+        ),
+        CatalogSegment::Failed => (
+            tr(cx, ids::hv::STATUS_CATALOG_FAILED, NoArgs),
+            tr(cx, ids::hv::STATUS_CATALOG_FAILED_TIP, NoArgs),
+            Icon::new(IconName::CircleAlert)
+                .size(IconSize::Chrome)
+                .color(t.colors.text.to_hsla())
+                .into_any_element(),
+        ),
+    };
+    div()
+        .id("editor-segment-catalog")
+        .flex()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .gap(px(t.spacing.xs))
+        .child(marker)
+        .child(
+            Label::new(
+                label,
+                TextSource::Fluent,
+                t.type_ramp.caption,
+                t.colors.text_2.to_hsla(),
+            )
+            .id("editor-segment-catalog-label"),
+        )
+        .tooltip(move |_, cx| Tip::view(tip.clone(), cx))
+        .into_any_element()
+}
+
+/// The resolve-mode button ("Playground" / "Script", D-055): a click toggles the document's
+/// mode; the tooltip explains the current one.
+fn mode_button(m: ModeSegment, segment: WeakEntity<EditorSegment>, cx: &App) -> AnyElement {
+    let t = Theme::get(cx).tokens;
+    let label = crate::l10n_global::tr_id(cx, m.label);
+    let tip = crate::l10n_global::tr_id(cx, m.tip);
+    div()
+        .id("editor-segment-mode")
+        .flex_none()
+        .cursor_pointer()
+        // The editor keeps the focus (the workspace root would take it on a click).
+        .on_mouse_down(
+            hacivat_ui_core::gpui_surface::MouseButton::Left,
+            |_, window, _| window.prevent_default(),
+        )
+        .child(
+            Label::new(
+                label.clone(),
+                TextSource::Fluent,
+                t.type_ramp.caption,
+                t.colors.text_2.to_hsla(),
+            )
+            .id("editor-segment-mode-label"),
+        )
+        .on_click(move |_, _, cx| {
+            if let Some(segment) = segment.upgrade() {
+                toggle_resolve_mode(&segment, cx);
+            }
+        })
+        .tooltip(move |_, cx| Tip::view(tip.clone(), cx))
+        .declare(Role::Button, label, None)
+        .into_any_element()
+}
+
+/// The soft-wrap button ("Wrap: On" / "Wrap: Off"): a click turns the editor's soft wrap on or
+/// off (as `editor.toggle_soft_wrap` does); disabled in reduced mode, where nothing wraps.
+fn wrap_button(s: EditorStatus, editor: WeakEntity<EditorView>, cx: &App) -> AnyElement {
+    let t = Theme::get(cx).tokens;
+    let enabled = s.tier == Tier::Full;
+    let label = match s.soft_wrap {
+        SoftWrap::On => tr(cx, ids::hv::STATUS_WRAP_ON, NoArgs),
+        SoftWrap::Off | SoftWrap::Suspended => tr(cx, ids::hv::STATUS_WRAP_OFF, NoArgs),
+    };
+    let tip = if !enabled {
+        tr(cx, ids::hv::STATUS_WRAP_REDUCED, NoArgs)
+    } else {
+        match crate::shell::keymap_state::shortcut_label(cx, "editor.toggle_soft_wrap") {
+            Some(key) => tr(
+                cx,
+                ids::hv::STATUS_WRAP_TIP,
+                ids::hv::HvStatusWrapTip {
+                    key: hacivat_l10n::Text(key),
+                },
+            ),
+            None => tr(cx, ids::hv::STATUS_WRAP_TIP_NO_KEY, NoArgs),
+        }
+    };
+    let ink = if enabled {
+        t.colors.text_2
+    } else {
+        t.colors.text_disabled
+    };
+    let button = div()
+        .id("editor-segment-wrap")
+        .flex_none()
+        .child(
+            Label::new(
+                label.clone(),
+                TextSource::Fluent,
+                t.type_ramp.caption,
+                ink.to_hsla(),
+            )
+            .id("editor-segment-wrap-label"),
+        )
+        .tooltip(move |_, cx| Tip::view(tip.clone(), cx))
+        .declare(Role::Button, label, None);
+    if !enabled {
+        return button.into_any_element();
+    }
+    button
+        .cursor_pointer()
+        // The editor keeps the focus (the workspace root would take it on a click).
+        .on_mouse_down(
+            hacivat_ui_core::gpui_surface::MouseButton::Left,
+            |_, window, _| window.prevent_default(),
+        )
+        .on_click(move |_, _, cx| {
+            if let Some(editor) = editor.upgrade() {
+                editor.update(cx, |e, cx| {
+                    let on = e.soft_wrap() == SoftWrap::On;
+                    e.set_soft_wrap(!on, cx);
+                });
+            }
+        })
+        .into_any_element()
+}
+
+/// Whether the followed console's editor wraps its long lines now (View > Soft wrap's check).
+pub fn followed_soft_wrap(cx: &App) -> bool {
+    crate::connections::status::followed_console(cx)
+        .and_then(|console| crate::console::Consoles::get(cx, console)?.editor.clone())
+        .is_some_and(|editor| editor.read(cx).soft_wrap() == SoftWrap::On)
+}
+
+/// Toggles the resolve mode of `segment`'s document (D-055) and shows the new one; `false`
+/// when the segment has no language service.
+pub fn toggle_resolve_mode(segment: &Entity<EditorSegment>, cx: &mut App) -> bool {
+    let Some((service, doc)) = segment.read(cx).language() else {
+        return false;
+    };
+    if service.toggle_resolve_mode(doc, cx).is_none() {
+        return false;
+    }
+    segment.update(cx, |s, cx| s.refresh_lang(cx));
+    true
+}
+
+/// The segment of the console the status bar follows, when it shows a resolve mode.
+fn followed_mode_segment(cx: &App) -> Option<Entity<EditorSegment>> {
+    let console = crate::connections::status::followed_console(cx)?;
+    let segment = crate::console::view::segment_of(console, cx)?;
+    segment.read(cx).lang.mode.is_some().then_some(segment)
+}
+
+/// Registers `console.toggle_resolve_mode` (palette): the followed console's document switches
+/// mode, as its status segment's click does. Registered before Task 1b's disabled stub
+/// (`results::problems::register`), which a duplicate then leaves out.
+pub(crate) fn register_lang_commands(cx: &mut App) {
+    use hacivat_ui::actions::{ActionDef, ActionRegistry};
+    let reg = cx.default_global::<ActionRegistry>();
+    let _ = reg.register(ActionDef {
+        id: crate::results::problems::TOGGLE_RESOLVE_MODE,
+        title_id: ids::hv::CMD_CONSOLE_TOGGLE_RESOLVE_MODE.id,
+        context: "Workspace",
+        run: Rc::new(|_, cx| {
+            if let Some(segment) = followed_mode_segment(cx) {
+                toggle_resolve_mode(&segment, cx);
+            }
+        }),
+        enabled: |cx| followed_mode_segment(cx).is_some(),
+    });
 }
 
 // ## m3c-t34-editor

@@ -25,7 +25,8 @@ pub const TOGGLE_RESOLVE_MODE: &str = "console.toggle_resolve_mode";
 
 /// The M5 console commands that are still stubs (registered disabled). A task that fills one
 /// removes it here (and lowers the count in `tests/seams_m5.rs`, a named exception).
-pub const STUB_COMMANDS: [&str; 2] = [SHOW_PROBLEMS, TOGGLE_RESOLVE_MODE];
+// ## m5-t41: `console.toggle_resolve_mode` is filled (`console::status`).
+pub const STUB_COMMANDS: [&str; 1] = [SHOW_PROBLEMS];
 
 /// A stub command is never enabled.
 fn not_yet(_: &App) -> bool {

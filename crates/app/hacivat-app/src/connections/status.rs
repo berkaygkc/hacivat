@@ -681,6 +681,13 @@ fn give_editor(part: crate::console::status::SegmentPart) -> Give {
     use crate::console::status::SegmentPart;
     match part {
         SegmentPart::Reduced => Yield::Never,
+        // ## m5-t41 (design/m5-language surface 5): the catalog never gives way; Wrap gives way
+        // right after the engine version. The mode gives way after the editor's counts and
+        // before the path (deviation: the design keeps it always; the M2b ruling keeps the
+        // connection's path at the minimum window, `the_capsule_degrades_to_fit_the_minimum_window`).
+        SegmentPart::Catalog => Yield::Never,
+        SegmentPart::Wrap => Yield::Whole(55),
+        SegmentPart::Mode => Yield::Whole(35),
         SegmentPart::Selected => Yield::Whole(46),
         SegmentPart::Carets => Yield::Whole(45),
         SegmentPart::LineEndings => Yield::Whole(44),
