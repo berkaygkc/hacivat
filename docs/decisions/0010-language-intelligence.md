@@ -8149,3 +8149,202 @@ dangerous rows each, MariaDB 1 on every line, all from Task 16b's forms. Named e
   not recorded for stale-on-publish when the namespace was marked while the question was open,
   so "Remove from cache" published it `stale: false`. `mark_stale` now records held merges
   too (`scheduler.rs`, `## m5-ci-9`); test `a_held_merge_confirmed_after_a_mark_is_published_stale`.
+
+
+## m5-t37 — Docker conformance for M5's inferred facts (R-M5-17)
+
+(Task 37: `crates/core/hacivat-exec/tests/docker_m5_conformance.rs`. Named exceptions for the
+C-R1 finding below: `sql-resolve/src/resolve.rs` and a doc line in `src/scope.rs` (blocks
+marked `## m5-t37`), `sql-resolve/tests/dialect_deltas.rs`
+`sqlite_order_and_group_by_read_aliases_and_outer_queries` (was `…_their_own_level_only`). No
+manifest, CI or `common` change: `docker-pr`/`docker-full` already run every `hacivat-exec`
+Docker target, and the connection helper (T20's read-only oracle method) is local to the file,
+so nothing depends on the unmerged `m5-t20`.)
+
+### Method
+
+- **C-P1 (precedence), one case per table row.** A case is an expression `e`, our table's
+  grouping of it in parentheses (`ours`) and, where it is SQL, another grouping (`other`). Our
+  side: the canonical tree of `SELECT e` equals that of `SELECT ours` (parentheses dropped,
+  flat `BIN_EXPR`/`SET_OPERATION` chains folded left), and differs from `other`'s. The server's
+  side: `e` answers exactly as `ours` (rows or error code) and `other` differently, so every
+  case tells the groupings apart. A set-operation case compares `expr_prec.rs`'s shape string
+  and counts each grouping's rows (`SELECT count(*) FROM (…) AS x`; SQLite cannot parenthesise
+  a compound member, so its groupings are spelled with derived tables). `MYSQL_PREC` runs on
+  MySQL 8.0/8.4 and MariaDB 10.6/10.11/11.4 (`MEMBER OF` on MySQL only), `PG_PREC` on every
+  PostgreSQL line, `SQLITE_PREC` in process on the bundled SQLite (3.54.1). A coverage check
+  fails when a table row has neither a case nor a recorded reason.
+- **C-R1 (select-alias visibility), one case per entry** of the `m5-t21-fr1` and `m5-t21-fr2`
+  tables. The resolver reads the entry's statement over a catalog of `t(a, b)`, `u(k)`,
+  `b(x, y)`; the server runs it over derived tables of those names (the fixture databases hold
+  no such tables, and `hv_ro` creates nothing). Each reading the server could take is a
+  companion statement (the name replaced by the alias's expression, or qualified with its
+  table); the server's reading is the companion whose answer equals the statement's (the
+  undefined-column error is the "error" reading: PostgreSQL 42703, MySQL 1054 or 1247, SQLite
+  "no such column"), and it must be exactly one and be the resolver's. A row the resolver
+  leaves `Unknown` (fr2-5 on MySQL/MariaDB) checks only that the server picks one reading; the
+  "same column" row (fr1-8) checks only that the server answers as both. Every case also checks
+  the resolver against the ADR's matrix, on all four dialects without a server
+  (`resolver_readings_are_the_adr_matrix`). Adaptations, each keeping the name and its
+  clause: fr1-6 and fr2-6 aggregate their select lists (`max(b)`, `max(x)`; with a bare
+  non-grouped column both readings fail alike on PostgreSQL and MySQL), and fr1-9 selects `k`
+  instead of `1` (the resolver keeps PostgreSQL's `?column?` output name of a literal
+  uncertain, which leaves a bare ORDER BY name `Unknown` there; fail closed, recorded only).
+- **C-R2:** on every PostgreSQL line, `hv_test` in one rolled-back transaction shadows the
+  fixture table (`CREATE TEMP TABLE hv_probe`), adds `pg_temp.hv_t37_f()` and
+  `public.lower(text)`, and for five settings (`public`; `public, pg_temp`; `public,
+  pg_catalog`; `pg_temp, public`; `"$user", public`) compares `current_schemas(true)` with M4's
+  rule (`hacivat_meta::SearchPath::for_pg`, restated in the test: `hacivat-exec` cannot reach
+  `hacivat-meta` without a manifest edit), and `to_regclass('hv_probe')`,
+  `to_regprocedure('lower(text)')` and `to_regproc('hv_t37_f')` with `sql-resolve`'s
+  `CatalogLookup` over that path (a temporary schema searched for relations only).
+- **C-R4:** on every MariaDB line, as `hv_ro`: column names compared through derived tables
+  (the server's `find_field_in_table` comparison, as for base tables; Inferred) against
+  `sql_ident::key::pinned_column_eq` (ADR 0008 `m4-t17b`, probed on MariaDB 11.4 only, now
+  10.6 and 10.11 too), unpinned letters required to be `ServerDependent`; table names
+  (`hv_probe`, `HV_PROBE`, `Hv_Probe`) against `match_key` under the server's
+  `lower_case_table_names`.
+- **C-P2:** `CREATE TABLE`, `ALTER TABLE … ADD COLUMN` and `CREATE INDEX` in a transaction are
+  seen by its later statements and gone after `ROLLBACK` (for Task 22's per-dialect rollback
+  rule).
+- **PostgreSQL `P`:** `SELECT 'çğüşı' AS t37, hv_t37_no_such_column` fails with 42703 and `P`
+  is the 1-based character position (not the byte position), on both protocols (for Task 39).
+- **C-P3:** M3 pinned no test of it (the M3 ledger and test files hold none). `SET … = $1`,
+  `SHOW $1`, `COMMENT … IS $1` (as `hv_ro`), `CREATE TEMP TABLE … DEFAULT $1` and `ALTER TABLE
+  … SET DEFAULT $1` (as `hv_test`, rolled back) sent with a protocol-level value never run
+  (syntax error, or a statement with no parameter; the created object is absent), and
+  Hacivat's own scan refuses the DDL ones (`ParamDiag::ParamInDdl`).
+
+**Accounts and objects.** C-P1, C-R1, C-R4 and `P` run as `hv_ro` on a read-only profile (no
+`CLIENT_MULTI_STATEMENTS`, `SET SESSION TRANSACTION READ ONLY`) and send one `SELECT` a round
+trip. C-R2, C-P2 and C-P3's DDL rows run as `hv_test` inside a transaction that is always rolled
+back; nothing they create outlives the connection. Facts print as `HV-FACT m5-t37 prec|alias|
+search_path|mariadb_column|mariadb_table|ddl_rollback|pg_position|utility_param …`.
+
+### Rows not checked (with the reason the coverage check holds)
+
+(Superseded for `my-03n` and `my-04c` by `## m5-t37-rulings`: they now have cases.)
+
+- `my-03n`, `my-04c`: need `sql_mode` `HIGH_NOT_PRECEDENCE`/`PIPES_AS_CONCAT`, a session change
+  the read-only oracle never sends (controller rule: nothing beyond `SELECT`). A ruling may allow
+  `SET SESSION sql_mode` on `hv_ro` (session only, no object) and add the two cases.
+- `my-17` (`:=`): an assignment's value is its right-hand side under either grouping; only a
+  second statement reading the variable back would tell.
+- `pg-01`, `pg-03`, `pg-05`, `pg-06`, `pg-13`: Task 19's libpg_query differential covers them
+  (R-M5-17 names MySQL, MariaDB and SQLite for C-P1; the PostgreSQL cases are extra).
+
+### Finding: SQLite's ORDER BY and GROUP BY read outer queries (supersedes `m5-t21-fr1` I2 (c) and `m5-t21-fr2`'s correction of it)
+
+The bundled SQLite 3.54.1 resolves `SELECT (SELECT k FROM u ORDER BY a) FROM t` and `… GROUP BY
+a` to the outer `t.a` (a name neither level holds, `zzz`, is still "no such column"); the
+macOS system SQLite 3.51.0 answers "no such column" to both, which is what the T21 review saw.
+Hacivat opens SQLite files with the bundled library, so the resolver follows 3.54.1: the
+`closed` rule and its trigger-rows detour are removed, and a name an ORDER BY or GROUP BY does
+not hold goes on to the outer scope as in every other dialect (a trigger's `NEW`/`OLD` scope is
+an outer scope of its body, so `sqlite_order_by_in_a_trigger_body_sees_the_trigger_rows` still
+passes). C-R1 row fr1-9's SQLite column is now "outer `t.a`". The plain test
+`sqlite_select_alias_visibility_matrix` runs on every `cargo test`, so a rusqlite upgrade that
+changes this fails there.
+
+### Results
+
+Local (no Docker): `sqlite_precedence_rows_match_the_bundled_server` (18 cases, all match),
+`sqlite_select_alias_visibility_matrix` (17 rows, all match after the finding),
+`our_groupings_of_every_server_precedence_case` (the parse side of the MySQL, MariaDB and
+PostgreSQL cases) and `resolver_readings_are_the_adr_matrix` pass, both at every server version
+of the full set and with no version (the Docker tests use the version the server reports). The server rows run on CI (`docker-full` on
+`m5-t37`): `cargo xtask docker test --set full -p hacivat-exec --test docker_m5_conformance`
+(targets `precedence_rows_match_servers`, `select_alias_visibility_matrix`,
+`pg_search_path_pg_temp_and_catalog`, `mariadb_identifier_comparison`,
+`pg_transactional_ddl_rollback`, `pg_error_position_is_in_characters`,
+`pg_utility_statements_reject_protocol_parameters`). A failing row changes the case data or
+the resolver's matrix, never the test (R-M5-17).
+
+### Carries
+
+- **Task 39:** `P` is read as characters (pending the CI run's `pg_position` facts).
+- **Task 22:** PostgreSQL DDL rollback is pinned by `pg_transactional_ddl_rollback`.
+- **M4 / ADR 0008:** if a MariaDB 10.6/10.11 column fact differs from 11.4's, the pinned letter
+  table becomes per-version (data change in `sql_ident::key`).
+- **C-R2:** the test restates M4's `SearchPath::for_pg`; a change to that rule changes both.
+
+## m5-t37-rulings — controller rulings on Task 37 (supersede the m5-t37 points named below)
+
+- **SQLite outer references (accepted):** Hacivat ships the bundled SQLite, so the bundled
+  library's behaviour is the truth. The resolver's rule is **pinned to the bundled version**
+  (3.54.1 today): SQLite's ORDER BY and GROUP BY read outer queries, and the renamed T21 test
+  `sqlite_order_and_group_by_read_aliases_and_outer_queries` stays. A rusqlite upgrade that
+  changes this fails the plain test `sqlite_select_alias_visibility_matrix` (it runs on the
+  bundled library on every `cargo test`), and the rule is then revisited for that version.
+- **`sql_mode` rows (allowed):** `SET SESSION sql_mode = …` on the test's own `hv_ro`
+  connection is allowed (session only, nothing created). `my-03n` (`HIGH_NOT_PRECEDENCE`:
+  `NOT 1 BETWEEN -5 AND 5` is `(NOT 1) BETWEEN -5 AND 5`) and `my-04c` (`PIPES_AS_CONCAT`:
+  `1 || 2 ^ 3` is `(1 || 2) ^ 3`) now have cases: the flag is added to the session's mode
+  around the row and the saved mode restored after it; our parser reads the row with the
+  matching `LexModes` flag. Supersedes `m5-t37`'s "Rows not checked" for these two rows; only
+  `my-17` and the PostgreSQL rows left to Task 19 remain without a case.
+
+## m5-t37-ci1 — the first docker-full run (CI 46878545646, on c2494a6c)
+
+- **Passed (6 of 7):** `select_alias_visibility_matrix` (every row on PostgreSQL 14-18, MySQL
+  8.0/8.4, MariaDB 10.6/10.11/11.4 matches the resolver; fr2-5, which the resolver leaves
+  `Unknown` on MySQL/MariaDB, is read as the input column `b.y` by all five MySQL-family
+  servers: a later task may pin it), `pg_search_path_pg_temp_and_catalog` (M4's rule and the
+  resolver match on every line), `mariadb_identifier_comparison` (10.6 and 10.11 answer as
+  11.4's pinned table; the unpinned pair `Éa`/`éa` compares **equal** and `MÜŞTERİ`/`Müşteri`
+  not, on all three: carry for ADR 0008's table, which keeps accented letters unpinned),
+  `pg_transactional_ddl_rollback`, `pg_error_position_is_in_characters` (`P` = 24 characters,
+  29 bytes, both protocols, PostgreSQL 14-18: Task 39 reads `P` as characters) and
+  `pg_utility_statements_reject_protocol_parameters` (`SET`/`SHOW`/`COMMENT … $1`: 42601; the
+  two DDL rows are refused before they run, `kind:Unsupported`: the server describes no
+  parameter for them, so the driver never binds one).
+- **Failed:** `precedence_rows_match_servers`, at MySQL 8.0's `my-10m` `MEMBER OF` case: `1 = 2
+  MEMBER OF ('[0]')` and `(1 = 2) MEMBER OF ('[0]')` both answered 0, because `MEMBER OF` sees
+  a comparison's result as a JSON boolean, not the number 0. The case data changes (R-M5-17):
+  `0 = 2 MEMBER OF ('[1]')` (ours `0 = (2 MEMBER OF ('[1]'))` = 1; the other grouping is 0
+  whether the comparison is a boolean or a number). Every PostgreSQL row and MySQL 8.0's rows
+  before it matched (including the `sql_mode` rows `my-03n`, `my-04c`); `my-02c`'s other
+  grouping answered 1, not an error, which still tells it apart. The MySQL 8.4 and MariaDB
+  precedence rows had not run yet.
+
+## m5-t37-ci2 — the second docker-full run (CI 46923421439, on 14afab16)
+
+All seven Docker tests passed on the full set (PostgreSQL 14-18, MySQL 8.0/8.4, MariaDB
+10.6/10.11/11.4): every precedence case (the fixed `my-10m` included), every C-R1 row, C-R2,
+C-R4, C-P2, the error position and C-P3.
+
+## m5-t37-fr1 — review fix round 1 (supersedes the m5-t37 points named below)
+
+(Review of `14afab16`: the resolver change is correct and fail-closed for Task 28's subquery
+oracle. The reviewer's test `sql-resolve/tests/subquery.rs`
+`sqlite_order_and_group_by_outer_names_are_correlated` is adopted: a subquery whose ORDER BY or
+GROUP BY names an outer item is correlated and never offered alone.)
+
+- **I1: a set operation's ORDER BY never reads an outer query.** With the closed rule gone, a
+  qualified name in a set operation's (or `VALUES`') ORDER BY walked out to the outer query:
+  `SELECT (SELECT o.id FROM orders o UNION SELECT 2 ORDER BY c.email) FROM customers c` found
+  `customers.email`, while SQLite 3.54.1 refuses it ("1st ORDER BY term does not match any
+  column in the result set") and PostgreSQL too (0A000). `resolve.rs` `qualified` now stops
+  there: `Missing` on SQLite when the name is written in that clause, `Unknown` elsewhere and
+  when the walk came from a subquery inside it (block `## m5-t37-fr1`; unqualified names there
+  were already `Unknown`). Tests: `sql-resolve` `dialect_deltas.rs`
+  `set_operation_order_by_never_reads_an_outer_query` (SQLite `Missing`, PostgreSQL and MySQL
+  `Unknown`, a plain SELECT's ORDER BY still outer), and two SQLite-only C-R1 rows
+  (`SQLITE_ONLY_CASES`, run on the bundled library): the set-operation ORDER BY (error; the
+  compound's "ORDER BY term does not match" message counts as SQLite's undefined-name error)
+  and the GROUP BY twin of fr1-9 (`GROUP BY a` reads the outer `t.a`).
+- **I2: C-P3's answers are pinned** (supersedes `m5-t37`'s "never run (syntax error, or a
+  statement with no parameter …)"): `SET`/`SHOW`/`COMMENT … $1` answer 42601 at the server's
+  Parse; for `CREATE TEMP TABLE … DEFAULT $1` and `ALTER TABLE … SET DEFAULT $1` the server's
+  Parse succeeds but describes no parameter, so the driver refuses the bind before anything
+  executes (`kind:Unsupported`). Each DDL row's effect is checked inside its transaction: the
+  table is absent, the column has no default (`pg_attrdef`). Hacivat's own scan refuses the DDL
+  rows (`ParamInDdl`) and binds the others (asserted both ways).
+- **I3: the error position's encoding.** `pg_error_position_is_in_characters` reads and asserts
+  `SHOW server_encoding` = `UTF8` and prints it with the `P` fact. Supersedes the Task 39 carry:
+  **`P` counts characters in the server encoding (Unicode characters on UTF8; bytes under
+  SQL_ASCII)**; Task 39 converts with the session's `server_encoding` and treats `SQL_ASCII`
+  as bytes.
+- **Minors:** `dialect_deltas.rs`'s stale doc comment on
+  `sqlite_order_by_in_a_trigger_body_sees_the_trigger_rows` is corrected; `m5-t37`'s "Rows not
+  checked" points to `## m5-t37-rulings`; CI run 46923421439 is recorded above.
