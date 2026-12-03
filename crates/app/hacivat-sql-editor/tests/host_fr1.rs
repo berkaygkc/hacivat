@@ -225,7 +225,7 @@ impl CatalogView for Trap {
     }
 }
 
-/// A panicking write makes the database again from what the host knows; reads go on.
+/// A catalog that panics when bound fails its binding; the host and the reads go on.
 #[gpui::test]
 fn a_panicking_write_resets_the_host(cx: &mut TestAppContext) {
     hacivat_sql_editor::install_quiet_panic_hook();
@@ -247,11 +247,15 @@ fn a_panicking_write_resets_the_host(cx: &mut TestAppContext) {
         session: None,
     };
     cx.update(|cx| d.svc.set_connection(d.doc, Some(bind(1, true)), cx));
-    wait_until(cx, "the host reset", || host.resets() >= 1);
     // ## m5-t36-fr2 (1, 9): the binding that panicked is lost and says so; the file is kept.
     wait_until(cx, "the binding failed", || {
         d.svc.status(d.doc).catalog == hacivat_ui_editor::CatalogFreshness::Failed
     });
+    // ## m5-t36-fr3 (minor 2, named change): the catalog panicked while its view was read,
+    // before the database was touched: the binding fails and nothing is made again (the
+    // reset after a panicking write is `host_fr3`'s `an_open_that_always_panics_…` and
+    // `host_fr2`'s `a_rebuild_failure_drops_only_what_panics`).
+    assert_eq!(host.resets(), 0);
     assert_eq!(host.open_bridges(), 0);
     assert_eq!(host.open_files(), 1);
     // The host lives on: an edit and a new pass land.

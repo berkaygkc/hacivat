@@ -122,9 +122,14 @@ fn a_rebuild_failure_drops_only_what_panics(cx: &mut TestAppContext) {
         c.svc
             .set_connection(c.doc, Some(bind(Arc::new(AtomicBool::new(true)), 2)), cx)
     });
+    // ## m5-t36-fr3 (minor 2, named change): C's catalog panics while its view is read,
+    // before the database is touched: its binding fails without a reset. A reset is made by a
+    // file whose open panics (it is the one file lost); its rebuild meets A's catalog.
+    host.panic_on_open(Some("PANIC_ON_OPEN"));
+    let x = LDoc::open(cx, &host, "SELECT 3; -- PANIC_ON_OPEN", pg());
     wait_until(cx, "reset", || host.resets() >= 1);
     pass_fake(cx, 100);
-    assert_eq!(host.open_files(), 3, "every console's file is kept");
+    assert_eq!(host.open_files(), 3, "every other console's file is kept");
     // Both bindings that panicked failed (A's when the rebuild wrote it, C's when bound).
     for d in [&a, &c] {
         wait_until(cx, "the binding failed", || {
@@ -134,7 +139,7 @@ fn a_rebuild_failure_drops_only_what_panics(cx: &mut TestAppContext) {
     assert_eq!(host.open_bridges(), 0);
     b.edit(cx, 0..0, "SELECT bad;\n");
     b.wait_diags(cx, "B's new diagnostics land", |x| x.len() == 2);
-    drop((a, c));
+    drop((a, c, x));
 }
 
 /// A bind whose catalog panics when it is first written: the binding fails (`Failed`), the

@@ -7810,6 +7810,12 @@ reviewer's probe is now `a_switch_to_a_younger_catalog_keeps_refreshing` (with i
     again. Each round drops one item, so it ends.
   - This replaces `rebuild_db_if_poisoned`: a panicking session or file write can leave the
     database half written too, so every item now takes the bridge path's care.
+  - **Named test changes**, because a bind that panics in `prepare` no longer resets the host:
+    - `a_panicking_write_resets_the_host` (`host_fr1`) now asserts the binding failed with
+      **no** reset.
+    - `a_rebuild_failure_drops_only_what_panics` (`host_fr2`) now makes its reset with a file
+      whose open panics. The rebuild still meets A's panicking catalog and drops only it and
+      that file.
 - **Minor 3 (accepted trade-off of R-M5-89, carried to Task 43):** while a large file's chunked
   passes run, a completion or hover read waits for the reads in flight before each sweep (at
   most one chunk read). Task 43 measures completion p95 against the B3 budget while a
