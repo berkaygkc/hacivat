@@ -32,6 +32,8 @@ pub mod focus;
 pub mod problems;
 // ## m5-t47b (HV-EXEC-13 views): the Plan tab.
 pub mod explain_view;
+// ## m5-t41
+pub mod titles;
 
 use std::rc::Rc;
 

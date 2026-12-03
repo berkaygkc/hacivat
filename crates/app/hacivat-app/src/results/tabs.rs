@@ -45,6 +45,11 @@
 //! - **"Fetch more anyway"** reads the raise from the source (`ResultSource::cap_raised`, the
 //!   store's flag; the tab keeps no copy).
 //! - **Count rows** state per tab ([`CountState`]; the work is `count.rs`'s).
+//!
+//! ## m5-t41 (M3a Deferred; ALG-EXEC-04 step 2)
+//! A statement without a comment title is titled by **the one relation it reads** (`orders`,
+//! `results::titles`), shown as data like a comment; else `Result N`. The title is the run's
+//! (`exec_ui::orchestrator::source_title`), known when the tab opens.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -130,6 +135,9 @@ pub struct TabTitle {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Base {
     Comment(Arc<str>),
+    // ## m5-t41
+    /// The one relation the statement reads, as written.
+    Source(Arc<str>),
     Number(u32),
 }
 
@@ -156,6 +164,9 @@ pub struct ResultEntry {
     service_title: Arc<str>,
     /// The statement's comment title, `None` for `Result N`.
     comment: Option<Arc<str>>,
+    // ## m5-t41
+    /// The title from the statement's source table, when it has no comment title.
+    source_title: Option<Arc<str>>,
     pinned: bool,
     /// The views other than the tab strip that show this result now (Task 38).
     views: BTreeSet<u64>,
@@ -298,10 +309,19 @@ impl ResultEntry {
     }
 
     fn base(&self) -> Base {
-        match &self.comment {
-            Some(c) => Base::Comment(c.clone()),
-            None => Base::Number(self.number),
+        // ## m5-t41: the comment, else the source table, else `Result N`.
+        match (&self.comment, &self.source_title) {
+            (Some(c), _) => Base::Comment(c.clone()),
+            (None, Some(t)) => Base::Source(t.clone()),
+            (None, None) => Base::Number(self.number),
         }
+    }
+
+    // ## m5-t41
+    /// The title from the statement's source table (`orders`); `None` when the tab has a
+    /// comment title or the statement reads no single relation.
+    pub fn source_title(&self) -> Option<&Arc<str>> {
+        self.source_title.as_ref()
     }
 }
 
@@ -426,6 +446,8 @@ impl ConsoleResults {
                 let repeat = (*count > 1).then_some(*count);
                 let (text, source) = match &base {
                     Base::Comment(c) => (SharedString::from(c.to_string()), TextSource::Data),
+                    // ## m5-t41: a table name is data too.
+                    Base::Source(t) => (SharedString::from(t.to_string()), TextSource::Data),
                     Base::Number(n) => (result_title(*n, cx), TextSource::Fluent),
                 };
                 let whole = match repeat {
@@ -503,6 +525,15 @@ impl ConsoleResults {
                 Some(title) => title,
                 None => comment_of(tab, run),
             };
+            // ## m5-t41: without a comment, the one relation the statement reads.
+            let source_title = comment.is_none().then(|| {
+                crate::exec_ui::orchestrator::source_title(
+                    crate::console::ConsoleId(tab.key.console),
+                    tab.unit,
+                    cx,
+                )
+            });
+            let source_title = source_title.flatten();
             match self.tabs.iter().position(|t| t.key == tab.key && !t.pinned) {
                 Some(ix) => {
                     let entry = &mut self.tabs[ix];
@@ -515,6 +546,8 @@ impl ConsoleResults {
                     // ## m3b-t25-results
                     entry.service_title = tab.title.clone();
                     entry.comment = comment;
+                    // ## m5-t41
+                    entry.source_title = source_title;
                     entry.reported = None;
                     entry.hide = None;
                     entry.evicted_seen = false;
@@ -555,6 +588,8 @@ impl ConsoleResults {
                         id,
                         service_title: tab.title.clone(),
                         comment,
+                        // ## m5-t41
+                        source_title,
                         pinned: false,
                         views: BTreeSet::new(),
                         reported: None,
