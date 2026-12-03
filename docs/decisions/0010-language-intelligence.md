@@ -8194,3 +8194,16 @@ dangerous rows each, MariaDB 1 on every line, all from Task 16b's forms. Named e
   PARTITION` / `CONVERT PARTITION … TO TABLE` are read by their first words; the `CONVERT` forms
   wait for a grammar task (no grammar reads them yet; denied until then).
 - **The golden writer is append-only** (missing `t20:` rows only).
+
+## m5-t26-fr4 — fix round 4 (the record is ADR 0005 `## m5-t26`, "Fix round 4")
+
+- `relaxed.toml`'s shape check reads each weakening structurally and ties a `false_denial` to an
+  old report that denied by doubt; R-M5-95 fixes who may approve a row (`t26-review-2`, then the
+  PO and named second reviewers) and requires a real date that is not in the future.
+- The Docker read-only proof is an allow-shape read with our lexer
+  (`sql-safety/tests/support/read_only_proof.rs`): one lone `SELECT`/`WITH`/`VALUES`/`TABLE`/
+  `SHOW`, no `:=`/`INTO`/`FOR`, calls only from a read-safe list.
+- The golden writer appends only ids new to their corpus (`t20:` content ids; positions above the
+  highest frozen one).
+- `switch_false_denials.tsv`'s side is labelled by the old effects: read MySQL 39, MariaDB 45,
+  SQLite 16; write MySQL 49, MariaDB 31, SQLite 11 (before T16c).

@@ -27,6 +27,9 @@
 )]
 
 mod common;
+// ## m5-t26 (fix round 4, M-2): the allow-shape proof, shared with `switch_props.rs`'s admission.
+#[path = "../../../sql/sql-safety/tests/support/read_only_proof.rs"]
+mod read_only_proof;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -370,44 +373,6 @@ struct RelaxedRow {
     sql: String,
 }
 
-// ## m5-t26 (fix round 3, review 1): the same rule `sql-safety/tests/switch_props.rs`'s
-// admission applies (`read_only_proof_refusal` there).
-/// Why `sql` cannot be proved read-only by running it in a read-only transaction: a `SET`,
-/// `INTO OUTFILE|DUMPFILE|@var`, `COPY … TO`, `SLEEP`, `GET_LOCK`, a `dblink*` call, a temporary
-/// table, `LOAD_FILE` or `pg_read_*` (each acts outside the transaction or waits). `None`:
-/// provable.
-fn read_only_proof_refusal(sql: &str) -> Option<&'static str> {
-    let words: Vec<String> = sql
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '@'))
-        .filter(|w| !w.is_empty())
-        .map(|w| w.to_ascii_uppercase())
-        .collect();
-    let has = |w: &str| words.iter().any(|x| x == w);
-    let starts = |p: &str| words.iter().any(|x| x.starts_with(p));
-    let into_target = words.windows(2).any(|w| {
-        w[0] == "INTO" && (w[1] == "OUTFILE" || w[1] == "DUMPFILE" || w[1].starts_with('@'))
-    });
-    if has("SET") {
-        Some("SET")
-    } else if into_target {
-        Some("INTO OUTFILE|DUMPFILE|@var")
-    } else if has("COPY") && has("TO") {
-        Some("COPY … TO")
-    } else if has("SLEEP") || has("PG_SLEEP") {
-        Some("SLEEP")
-    } else if has("GET_LOCK") {
-        Some("GET_LOCK")
-    } else if starts("DBLINK") {
-        Some("dblink")
-    } else if has("TEMPORARY") || has("TEMP") {
-        Some("a temporary table")
-    } else if has("LOAD_FILE") || starts("PG_READ_") {
-        Some("LOAD_FILE|pg_read_*")
-    } else {
-        None
-    }
-}
-
 /// Runs `sql` inside a read-only transaction on `line` (rolled back): `Ok` when the server ran
 /// it, else its code.
 async fn read_only_run(a: &mut Side, sql: &str) -> Result<(), String> {
@@ -436,14 +401,14 @@ async fn relaxed_rows_execute_read_only_on_the_server() {
     let mut ran = 0;
     // ## m5-t26 (fix round 3): a statement this leg cannot prove read-only is refused, never run.
     for r in &rows {
-        if let Some(why) = read_only_proof_refusal(&r.sql) {
+        if let Some(why) = read_only_proof::read_only_proof_refusal(&r.dialect, &r.sql) {
             failures.push(format!("{}: not provable read-only ({why})", r.id));
         }
     }
     let rows: Vec<&RelaxedRow> = rows
         .iter()
         .copied()
-        .filter(|r| read_only_proof_refusal(&r.sql).is_none())
+        .filter(|r| read_only_proof::read_only_proof_refusal(&r.dialect, &r.sql).is_none())
         .collect();
     for line in lines() {
         let name = match line.engine {
@@ -516,28 +481,35 @@ fn the_relaxed_leg_reads_its_rows() {
             r.id
         );
     }
-    // ## m5-t26 (fix round 3): what the leg refuses to run (each kind once).
-    for (sql, why) in [
-        ("SET @a = 1", "SET"),
-        ("SELECT a FROM t INTO OUTFILE '/tmp/x'", "INTO"),
-        ("SELECT a FROM t INTO DUMPFILE '/tmp/x'", "INTO"),
-        ("SELECT a INTO @v FROM t", "INTO"),
-        ("COPY t TO STDOUT", "COPY"),
-        ("SELECT SLEEP(5)", "SLEEP"),
-        ("SELECT pg_sleep(1)", "SLEEP"),
-        ("SELECT GET_LOCK('a', 1)", "GET_LOCK"),
-        ("SELECT * FROM dblink('c', 'x') AS t(a int)", "dblink"),
-        ("CREATE TEMPORARY TABLE x (a int)", "temporary"),
-        ("SELECT * INTO TEMP x FROM t", "temporary"),
-        ("SELECT LOAD_FILE('/etc/passwd')", "LOAD_FILE"),
-        ("SELECT pg_read_file('x')", "LOAD_FILE"),
+    // ## m5-t26 (fix round 3, 4): what the leg refuses to run (the shared allow-shape).
+    use read_only_proof::read_only_proof_refusal;
+    for (d, sql) in [
+        ("mysql", "SET @a = 1"),
+        ("mysql", "SELECT a FROM t INTO OUTFILE '/tmp/x'"),
+        ("mysql", "SELECT 1 INTO /*c*/ OUTFILE '/tmp/x'"),
+        ("mysql", "SELECT a INTO @v FROM t"),
+        ("mysql", "SELECT @x := 1"),
+        ("mysql", "SELECT SLEEP(5)"),
+        ("mysql", "SELECT BENCHMARK(100000000, MD5('a'))"),
+        ("mysql", "SELECT GET_LOCK('a', 1)"),
+        ("mysql", "SELECT LOAD_FILE('/etc/passwd')"),
+        ("pg", "COPY t TO STDOUT"),
+        ("pg", "SELECT pg_sleep_for('1s')"),
+        ("pg", "SELECT pg_terminate_backend(4242)"),
+        ("pg", "SELECT lo_export(1, '/tmp/x')"),
+        ("pg", "SELECT * FROM dblink('c', 'x') AS t(a int)"),
+        ("pg", "CREATE TEMPORARY TABLE x (a int)"),
+        ("pg", "SELECT pg_temp.count(1)"),
+        ("pg", "SELECT pg_read_file('x')"),
+        ("sqlite", "ATTACH 'x' AS y"),
+        ("sqlite", "PRAGMA foreign_keys = OFF"),
     ] {
-        assert!(
-            read_only_proof_refusal(sql).is_some_and(|w| w.contains(why)),
-            "{sql}"
-        );
+        assert!(read_only_proof_refusal(d, sql).is_some(), "{d} {sql}");
     }
-    assert_eq!(read_only_proof_refusal("SELECT a FROM t WHERE b = 1"), None);
+    assert_eq!(
+        read_only_proof_refusal("mysql", "SELECT a FROM t WHERE b = 1"),
+        None
+    );
     assert_eq!(
         parse_version("PostgreSQL 17.2 (Debian 17.2-1.pgdg120+1) on x86_64"),
         Some(ServerVersion::new(17, 2, 0))

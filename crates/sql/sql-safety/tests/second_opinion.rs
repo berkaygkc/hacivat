@@ -14,6 +14,7 @@
 #[path = "support/golden.rs"]
 mod golden;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use sql_dialect::{ClientFlavor, DialectCtx, DialectId, LexModes, lex_profile};
@@ -65,24 +66,58 @@ fn denied_everywhere(r: &SafetyReport) -> bool {
 // golden is the interim reference's (`classify_interim_reference`, the pre-switch
 // orchestration), so a regeneration can never write a post-switch verdict.
 // ## m5-t26 (fix round 3, review 1): the writer is append-only. `HACIVAT_GOLDEN_WRITE=1` adds
-// only the rows whose id the golden lacks (a statement a grammar task added to Task 20's corpora)
-// and refuses to run when an existing row would change; rows are compared by id, so appended
-// rows sit after the frozen ones.
-#[test]
-fn interim_verdicts_unchanged_after_the_move() {
-    use std::collections::{BTreeMap, BTreeSet};
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(golden::GOLDEN);
-    let live = golden::render(sql_safety::classify_interim_reference);
-    let rows = |text: &str| -> Vec<(String, String)> {
-        text.lines()
-            .skip(2)
-            .map(|l| (l.split('\t').next().unwrap().to_string(), l.to_string()))
-            .collect()
+// only the rows whose id the golden lacks and refuses to run when an existing row would change;
+// rows are compared by id, so appended rows sit after the frozen ones.
+// ## m5-t26 (fix round 4, review 1 M-1): and only ids new to their corpus ([`appendable`]): a
+// deleted frozen row is never regenerated.
+
+/// The `(id, line)` rows of a golden text (its two header lines skipped).
+fn golden_rows_of(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .skip(2)
+        .map(|l| (l.split('\t').next().unwrap().to_string(), l.to_string()))
+        .collect()
+}
+
+/// The position a positional id holds in its corpus: `read:<engine>:<n>` and `seed:<n>:<set>`
+/// (the corpus being `read:<engine>` or `seed`); `None` for a named or content id.
+fn position(id: &str) -> Option<(String, u64)> {
+    if id.contains('#') {
+        return None;
+    }
+    let parts: Vec<&str> = id.split(':').collect();
+    match parts.as_slice() {
+        ["read", engine, n] => Some((format!("read:{engine}"), n.parse().ok()?)),
+        ["seed", n, _] => Some(("seed".to_string(), n.parse().ok()?)),
+        _ => None,
+    }
+}
+
+/// Whether a missing `id` is new to its corpus, so the writer may append it: one of Task 20's
+/// content ids (`t20:`), or a positional id above its corpus's highest frozen position. Any other
+/// missing id (a named SAFE-06, `known_gaps.toml` or repeated-id row, or a positional id at or
+/// below the highest frozen one) was deleted from the golden and is refused.
+fn appendable(id: &str, frozen: &BTreeMap<String, String>) -> bool {
+    if id.starts_with("t20:") {
+        return true;
+    }
+    let Some((corpus, n)) = position(id) else {
+        return false;
     };
-    let read = || std::fs::read_to_string(&path).unwrap_or_default();
-    let frozen_text = read();
-    let frozen: BTreeMap<String, String> = rows(&frozen_text).into_iter().collect();
-    let live_rows = rows(&live);
+    let highest = frozen
+        .keys()
+        .filter_map(|k| position(k))
+        .filter(|(c, _)| *c == corpus)
+        .map(|(_, m)| m)
+        .max();
+    highest.is_none_or(|h| n > h)
+}
+
+/// The golden text with the live rows it lacks appended (`HACIVAT_GOLDEN_WRITE=1`), or why not:
+/// an existing row that would change, or a missing id that is not new to its corpus.
+fn append_missing(frozen_text: &str, live: &str) -> Result<String, String> {
+    let frozen: BTreeMap<String, String> = golden_rows_of(frozen_text).into_iter().collect();
+    let live_rows = golden_rows_of(live);
     let changed: Vec<String> = live_rows
         .iter()
         .filter_map(|(id, l)| match frozen.get(id) {
@@ -90,54 +125,69 @@ fn interim_verdicts_unchanged_after_the_move() {
             _ => None,
         })
         .collect();
-    assert!(
-        changed.is_empty(),
-        "the live path differs from the frozen golden in {} rows (the writer never changes a \
-         row):\n{}",
-        changed.len(),
-        changed
-            .iter()
-            .take(20)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n")
-    );
+    if !changed.is_empty() {
+        return Err(format!(
+            "{} rows would change (the writer never changes a row):\n{}",
+            changed.len(),
+            changed
+                .iter()
+                .take(20)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
     let missing: Vec<&(String, String)> = live_rows
         .iter()
         .filter(|(id, _)| !frozen.contains_key(id))
         .collect();
-    if std::env::var_os("HACIVAT_GOLDEN_WRITE").is_some() && !missing.is_empty() {
-        let mut text = frozen_text.clone();
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        for (_, l) in &missing {
-            text.push_str(l);
-            text.push('\n');
-        }
-        std::fs::write(&path, text).unwrap();
-    } else {
-        assert!(
-            missing.is_empty(),
-            "{} cases have no golden row: append them with HACIVAT_GOLDEN_WRITE=1 (it adds \
-             missing rows only): {:?}",
-            missing.len(),
-            missing
-                .iter()
-                .take(10)
-                .map(|(id, _)| id)
-                .collect::<Vec<_>>()
-        );
+    let refused: Vec<&str> = missing
+        .iter()
+        .map(|(id, _)| id.as_str())
+        .filter(|id| !appendable(id, &frozen))
+        .collect();
+    if !refused.is_empty() {
+        return Err(format!(
+            "{} missing rows are not new to their corpus (a deleted frozen row is never \
+             regenerated): {refused:?}",
+            refused.len()
+        ));
     }
+    let mut text = frozen_text.to_string();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    for (_, l) in missing {
+        text.push_str(l);
+        text.push('\n');
+    }
+    Ok(text)
+}
+
+#[test]
+fn interim_verdicts_unchanged_after_the_move() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(golden::GOLDEN);
+    let live = golden::render(sql_safety::classify_interim_reference);
+    let read = || std::fs::read_to_string(&path).unwrap_or_default();
+    let appended = append_missing(&read(), &live).unwrap_or_else(|e| panic!("{e}"));
+    if std::env::var_os("HACIVAT_GOLDEN_WRITE").is_some() {
+        std::fs::write(&path, &appended).unwrap();
+    }
+    let frozen_text = read();
+    assert_eq!(
+        frozen_text, appended,
+        "cases have no golden row: append them with HACIVAT_GOLDEN_WRITE=1 (it adds the rows new \
+         to their corpus only)"
+    );
     // The header is the frozen one; a row whose case is gone is only one of Task 20's content
     // ids (a grammar task edited its statement).
-    let frozen_text = read();
     assert_eq!(
         frozen_text.lines().take(2).collect::<Vec<_>>(),
         live.lines().take(2).collect::<Vec<_>>()
     );
+    let live_rows = golden_rows_of(&live);
     let ids: BTreeSet<&str> = live_rows.iter().map(|(id, _)| id.as_str()).collect();
-    let gone: Vec<String> = rows(&frozen_text)
+    let gone: Vec<String> = golden_rows_of(&frozen_text)
         .into_iter()
         .map(|(id, _)| id)
         .filter(|id| !ids.contains(id.as_str()))
@@ -161,6 +211,55 @@ fn interim_verdicts_unchanged_after_the_move() {
             "{prefix}"
         );
     }
+}
+
+/// ## m5-t26 (fix round 4, review 1 M-1): delete a frozen row and regenerate: the writer refuses
+/// (a named row, a positional row below its corpus's highest), and a changed row is refused too;
+/// only a content id or a position new to its corpus is appended.
+#[test]
+fn the_golden_writer_refuses_a_deleted_frozen_row() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(golden::GOLDEN);
+    let frozen = std::fs::read_to_string(&path).unwrap();
+    let live = golden::render(sql_safety::classify_interim_reference);
+    let without = |id: &str| -> String {
+        frozen
+            .lines()
+            .filter(|l| !l.starts_with(&format!("{id}\t")))
+            .map(|l| format!("{l}\n"))
+            .collect()
+    };
+    for id in [
+        "read:mysql:5",
+        "safe06:pg:P1",
+        "gap:mysql-mod-operator:mysql",
+        "seed:3:t9all",
+    ] {
+        assert!(
+            frozen.contains(&format!("\n{id}\t")),
+            "{id} is a frozen row"
+        );
+        let err = append_missing(&without(id), &live).expect_err(id);
+        assert!(err.contains(id), "{id}: {err}");
+    }
+    // A content id is appended (the same text gives the same id).
+    let t20 = golden_rows_of(&frozen)
+        .into_iter()
+        .map(|(id, _)| id)
+        .find(|id| id.starts_with("t20:"))
+        .unwrap();
+    assert!(append_missing(&without(&t20), &live).is_ok());
+    // A changed row is refused.
+    let changed = frozen.replacen("\tRead\t", "\tWrite\t", 1);
+    assert!(
+        append_missing(&changed, &live)
+            .unwrap_err()
+            .contains("would change")
+    );
+    // A position above the corpus's highest is new to it.
+    let frozen_map: BTreeMap<String, String> = golden_rows_of(&frozen).into_iter().collect();
+    assert!(appendable("read:mysql:999999", &frozen_map));
+    assert!(!appendable("read:mysql:0", &frozen_map));
+    assert!(!appendable("safe06:mysql:M99", &frozen_map));
 }
 
 /// The second opinion reads what `sqlparser` parses with the moved walk's effects and the

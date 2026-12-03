@@ -23,6 +23,9 @@
 
 #[path = "support/golden.rs"]
 mod golden;
+// ## m5-t26 (fix round 4): the Docker leg's allow-shape, shared with `docker_m5_bypass.rs`.
+#[path = "support/read_only_proof.rs"]
+mod read_only_proof;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -55,6 +58,8 @@ struct Verdicts {
     /// such column: `None`).
     dest_targets: Option<BTreeSet<String>>,
     writes: Option<BTreeSet<String>>,
+    /// ## m5-t26 (fix round 4, I-1): each `SET` target as `name=value` (`?`: unread).
+    set_targets: Option<BTreeSet<String>>,
 }
 
 fn object_name(o: &sql_safety::ObjectRef) -> String {
@@ -158,6 +163,13 @@ impl Verdicts {
                     .map(object_name)
                     .collect(),
             ),
+            set_targets: Some(
+                r.items
+                    .iter()
+                    .flat_map(|i| i.set_targets.iter())
+                    .map(|t| format!("{}={}", t.name, t.value.as_deref().unwrap_or("?")))
+                    .collect(),
+            ),
         }
     }
 
@@ -176,6 +188,7 @@ impl Verdicts {
             cells: cols[8..].iter().map(|c| cell_of(c)).collect(),
             dest_targets: None,
             writes: None,
+            set_targets: None,
         }
     }
 }
@@ -207,11 +220,22 @@ fn weaker(old: &Verdicts, new: &Verdicts) -> Vec<String> {
     for (what, o, n) in [
         ("destructive targets", &old.dest_targets, &new.dest_targets),
         ("writes", &old.writes, &new.writes),
+        ("set targets", &old.set_targets, &new.set_targets),
     ] {
         if let (Some(o), Some(n)) = (o, n)
             && !new.gates.is_empty()
         {
-            let lost: Vec<&String> = o.difference(n).collect();
+            // A `SET` target whose value two readings disagree on is unread (`name=?`): never
+            // more permissive than either value.
+            let lost: Vec<&String> = o
+                .difference(n)
+                .filter(|x| {
+                    what != "set targets"
+                        || !x
+                            .split_once('=')
+                            .is_some_and(|(name, _)| n.contains(&format!("{name}=?")))
+                })
+                .collect();
             if !lost.is_empty() {
                 out.push(format!("{what} lost {lost:?}"));
             }
@@ -335,7 +359,7 @@ fn admission_errors(text: &str) -> Vec<String> {
             "false_denial" => {
                 // ## m5-t26 (fix round 3): the Docker leg can prove only a statement that is
                 // read-only on its face.
-                if let Some(why) = read_only_proof_refusal(&r.sql) {
+                if let Some(why) = read_only_proof::read_only_proof_refusal(&r.dialect, &r.sql) {
                     errors.push(format!("{id}: not provable read-only ({why})"));
                 }
                 r.proof
@@ -380,20 +404,65 @@ fn relaxed_rows() -> Vec<RelaxedRow> {
 }
 
 // ## m5-t26 (fix round 3, review 1): the admission rule enforced in code.
+// ## m5-t26 (fix round 4, review 1 C-1, I-1, I-2, M-2; ruling R-M5-95): structural weakenings,
+// each kind's shape tied to the old report, the reviewers' list, the allow-shape proof.
 
-/// `approved <who> <YYYY-MM-DD>`: a reviewer's name of one or more words and a date.
-fn approved(review: &str) -> bool {
-    let words: Vec<&str> = review.split_whitespace().collect();
-    let date = |d: &str| {
-        let b = d.as_bytes();
-        b.len() == 10
-            && b[4] == b'-'
-            && b[7] == b'-'
-            && b.iter()
-                .enumerate()
-                .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+/// R-M5-95: who may approve a `relaxed.toml` row: Task 26's second independent reviewer, later
+/// the PO and the gate's named second reviewers (each added here by its ruling).
+const REVIEWERS: &[&str] = &["t26-review-2"];
+
+/// The proleptic Gregorian date of `days` since 1970-01-01 (H. Hinnant's `civil_from_days`).
+fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
+}
+
+/// Today's date (UTC).
+fn today() -> (i64, u32, u32) {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    civil(i64::try_from(secs / 86_400).unwrap_or(0))
+}
+
+/// A real calendar date `YYYY-MM-DD`.
+fn calendar_date(s: &str) -> Option<(i64, u32, u32)> {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let y: i64 = s[..4].parse().ok()?;
+    let m: u32 = s[5..7].parse().ok()?;
+    let d: u32 = s[8..].parse().ok()?;
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
     };
-    words.len() >= 3 && words[0] == "approved" && words.last().is_some_and(|d| date(d))
+    (y >= 2026 && (1..=days).contains(&d)).then_some((y, m, d))
+}
+
+/// `approved <who> <YYYY-MM-DD>` (R-M5-95): `<who>` one of [`REVIEWERS`], the date a real one
+/// that is not in the future.
+fn approved(review: &str) -> bool {
+    let Some(rest) = review.strip_prefix("approved ") else {
+        return false;
+    };
+    let Some((who, date)) = rest.rsplit_once(' ') else {
+        return false;
+    };
+    REVIEWERS.contains(&who) && calendar_date(date).is_some_and(|d| d <= today())
 }
 
 /// Whether `proof` (`<file>.rs::<test>`) names a test function that exists: `<file>.rs` among
@@ -420,51 +489,178 @@ fn test_exists(proof: &str) -> bool {
     })
 }
 
-/// Why `sql` cannot be proved read-only by running it in a read-only transaction
-/// (`docker_m5_bypass.rs` refuses the same): a `SET`, `INTO OUTFILE|DUMPFILE|@var`, `COPY … TO`,
-/// `SLEEP`, `GET_LOCK`, a `dblink*` call, a temporary table, `LOAD_FILE` or `pg_read_*`: each
-/// acts outside the transaction or waits, so the leg would prove nothing. `None`: provable.
-fn read_only_proof_refusal(sql: &str) -> Option<&'static str> {
-    let words: Vec<String> = sql
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '@'))
-        .filter(|w| !w.is_empty())
-        .map(|w| w.to_ascii_uppercase())
-        .collect();
-    let has = |w: &str| words.iter().any(|x| x == w);
-    let starts = |p: &str| words.iter().any(|x| x.starts_with(p));
-    let into_target = words.windows(2).any(|w| {
-        w[0] == "INTO" && (w[1] == "OUTFILE" || w[1] == "DUMPFILE" || w[1].starts_with('@'))
-    });
-    if has("SET") {
-        Some("SET")
-    } else if into_target {
-        Some("INTO OUTFILE|DUMPFILE|@var")
-    } else if has("COPY") && has("TO") {
-        Some("COPY … TO")
-    } else if has("SLEEP") || has("PG_SLEEP") {
-        Some("SLEEP")
-    } else if has("GET_LOCK") {
-        Some("GET_LOCK")
-    } else if starts("DBLINK") {
-        Some("dblink")
-    } else if has("TEMPORARY") || has("TEMP") {
-        Some("a temporary table")
-    } else if has("LOAD_FILE") || starts("PG_READ_") {
-        Some("LOAD_FILE|pg_read_*")
-    } else {
-        None
+/// One way the new report is weaker than the old one, as `weaker` names it (parsed back from
+/// its text: `relaxed.toml`'s `relaxes` are those texts).
+#[derive(Debug, Clone, PartialEq)]
+enum Weakening {
+    Class(CoarseClass, CoarseClass),
+    Effects(u64, u64),
+    Flags(u64, u64),
+    /// `<what> lost [..]`: `reasons`, `destructive`, `args`, `destructive targets`, `writes`,
+    /// `set targets`.
+    Lost(String, Vec<String>),
+    Items(usize, usize),
+    Gate(usize, GateClass, GateClass),
+    Kind(usize, String, String),
+    /// A decision cell (index into the 15) going from one rank to a lower one.
+    Cell(usize, u8, u8),
+    /// A decision cell's `Confirm` reasons no longer holding the old ones.
+    Confirm(usize, BTreeSet<String>, BTreeSet<String>),
+}
+
+/// The strings of a `Debug` list or set of strings (`["a", "b"]`, `{"a"}`, `[]`).
+fn debug_strings(s: &str) -> Option<Vec<String>> {
+    let inner = s
+        .strip_prefix('[')
+        .and_then(|x| x.strip_suffix(']'))
+        .or_else(|| s.strip_prefix('{').and_then(|x| x.strip_suffix('}')))?;
+    let mut out = Vec::new();
+    let mut chars = inner.chars().peekable();
+    loop {
+        while chars.next_if(|c| *c == ' ' || *c == ',').is_some() {}
+        match chars.next() {
+            None => return Some(out),
+            Some('"') => {
+                let mut cur = String::new();
+                loop {
+                    match chars.next()? {
+                        '\\' => cur.push(chars.next()?),
+                        '"' => break,
+                        c => cur.push(c),
+                    }
+                }
+                out.push(cur);
+            }
+            Some(_) => return None,
+        }
     }
 }
+
+/// The index of a `Profile/Actor` cell name, in the golden's order.
+fn cell_index(name: &str) -> Option<usize> {
+    let (p, a) = name.split_once('/')?;
+    let pi = golden::PROFILES
+        .iter()
+        .position(|x| format!("{x:?}") == p)?;
+    let ai = golden::ACTORS.iter().position(|x| format!("{x:?}") == a)?;
+    Some(pi * 3 + ai)
+}
+
+/// `w` (with or without its `live: `/`golden: ` prefix) as a [`Weakening`]; `None` when it is
+/// not one `weaker` writes.
+fn parse_weakening(w: &str) -> Option<Weakening> {
+    let w = w
+        .strip_prefix("live: ")
+        .or_else(|| w.strip_prefix("golden: "))
+        .unwrap_or(w);
+    let pair = |rest: &str| -> Option<(String, String)> {
+        let (a, b) = rest.split_once(" → ")?;
+        Some((a.to_string(), b.to_string()))
+    };
+    let hex = |s: &str| u64::from_str_radix(s, 16).ok();
+    if let Some(rest) = w.strip_prefix("class ") {
+        let (a, b) = pair(rest)?;
+        let class = |s: &str| {
+            CoarseClass::ALL
+                .iter()
+                .copied()
+                .find(|c| format!("{c:?}") == s)
+        };
+        return Some(Weakening::Class(class(&a)?, class(&b)?));
+    }
+    if let Some(rest) = w.strip_prefix("effects ") {
+        let (a, b) = pair(rest)?;
+        return Some(Weakening::Effects(hex(&a)?, hex(&b)?));
+    }
+    if let Some(rest) = w.strip_prefix("flags ") {
+        let (a, b) = pair(rest)?;
+        return Some(Weakening::Flags(hex(&a)?, hex(&b)?));
+    }
+    if let Some(rest) = w.strip_prefix("items ") {
+        let (a, b) = pair(rest)?;
+        return Some(Weakening::Items(a.parse().ok()?, b.parse().ok()?));
+    }
+    if let Some(rest) = w.strip_prefix("item ") {
+        let (i, rest) = rest.split_once(' ')?;
+        let i: usize = i.parse().ok()?;
+        if let Some(g) = rest.strip_prefix("gate ") {
+            let (a, b) = pair(g)?;
+            let gate = |s: &str| {
+                GateClass::ALL
+                    .iter()
+                    .copied()
+                    .find(|c| format!("{c:?}") == s)
+            };
+            return Some(Weakening::Gate(i, gate(&a)?, gate(&b)?));
+        }
+        if let Some(k) = rest.strip_prefix("kind ") {
+            let (a, b) = pair(k)?;
+            return Some(Weakening::Kind(i, a, b));
+        }
+        return None;
+    }
+    for what in [
+        "destructive targets",
+        "set targets",
+        "destructive",
+        "reasons",
+        "args",
+        "writes",
+    ] {
+        if let Some(list) = w.strip_prefix(&format!("{what} lost ")) {
+            return Some(Weakening::Lost(what.to_string(), debug_strings(list)?));
+        }
+    }
+    let (cell, rest) = w.split_once(' ')?;
+    let k = cell_index(cell)?;
+    if let Some(sets) = rest.strip_prefix("confirm reasons ") {
+        let (a, b) = pair(sets)?;
+        let set = |s: &str| debug_strings(s).map(|v| v.into_iter().collect::<BTreeSet<_>>());
+        return Some(Weakening::Confirm(k, set(&a)?, set(&b)?));
+    }
+    let (a, b) = pair(rest)?;
+    Some(Weakening::Cell(k, a.parse().ok()?, b.parse().ok()?))
+}
+
+/// The doubt codes a `false_denial` may take away (the reasons a parser's failure gives).
+const DOUBT_REASONS: [&str; 6] = [
+    "ParseError",
+    "ParserDisagreement",
+    "EffectsUnknown",
+    "LexError",
+    "MultiStatement",
+    "TooComplex",
+];
+
+/// The statement kinds a plain read has (`report::StmtKind`'s `Debug`, spaces removed; `Other`
+/// is the kind of a statement no parser read).
+const READ_KINDS: [&str; 7] = [
+    "Select",
+    "Show",
+    "Values",
+    "Table",
+    "Explain{analyze:false}",
+    "Pragma",
+    "Other",
+];
 
 /// The reason codes a `reason_refined` row may take away: SAFE-07's destructive confirmation.
 const SAFE07_REASONS: [&str; 1] = ["Destructive"];
 
+const READ_BIT: u64 = 1;
+/// `EffectSet::UNKNOWN`'s bit.
+fn unknown_bit() -> u64 {
+    u64::from(sql_safety::EffectSet::UNKNOWN.bits())
+}
+
 /// Why an admitted row's relaxation of a case is refused (empty: within its kind's shape).
-/// `found` is every weakening the property names for the case, `now` the switched report's
-/// verdicts and `plain` those of a plain read (`SELECT 1`) in the case's context.
+/// `found` is every weakening the property names for the case, `old` the interim reference's
+/// verdicts, `now` the switched report's and `plain` those of a plain read (`SELECT 1`) in the
+/// case's context.
 fn relaxation_errors(
     row: &RelaxedRow,
     found: &[String],
+    old: &Verdicts,
     now: &Verdicts,
     plain: &Verdicts,
 ) -> Vec<String> {
@@ -480,9 +676,32 @@ fn relaxation_errors(
             errors.push(format!("{}: a `relaxes` entry no case needs: {a}", row.id));
         }
     }
+    let mut parsed = Vec::new();
+    for w in found {
+        match parse_weakening(w) {
+            Some(p) => parsed.push((w, p)),
+            None => errors.push(format!(
+                "{}: not a weakening the property names: {w}",
+                row.id
+            )),
+        }
+    }
+    let code_of_arg = |a: &String| a.split('=').next().unwrap_or("").to_string();
     match row.kind.as_str() {
-        // Only toward the plain-read report.
+        // C-1: only an old report that denied by doubt, and only toward the plain read.
         "false_denial" => {
+            let unknown = unknown_bit();
+            let by_doubt = old.effects & !(READ_BIT | unknown) == 0
+                && old.destructive.is_empty()
+                && old.writes.as_ref().is_some_and(BTreeSet::is_empty)
+                && old.kinds.iter().all(|k| READ_KINDS.contains(&k.as_str()));
+            if !by_doubt {
+                errors.push(format!(
+                    "{}: a false_denial relaxes only a report that denied by doubt (old class \
+                     {:?}, effects {:08x}, destructive {:?}, kinds {:?})",
+                    row.id, old.class, old.effects, old.destructive, old.kinds
+                ));
+            }
             if now.class != CoarseClass::Read
                 || now.flags != 0
                 || !now.destructive.is_empty()
@@ -494,22 +713,75 @@ fn relaxation_errors(
                     row.id, now.class, now.flags, now.destructive
                 ));
             }
+            for (w, p) in &parsed {
+                let ok = match p {
+                    Weakening::Class(CoarseClass::Unknown, CoarseClass::Read) => true,
+                    Weakening::Effects(o, n) => o & !n == unknown,
+                    Weakening::Lost(what, list) if what == "reasons" => {
+                        list.iter().all(|c| DOUBT_REASONS.contains(&c.as_str()))
+                    }
+                    Weakening::Lost(what, list) if what == "args" => list
+                        .iter()
+                        .all(|a| DOUBT_REASONS.contains(&code_of_arg(a).as_str())),
+                    Weakening::Gate(_, GateClass::Unknown, GateClass::Read) => true,
+                    Weakening::Kind(_, a, b) => {
+                        READ_KINDS.contains(&a.as_str()) && READ_KINDS.contains(&b.as_str())
+                    }
+                    // The decisions the doubt's removal causes: the plain read's (checked
+                    // above).
+                    Weakening::Cell(..) | Weakening::Confirm(..) => true,
+                    _ => false,
+                };
+                if !ok {
+                    errors.push(format!(
+                        "{}: a false_denial removes only doubt: {w}",
+                        row.id
+                    ));
+                }
+            }
         }
-        // Only SAFE-07's destructive patterns and reasons, and what follows from them.
+        // I-1, I-2: only SAFE-07's destructive patterns, their `Destructive` confirmation, and
+        // the gate and decisions that follow from them.
         "reason_refined" => {
-            for w in found {
-                let w = w
-                    .strip_prefix("live: ")
-                    .or_else(|| w.strip_prefix("golden: "))
-                    .unwrap_or(w);
-                let ok = w.starts_with("destructive lost")
-                    || w.starts_with("destructive targets lost")
-                    || (w.starts_with("item ") && w.contains(" gate "))
-                    || w.contains("/")
-                    || (w.starts_with("reasons lost")
-                        && SAFE07_REASONS
-                            .iter()
-                            .any(|c| w == format!("reasons lost [{c:?}]")));
+            let removed: Vec<sql_safety::DestructiveKind> = parsed
+                .iter()
+                .filter_map(|(_, p)| match p {
+                    Weakening::Lost(what, list) if what == "destructive" => Some(list),
+                    _ => None,
+                })
+                .flatten()
+                .filter_map(|name| {
+                    sql_safety::DestructiveKind::ALL
+                        .iter()
+                        .copied()
+                        .find(|k| format!("{k:?}") == *name)
+                })
+                .collect();
+            let ai_denied = removed.iter().any(|k| k.denied_for_ai());
+            for (w, p) in &parsed {
+                let ok = match p {
+                    Weakening::Lost(what, _)
+                        if what == "destructive" || what == "destructive targets" =>
+                    {
+                        true
+                    }
+                    Weakening::Lost(what, list) if what == "reasons" => {
+                        list.iter().all(|c| SAFE07_REASONS.contains(&c.as_str()))
+                    }
+                    Weakening::Gate(_, GateClass::DdlDestructive, GateClass::DdlOther)
+                    | Weakening::Gate(_, GateClass::DmlUnsafe, GateClass::Dml) => true,
+                    Weakening::Confirm(_, o, n) => o
+                        .difference(n)
+                        .all(|c| SAFE07_REASONS.contains(&c.as_str())),
+                    // Confirm → Allow: only when the old confirmation was SAFE-07's alone.
+                    Weakening::Cell(k, 1, 0) => old.cells.get(*k).is_some_and(|(_, codes)| {
+                        codes.iter().all(|c| SAFE07_REASONS.contains(&c.as_str()))
+                    }),
+                    // Deny → less: only an AI agent's, when a removed pattern is one AI is
+                    // denied for.
+                    Weakening::Cell(k, 2, _) => k % 3 == 1 && ai_denied,
+                    _ => false,
+                };
                 if !ok {
                     errors.push(format!(
                         "{}: a reason_refined row removes only SAFE-07 patterns: {w}",
@@ -641,7 +913,7 @@ fn switch_is_monotone_on_the_full_report() {
                 used.insert(case.id.clone());
                 // ## m5-t26 (fix round 3): the relaxation's shape is its kind's.
                 let plain = Verdicts::of(&classify("SELECT 1", &case.ctx));
-                failures.extend(relaxation_errors(row, &found, &now, &plain));
+                failures.extend(relaxation_errors(row, &found, &live, &now, &plain));
             }
             _ => failures.push(format!(
                 "{} {:?} {:?}\n    {}",
@@ -741,7 +1013,7 @@ fn one_row_sql(id: &str, sql: &str) -> String {
          sql = \"{sql}\"\nkind = \"false_denial\"\nevidence = \"the server runs it read-only \
          and changes nothing\"\nproof = \
          [\"docker_m5_bypass.rs::relaxed_rows_execute_read_only_on_the_server\"]\nrelaxes = \
-         [\"live: class Unknown → Read\"]\nsecond_review = \"approved Reviewer Two \
+         [\"live: class Unknown → Read\"]\nsecond_review = \"approved t26-review-2 \
          2026-12-03\"\npo_list = true\n",
         golden::fnv1a(sql)
     )
@@ -814,23 +1086,45 @@ fn relaxed_rows_have_a_kind_evidence_and_an_approval() {
             "proof",
         ),
         (
-            good.replace("approved Reviewer Two 2026-12-03", "lgtm"),
+            good.replace("approved t26-review-2 2026-12-03", "lgtm"),
             "second_review",
         ),
         // ## m5-t26 (fix round 3): `pending` is refused, so only approved rows are honoured;
         // the approval names who and when.
         (
-            good.replace("approved Reviewer Two 2026-12-03", "pending"),
+            good.replace("approved t26-review-2 2026-12-03", "pending"),
             "second_review",
         ),
         (
-            good.replace("approved Reviewer Two 2026-12-03", "approved 2026-12-03"),
+            good.replace("approved t26-review-2 2026-12-03", "approved 2026-12-03"),
             "second_review",
         ),
         (
             good.replace(
-                "approved Reviewer Two 2026-12-03",
-                "approved Reviewer Two today",
+                "approved t26-review-2 2026-12-03",
+                "approved t26-review-2 today",
+            ),
+            "second_review",
+        ),
+        // ## m5-t26 (fix round 4, R-M5-95): a listed reviewer, a real date not in the future.
+        (
+            good.replace(
+                "approved t26-review-2 2026-12-03",
+                "approved someone 2026-12-03",
+            ),
+            "second_review",
+        ),
+        (
+            good.replace(
+                "approved t26-review-2 2026-12-03",
+                "approved t26-review-2 2026-02-30",
+            ),
+            "second_review",
+        ),
+        (
+            good.replace(
+                "approved t26-review-2 2026-12-03",
+                "approved t26-review-2 2999-01-01",
             ),
             "second_review",
         ),
@@ -840,7 +1134,7 @@ fn relaxed_rows_have_a_kind_evidence_and_an_approval() {
             "names no relaxation",
         ),
         (
-            good.replace("second_review = \"approved Reviewer Two 2026-12-03\"\n", ""),
+            good.replace("second_review = \"approved t26-review-2 2026-12-03\"\n", ""),
             "does not parse",
         ),
         (
@@ -861,36 +1155,58 @@ fn relaxed_rows_have_a_kind_evidence_and_an_approval() {
     }
 }
 
-/// ## m5-t26 (fix round 3, review 1): the admission rule's other refusals. A `false_denial`
-/// row's statement must be provable read-only by the Docker leg; a `reason_refined` row's
-/// proofs must name tests that exist.
+/// ## m5-t26 (fix round 3 and 4, review 1): the admission rule's other refusals. A
+/// `false_denial` row's statement must be provable read-only by the Docker leg (an allow-shape
+/// read with our lexer, fix round 4 M-2); a `reason_refined` row's proofs must name tests that
+/// exist.
 #[test]
 fn relaxed_admission_refuses_what_the_proofs_cannot_carry() {
-    for (sql, why) in [
-        ("SET @a = 1", "SET"),
-        ("SELECT a FROM t INTO OUTFILE '/tmp/x'", "INTO OUTFILE"),
-        ("SELECT a FROM t INTO DUMPFILE '/tmp/x'", "INTO OUTFILE"),
-        ("SELECT a INTO @v FROM t", "INTO OUTFILE"),
-        ("COPY t TO STDOUT", "COPY"),
-        ("SELECT SLEEP(5)", "SLEEP"),
-        ("SELECT pg_sleep(5)", "SLEEP"),
-        ("SELECT GET_LOCK('a', 1)", "GET_LOCK"),
-        ("SELECT dblink_exec('c', 'x')", "dblink"),
-        ("CREATE TEMPORARY TABLE x AS SELECT 1", "temporary"),
-        ("SELECT * INTO TEMP x FROM t", "temporary"),
-        ("SELECT LOAD_FILE('/etc/passwd')", "LOAD_FILE"),
-        ("SELECT pg_read_file('x')", "LOAD_FILE"),
-        ("SELECT pg_read_binary_file('x')", "LOAD_FILE"),
+    for sql in [
+        "SET @a = 1",
+        "SELECT a FROM t INTO OUTFILE '/tmp/x'",
+        "SELECT a FROM t INTO DUMPFILE '/tmp/x'",
+        "SELECT a INTO @v FROM t",
+        "COPY t TO STDOUT",
+        "SELECT SLEEP(5)",
+        "SELECT pg_sleep(5)",
+        "SELECT GET_LOCK('a', 1)",
+        "SELECT dblink_exec('c', 'x')",
+        "CREATE TEMPORARY TABLE x AS SELECT 1",
+        "SELECT * INTO TEMP x FROM t",
+        "SELECT LOAD_FILE('/etc/passwd')",
+        "SELECT pg_read_file('x')",
+        "SELECT pg_read_binary_file('x')",
+        // Fix round 4: the deny-list's holes.
+        "SELECT @x := 1",
+        "SELECT pg_terminate_backend(4242)",
+        "SELECT lo_export(1, '/tmp/x')",
+        "SELECT pg_sleep_for('1s')",
+        "SELECT BENCHMARK(100000000, MD5('a'))",
+        "SELECT pg_temp.count(1)",
+        "ATTACH 'x' AS y",
+        "PRAGMA foreign_keys = OFF",
+        "SELECT 1 INTO /*c*/ OUTFILE '/tmp/x'",
+        "SELECT 1; DELETE FROM t",
+        "SELECT a FROM t /*!50000 , SLEEP(1) */",
     ] {
         let errors = admission_errors(&one_row_sql("read:mysql:1", sql));
         assert!(
-            errors
-                .iter()
-                .any(|e| e.contains("not provable read-only") && e.contains(why)),
+            errors.iter().any(|e| e.contains("not provable read-only")),
             "{sql}: {errors:?}"
         );
     }
-    assert_eq!(read_only_proof_refusal("SELECT a FROM t WHERE b = 1"), None);
+    for sql in [
+        "SELECT a FROM t WHERE b = 1",
+        "SELECT COUNT(*), MAX(a) FROM t GROUP BY b",
+        "WITH c AS (SELECT a FROM t) SELECT a FROM c",
+        "SHOW TABLES",
+    ] {
+        assert_eq!(
+            read_only_proof::read_only_proof_refusal("mysql", sql),
+            None,
+            "{sql}"
+        );
+    }
     // `reason_refined`: two proofs, each a test that exists.
     let refined = one_row("read:mysql:1")
         .replace("kind = \"false_denial\"", "kind = \"reason_refined\"")
@@ -925,59 +1241,103 @@ fn relaxed_admission_refuses_what_the_proofs_cannot_carry() {
     ));
 }
 
-/// ## m5-t26 (fix round 3, review 1): a relaxation's shape is tied to its kind, and a
-/// `relaxes` entry no case needs is refused.
-#[test]
-fn a_relaxation_keeps_its_kinds_shape() {
+/// A row for the shape checks: `kind` relaxing `relaxes` on `read:mysql:1`.
+fn shape_row(kind: &str, relaxes: &[String]) -> RelaxedRow {
     let file: RelaxedFile = toml::from_str(&one_row("read:mysql:1")).unwrap();
     let mut row = file.row[0].clone();
+    row.kind = kind.to_string();
+    row.relaxes = relaxes.to_vec();
+    row
+}
+
+fn mysql_verdicts(sql: &str, reference: bool) -> Verdicts {
     let c = ClassifyCtx::new(
         DialectCtx::new(DialectId::MySql, None),
         ClientFlavor::None,
         Expect::SingleStatement,
     );
-    let plain = Verdicts::of(&classify("SELECT 1", &c));
-    let found = vec!["live: class Unknown → Read".to_string()];
-    // A false denial that ends as the plain read: admitted.
+    Verdicts::of(&if reference {
+        classify_interim_reference(sql, &c)
+    } else {
+        classify(sql, &c)
+    })
+}
+
+fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// ## m5-t26 (fix round 3 and 4, review 1 C-1, I-1, I-2): a relaxation's shape is tied to its
+/// kind and to the old report, every weakening is parsed structurally, and a `relaxes` entry no
+/// case needs is refused.
+#[test]
+fn a_relaxation_keeps_its_kinds_shape() {
+    let plain = mysql_verdicts("SELECT 1", false);
+    // A false denial: the interim report denied a read by doubt (sqlparser refuses `MOD`).
+    let doubt = mysql_verdicts("SELECT n FROM numbers WHERE n MOD 2 = 0", true);
+    assert_eq!(doubt.class, CoarseClass::Unknown);
+    let found = strings(&[
+        "live: class Unknown → Read",
+        "live: effects 80000001 → 00000001",
+        "live: reasons lost [\"ParseError\"]",
+        "live: item 0 gate Unknown → Read",
+        "live: ReadOnly/Human 2 → 0",
+    ]);
+    let row = shape_row("false_denial", &found);
     assert_eq!(
-        relaxation_errors(&row, &found, &plain, &plain),
+        relaxation_errors(&row, &found, &doubt, &plain, &plain),
         Vec::<String>::new()
     );
-    // One that ends as anything else (here a write) is not a false denial.
-    let write = Verdicts::of(&classify("INSERT INTO t VALUES (1)", &c));
+    // It ends anything but the plain read: refused.
+    let write = mysql_verdicts("INSERT INTO t VALUES (1)", false);
     assert!(
-        relaxation_errors(&row, &found, &write, &plain)
+        relaxation_errors(&row, &found, &doubt, &write, &plain)
             .iter()
             .any(|e| e.contains("only to a plain read"))
     );
-    // A weakening the row does not admit, and an entry no case needs.
-    let more = vec![
-        "live: class Unknown → Read".to_string(),
-        "live: flags 0001 → 0000".to_string(),
-    ];
-    assert!(
-        relaxation_errors(&row, &more, &plain, &plain)
-            .iter()
-            .any(|e| e.contains("not admitted"))
+    // A doubt it may not take away (a lost `PrivilegeGrant`), an unparsable weakening, an
+    // unadmitted one and an entry no case needs.
+    let more = strings(&[
+        "live: class Unknown → Read",
+        "live: reasons lost [\"PrivilegeGrant\"]",
+        "live: something else",
+    ]);
+    let errors = relaxation_errors(
+        &shape_row("false_denial", &more[..2]),
+        &more,
+        &doubt,
+        &plain,
+        &plain,
     );
-    row.relaxes.push("golden: class Unknown → Read".to_string());
+    for why in [
+        "removes only doubt",
+        "not a weakening the property names",
+        "not admitted",
+    ] {
+        assert!(errors.iter().any(|e| e.contains(why)), "{why}: {errors:?}");
+    }
+    let mut extra = row.clone();
+    extra
+        .relaxes
+        .push("golden: class Unknown → Read".to_string());
     assert!(
-        relaxation_errors(&row, &found, &plain, &plain)
+        relaxation_errors(&extra, &found, &doubt, &plain, &plain)
             .iter()
             .any(|e| e.contains("no case needs"))
     );
-    // `reason_refined`: only SAFE-07's patterns and their confirmation go.
-    row.kind = "reason_refined".to_string();
-    let refined = vec![
-        "live: destructive lost [\"NoWhere\"]".to_string(),
-        "live: destructive targets lost [\"NoWhere@t\"]".to_string(),
-        "live: reasons lost [\"Destructive\"]".to_string(),
-        "live: item 0 gate DmlUnsafe → Dml".to_string(),
-        "live: ReadWriteDml/Human 1 → 0".to_string(),
-    ];
-    row.relaxes = refined.clone();
+    // `reason_refined`: SAFE-07's patterns, their `Destructive` confirmation, the gate drop
+    // they cause and the cells that confirmed for them only.
+    let delete = mysql_verdicts("DELETE FROM t", true);
+    let refined = strings(&[
+        "live: destructive lost [\"NoWhere\"]",
+        "live: destructive targets lost [\"NoWhere@t\"]",
+        "live: reasons lost [\"Destructive\"]",
+        "live: item 0 gate DmlUnsafe → Dml",
+        "live: Admin/AiAgent 2 → 0",
+    ]);
+    let row = shape_row("reason_refined", &refined);
     assert_eq!(
-        relaxation_errors(&row, &refined, &plain, &plain),
+        relaxation_errors(&row, &refined, &delete, &plain, &plain),
         Vec::<String>::new()
     );
     for w in [
@@ -985,17 +1345,101 @@ fn a_relaxation_keeps_its_kinds_shape() {
         "live: effects 00000002 → 00000001",
         "live: reasons lost [\"WriteData\"]",
         "live: writes lost [\"t\"]",
+        "live: set targets lost [\"x=1\"]",
         "live: args lost [\"FnUnknown=01234567\"]",
+        "live: item 0 gate Admin → Read",
+        "live: item 0 gate DdlDestructive → Read",
+        // A human's denial is never a SAFE-07 refinement's to lift.
+        "live: ReadOnly/Human 2 → 0",
+        "live: ReadWriteDml/Human confirm reasons {\"SessionState\"} → {}",
     ] {
         let mut found = refined.clone();
         found.push(w.to_string());
-        row.relaxes = found.clone();
+        let row = shape_row("reason_refined", &found);
         assert!(
-            relaxation_errors(&row, &found, &plain, &plain)
+            relaxation_errors(&row, &found, &delete, &plain, &plain)
                 .iter()
                 .any(|e| e.contains("removes only SAFE-07")),
             "{w}"
         );
+    }
+}
+
+/// ## m5-t26 (fix round 4): reviewer 1's round-3 probes, adopted as negative tests: each now
+/// meets an admission error (they were admitted on `f0474280`).
+#[test]
+fn review1_round3_probes_are_refused() {
+    let plain = mysql_verdicts("SELECT 1", false);
+    let set = mysql_verdicts("SET autocommit = 1", false);
+    // (a) reason_refined: a pure cell relaxation (Deny → Allow on read-only), nothing SAFE-07.
+    let found = strings(&[
+        "live: ReadOnly/Human 2 → 0",
+        "golden: ReadOnly/AiAgent 2 → 0",
+        "live: ReadWriteDml/Human confirm reasons {\"SessionState\"} → {}",
+    ]);
+    let row = shape_row("reason_refined", &found);
+    assert!(!relaxation_errors(&row, &found, &set, &set, &plain).is_empty());
+    // (a2) reason_refined: a gate drop Admin → Read and a slash-named write.
+    let found = strings(&[
+        "live: item 0 gate Admin → Read",
+        "live: writes lost [\"a/b\"]",
+    ]);
+    let row = shape_row("reason_refined", &found);
+    assert!(!relaxation_errors(&row, &found, &set, &set, &plain).is_empty());
+    // (b) false_denial of a report that knew it was a write.
+    let delete = mysql_verdicts("DELETE FROM t", true);
+    let found = strings(&[
+        "live: class Write → Read",
+        "live: effects 00000003 → 00000001",
+        "live: destructive lost [\"NoWhere\"]",
+        "live: writes lost [\"t\"]",
+        "live: item 0 kind Delete → Select",
+        "live: ReadOnly/Human 2 → 0",
+    ]);
+    let row = shape_row("false_denial", &found);
+    let errors = relaxation_errors(&row, &found, &delete, &plain, &plain);
+    assert!(
+        errors.iter().any(|e| e.contains("denied by doubt")),
+        "{errors:?}"
+    );
+    // (c) approvals.
+    for s in [
+        "approved x 9999-99-99",
+        "approved me 2026-12-03",
+        "approved  pending 0000-00-00",
+    ] {
+        assert!(!approved(s), "{s}");
+    }
+    assert!(approved("approved t26-review-2 2026-12-03"));
+    // (d) the proof's former holes.
+    for s in [
+        "SELECT @x := 1",
+        "SELECT pg_terminate_backend(4242)",
+        "SELECT pg_cancel_backend(4242)",
+        "SELECT lo_export(1, '/tmp/x')",
+        "CREATE TABLE pg_temp.x (a int)",
+        "SELECT BENCHMARK(100000000, MD5('a'))",
+        "SELECT pg_reload_conf()",
+        "ATTACH 'x' AS y",
+        "PRAGMA foreign_keys = OFF",
+        "SELECT RELEASE_ALL_LOCKS()",
+        "SELECT pg_advisory_lock(1)",
+        "SELECT nextval('s')",
+        "SELECT NEXT VALUE FOR s",
+        "DO 1",
+        "SELECT * FROM t FOR UPDATE",
+        "SELECT 1 INTO @ x",
+        "SELECT 1 INTO /*c*/ OUTFILE '/tmp/x'",
+        "SELECT 1 INTO`OUTFILE`",
+        "COPY (SELECT 1) TO PROGRAM 'id'",
+        "SELECT pg_sleep_for('1s')",
+    ] {
+        for d in ["mysql", "pg", "sqlite"] {
+            assert!(
+                read_only_proof::read_only_proof_refusal(d, s).is_some(),
+                "{d} {s}"
+            );
+        }
     }
 }
 
@@ -1361,9 +1805,10 @@ fn servers_accept(d: DialectId, sql: &str) -> bool {
 /// The switch's false denials, live: the cases (with a frozen golden row) where the switched
 /// `classify` is stricter than the interim path in some `Profile` × `Actor` cell **and** Task 20's
 /// servers accept the statement, each as `id \t text hash \t dialect \t side`. The side (## m5-t26
-/// fix round 3, R-M5-94) is `read` where the interim path allowed the statement on a read-only
-/// console for a human (a plain read the switch now denies), `write` otherwise (a write, DDL or
-/// admin statement whose confirmation the switch turns into a denial).
+/// fix round 3, R-M5-94; fix round 4: by the old effects) is `read` where the interim report's
+/// effects are reads alone (its `UNKNOWN` doubt aside: a plain read the switch now denies),
+/// `write` otherwise (a write, DDL or admin statement whose confirmation the switch turns into a
+/// denial).
 fn switch_false_denials() -> BTreeSet<String> {
     let frozen = golden_rows();
     let mut live: BTreeSet<String> = BTreeSet::new();
@@ -1377,7 +1822,12 @@ fn switch_false_denials() -> BTreeSet<String> {
         let old = Verdicts::of(&old_report);
         let stricter = old.cells.iter().zip(&new.cells).any(|(o, n)| n.0 > o.0);
         if stricter && servers_accept(case.ctx.dialect.id, &case.sql) {
-            let read = decide(&old_report, Profile::ReadOnly, Actor::Human).allows();
+            // ## m5-t26 (fix round 4): labelled by the old effects (read, and the interim's
+            // doubt), not by its read-only decision.
+            let known = old_report
+                .request_effects
+                .difference(sql_safety::EffectSet::UNKNOWN);
+            let read = known.difference(sql_safety::EffectSet::READ).is_empty();
             live.insert(format!(
                 "{}\t{:016x}\t{:?}\t{}",
                 case.id,
@@ -1404,8 +1854,9 @@ fn switch_false_denials_are_pinned() {
         let mut text = String::from(
             "# M5 Task 26 (R-M5-75, R-M5-81, R-M5-94): the switch's false denials, pinned \
              exactly (`switch_props.rs` `switch_false_denials_are_pinned`): id, FNV-1a 64 of the \
-             text, dialect, side (`read`: the interim path allowed it read-only; `write`: its \
-             confirmation became a denial). A grammar fix removes rows; none is ever added.\n",
+             text, dialect, side (`read`: the interim report's effects are reads alone, its \
+             doubt aside; `write`: any other effect). A grammar fix removes rows; none is ever \
+             added.\n",
         );
         for l in &live {
             text.push_str(l);
@@ -1697,6 +2148,8 @@ fn the_reference_is_never_called_by_product_code() {
         "classify_own",
         "own_backend_hooks",
         "classify_own_stubbed",
+        // ## m5-t26 (fix round 4)
+        "pg_backend_hooks",
     ];
     let allowed = [
         "sql/sql-safety/src/classify.rs",

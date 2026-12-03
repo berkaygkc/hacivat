@@ -2692,3 +2692,62 @@ for the guard rails below.
   - `no_read_false_denials_remain` (ignored) is the merge gate. T26 merges after Task 16c and
     Task 16d, once the read rows are gone or each remaining one is on the PO list. The grammar
     work is Task 16d's, not this task's.
+
+### Fix round 4 (review 1's re-review of `f0474280`; ruling R-M5-95)
+
+The classifier stayed never weaker (0 over 160k mutations and the probe battery). Every change
+below tightens the `relaxed.toml` shape check, and every round-3 probe is now a negative test
+(`review1_round3_probes_are_refused`).
+
+- **C-1: a `false_denial` relaxes only a report that denied by doubt.**
+  - The old report must have effects ⊆ `READ|UNKNOWN`, no destructive pattern, no written
+    object, and every item kind one of `Select`, `Show`, `Values`, `Table`,
+    `Explain{analyze:false}`, `Pragma` (a read one, by its effects) or `Other` (a statement no
+    parser read).
+  - Admitted weakenings only:
+    - class `Unknown` → `Read`;
+    - effects that lose only `UNKNOWN`;
+    - reasons (and their arguments) that lose only doubt codes (`ParseError`,
+      `ParserDisagreement`, `EffectsUnknown`, `LexError`, `MultiStatement`, `TooComplex`);
+    - gate `Unknown` → `Read`;
+    - kind changes within the read kinds;
+    - the decision cells these cause.
+  - The new report must still be the plain read.
+- **I-1, I-2: weakenings are parsed structurally** (`parse_weakening` → `Weakening`). No
+  substring test is left; an unparsable entry is refused. A `reason_refined` row may take away:
+  - destructive patterns and their targets, and the `Destructive` reason;
+  - gate `DdlDestructive` → `DdlOther` or `DmlUnsafe` → `Dml`, nothing else;
+  - `Confirm` reasons whose difference ⊆ {`Destructive`};
+  - Confirm → Allow only where the old confirmation was SAFE-07's alone;
+  - Deny → less only for `AiAgent`, when a removed pattern's kind is `denied_for_ai`.
+  - `weaker()` now also compares `SET` targets (`name=value`; a target two readings disagree
+    on is unread, `name=?`, never more permissive).
+- **M-1: append only ids new to their corpus.** A missing id is appended only when it is a
+  `t20:` content id or a positional id (`read:<engine>:<n>`, `seed:<n>:<set>`) above its
+  corpus's highest frozen position. Any other missing id (a named SAFE-06, `known_gaps.toml`
+  or repeated-id row, or a lower position) was deleted from the golden and is refused
+  (`append_missing`, `the_golden_writer_refuses_a_deleted_frozen_row`, the delete-and-regenerate
+  tamper).
+- **M-2: the Docker proof is an allow-shape** (`tests/support/read_only_proof.rs`, shared by the
+  admission and `docker_m5_bypass.rs`). The statement is read with our lexer, so comments and
+  hints are dropped. It must be one lone `SELECT`/`WITH`/`VALUES`/`TABLE`/`SHOW` with:
+  - no `:=`, no `INTO`, `FOR`, `SET`, `LOCK` or `PROCEDURE`, no executable comment;
+  - every call (a name before `(`) on the read-safe list (`ABS` … `UPPER`), or a structural
+    keyword;
+  - no qualified call.
+  The probes' holes are refused: `@x :=`, `pg_terminate_backend`, `lo_export`,
+  `pg_sleep_for`, `BENCHMARK`, `pg_temp.x`, `ATTACH`, `PRAGMA` writes, `INTO /*c*/ OUTFILE`,
+  `NEXT VALUE FOR`, `FOR UPDATE`.
+- **M-3, R-M5-95:** `approved <who> <YYYY-MM-DD>` holds only for a reviewer of `REVIEWERS` in
+  `switch_props.rs` (`t26-review-2` now; the PO and the gate's named second reviewers are added
+  by their rulings) and a real calendar date that is not in the future. Unknown names fail.
+- **Side column:** labelled by the interim report's effects (`read`: reads alone, its `UNKNOWN`
+  doubt aside; `write`: any other effect), not by its read-only decision. Counts on this branch
+  before T16c:
+
+  | Side | MySQL | MariaDB | SQLite |
+  |---|---|---|---|
+  | read | 39 | 45 | 16 |
+  | write | 49 | 31 | 11 |
+
+- **Nit:** the guard scan also forbids `pg_backend_hooks` in product code.
