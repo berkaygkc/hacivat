@@ -18,6 +18,9 @@
     reason = "RawError is a fixed interface; one per failed call"
 )]
 
+// ## m5-sec1: the client character set the server lexes in.
+#[doc(hidden)]
+pub mod charset;
 mod connect;
 // ## m2b-t01-interfaces: Task 13 fills it.
 mod exec;
@@ -38,7 +41,7 @@ use hacivat_proto::DbmsKind;
 #[doc(hidden)]
 pub use connect::{
     MySqlConn, connect_conn, opts_for, opts_for_forwarded, plaintext_fallback_allowed, raw_error,
-    trail_events,
+    setup_in_run_order, trail_events,
 };
 #[doc(hidden)]
 pub use probe::{probe_warnings, server_version_text, user_databases};

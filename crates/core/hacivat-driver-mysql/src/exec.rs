@@ -277,11 +277,13 @@ fn undecodable() -> mysql_async::Error {
 
 /// Reads every result set of `result`: the last set with columns gives `columns` and `rows`.
 /// `binary`: the rows come in the binary protocol, so each set's column types are checked
-/// before any row of it is read.
+/// before any row of it is read. ## m5-sec1: `foreign` is set when a result set's text came in
+/// a character set that is not UTF-8 (or not known).
 async fn drain<P: WireProtocol>(
     mut result: QueryResult<'_, 'static, P>,
     keep: Keep,
     binary: bool,
+    foreign: &mut bool,
 ) -> Result<ExecSummary, mysql_async::Error> {
     let mut s = ExecSummary::default();
     loop {
@@ -294,6 +296,10 @@ async fn drain<P: WireProtocol>(
             return Err(undecodable());
         }
         if let Some(columns) = result.columns().filter(|c| !c.is_empty()) {
+            // ## m5-sec1: text in another character set is never read as UTF-8 (`execute`
+            // refuses the summary).
+            *foreign |=
+                crate::decode::columns_charset(&columns) != crate::decode::ResultCharset::Utf8;
             s.columns = columns.iter().map(|c| c.name_str().into_owned()).collect();
             s.rows.clear();
             s.row_count = 0;
@@ -315,14 +321,23 @@ async fn drain<P: WireProtocol>(
     Ok(s)
 }
 
-async fn text(conn: &mut Conn, sql: &str, keep: Keep) -> Result<ExecSummary, mysql_async::Error> {
+async fn text(
+    conn: &mut Conn,
+    sql: &str,
+    keep: Keep,
+    foreign: &mut bool,
+) -> Result<ExecSummary, mysql_async::Error> {
     let result = conn.query_iter(sql).await?;
-    drain(result, keep, false).await
+    drain(result, keep, false, foreign).await
 }
 
-async fn prepared(conn: &mut Conn, sql: &str) -> Result<ExecSummary, mysql_async::Error> {
+async fn prepared(
+    conn: &mut Conn,
+    sql: &str,
+    foreign: &mut bool,
+) -> Result<ExecSummary, mysql_async::Error> {
     let result = conn.exec_iter(sql, ()).await?;
-    drain(result, Keep::Count, true).await
+    drain(result, Keep::Count, true, foreign).await
 }
 
 fn is_unsupported_ps(e: &mysql_async::Error) -> bool {
@@ -361,27 +376,45 @@ async fn settle<T>(
     ran
 }
 
-/// Runs one user statement (HV-EXEC-05).
+/// Runs one user statement (HV-EXEC-05). ## m5-sec1: `unverified` is the connection's
+/// client-character-set flag (`crate::charset`): checked before anything is sent, set before
+/// text that may change it goes out over `COM_QUERY`.
 pub(crate) async fn execute(
     conn: &mut Conn,
     read_only: bool,
     tx: &mut TxStatus,
+    unverified: &mut bool,
     sql: &str,
     opts: ExecOpts,
 ) -> Result<ExecSummary, RawError> {
-    let ran = match opts.protocol {
-        Protocol::Simple => text(conn, sql, Keep::Text(opts.max_rows)).await,
+    let route = match opts.protocol {
+        Protocol::Simple => ExtendedRoute::Text,
+        Protocol::Extended => extended_route(sql, read_only),
+    };
+    if route != ExtendedRoute::Refused {
+        let checked = crate::charset::ensure(conn, unverified).await;
+        settle(conn, tx, checked).await.map_err(|e| raw_error(&e))?;
+    }
+    let mut foreign = false;
+    let ran = match (opts.protocol, route) {
+        (Protocol::Simple, _) => {
+            *unverified |= crate::charset::may_change(sql);
+            text(conn, sql, Keep::Text(opts.max_rows), &mut foreign).await
+        }
         // ## m2b-fix-f2: a `SET` is never prepared (see `extended_route`).
-        Protocol::Extended => match extended_route(sql, read_only) {
-            ExtendedRoute::Text => text(conn, sql, Keep::Count).await,
-            // Nothing was sent, so the status stays as it was.
-            ExtendedRoute::Refused => {
-                return Err(RawError {
-                    kind: RawErrorKind::Unsupported,
-                    server: None,
-                });
-            }
-            ExtendedRoute::Prepared => match prepared(conn, sql).await {
+        (Protocol::Extended, ExtendedRoute::Text) => {
+            *unverified |= crate::charset::may_change(sql);
+            text(conn, sql, Keep::Count, &mut foreign).await
+        }
+        // Nothing was sent, so the status stays as it was.
+        (Protocol::Extended, ExtendedRoute::Refused) => {
+            return Err(RawError {
+                kind: RawErrorKind::Unsupported,
+                server: None,
+            });
+        }
+        (Protocol::Extended, ExtendedRoute::Prepared) => {
+            match prepared(conn, sql, &mut foreign).await {
                 // The refused prepare changed nothing, so the status stays as it was.
                 Err(e) if is_unsupported_ps(&e) && read_only => {
                     return Err(RawError {
@@ -389,20 +422,47 @@ pub(crate) async fn execute(
                         server: None,
                     });
                 }
-                Err(e) if is_unsupported_ps(&e) => text(conn, sql, Keep::Count).await,
+                Err(e) if is_unsupported_ps(&e) => {
+                    *unverified |= crate::charset::may_change(sql);
+                    text(conn, sql, Keep::Count, &mut foreign).await
+                }
                 other => other,
-            },
-        },
+            }
+        }
     };
-    let mut summary = settle(conn, tx, ran).await.map_err(|e| raw_error(&e))?;
+    let ran = settle(conn, tx, ran).await;
+    // ## m5-sec1: a `CALL` may leave a routine's `SET NAMES` in `character_set_results`; a
+    // result in another character set shows such a change. Either way the next send checks.
+    // Text in another character set is never returned as UTF-8 text: the summary is refused
+    // (the statement ran; nothing of its rows is shown misread).
+    if foreign || command_tag(sql).as_deref() == Some("CALL") {
+        *unverified = true;
+    }
+    let mut summary = ran.map_err(|e| raw_error(&e))?;
+    if foreign {
+        return Err(RawError {
+            kind: RawErrorKind::Unsupported,
+            server: None,
+        });
+    }
     summary.rows_affected = conn.last_ok_packet().map(|ok| ok.affected_rows());
     summary.command_tag = command_tag(sql);
     summary.tx = *tx;
     Ok(summary)
 }
 
-/// Runs trusted control text with `COM_QUERY`, every result dropped.
-pub(crate) async fn batch(conn: &mut Conn, tx: &mut TxStatus, sql: &str) -> Result<(), RawError> {
+/// Runs trusted control text with `COM_QUERY`, every result dropped. ## m5-sec1: the client
+/// character set is checked first; text that may change it leaves it unverified
+/// (`crate::charset`).
+pub(crate) async fn batch(
+    conn: &mut Conn,
+    tx: &mut TxStatus,
+    unverified: &mut bool,
+    sql: &str,
+) -> Result<(), RawError> {
+    let checked = crate::charset::ensure(conn, unverified).await;
+    settle(conn, tx, checked).await.map_err(|e| raw_error(&e))?;
+    *unverified |= crate::charset::may_change(sql);
     let ran = conn.query_drop(sql).await;
     settle(conn, tx, ran).await.map_err(|e| raw_error(&e))
 }

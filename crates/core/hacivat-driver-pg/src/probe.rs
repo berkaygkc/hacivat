@@ -428,7 +428,11 @@ impl RawConn for PgConn {
             self.statements_allowed()?;
             // ## m3a-t22-typed-readonly: beside a suspended query, its notices stay its own.
             let held = self.hold_query_notices();
-            let r = self.exec().execute(sql, opts).await;
+            // ## m5-sec1: the server must read the text as Hacivat did.
+            let r = match self.exec().pin_encoding(sql).await {
+                Ok(()) => self.exec().execute(sql, opts).await,
+                Err(e) => Err(e),
+            };
             restore_notices(&self.notices, held);
             self.drop_if_broken();
             r
@@ -441,7 +445,11 @@ impl RawConn for PgConn {
             self.statements_allowed()?;
             // ## m3a-t22-typed-readonly
             let held = self.hold_query_notices();
-            let r = self.exec().batch(sql).await;
+            // ## m5-sec1
+            let r = match self.exec().pin_encoding(sql).await {
+                Ok(()) => self.exec().batch(sql).await,
+                Err(e) => Err(e),
+            };
             restore_notices(&self.notices, held);
             self.drop_if_broken();
             r

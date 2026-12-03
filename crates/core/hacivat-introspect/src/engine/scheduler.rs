@@ -1450,7 +1450,10 @@ impl Actor {
             // A pass of it under way (a first load, or a re-read of a loaded namespace) began
             // before the change: its result is published stale too.
             let running = self.running.values().any(|r| r.job.work.ns() == Some(&ns));
-            if running || matches!(state, LoadState::Loading { .. }) {
+            // ## m5-ci-9: so is a merge the mass-deletion guard holds (read before the
+            // change); confirmed later, it would otherwise publish the namespace fresh.
+            let held = self.pending.contains_key(&ns);
+            if running || held || matches!(state, LoadState::Loading { .. }) {
                 self.stale_on_publish.insert(ns.clone());
             }
             if let Some(c) = stale(key, state) {

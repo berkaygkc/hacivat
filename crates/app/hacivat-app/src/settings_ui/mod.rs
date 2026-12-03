@@ -15,6 +15,11 @@ pub mod metadata;
 pub mod time_zone;
 // ## m4b-t16-attach (named line): Settings › Script libraries (M4b Task 16).
 pub mod scripts;
+// ## m5-t42-settings: Settings › Completion, Formatting and Lint (M5 Task 42).
+pub mod completion;
+pub mod formatting;
+pub mod lint;
+pub mod select_rows;
 
 use std::rc::Rc;
 
@@ -133,6 +138,10 @@ pub struct SettingsPage {
     time_zone: time_zone::TimeZoneControl,
     // ## m4b-t16-attach (named line)
     scripts: Entity<scripts::ScriptsSection>,
+    // ## m5-t42-settings
+    completion: completion::CompletionControls,
+    format: formatting::FormatControls,
+    selects: select_rows::SelectRows,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -203,6 +212,10 @@ impl SettingsPage {
         let time_zone = time_zone::TimeZoneControl::new(cx);
         // ## m4b-t16-attach (named line)
         let scripts = cx.new(scripts::ScriptsSection::new);
+        // ## m5-t42-settings
+        let completion = completion::CompletionControls::new(window, cx);
+        let format = formatting::FormatControls::new(window, cx);
+        let selects = select_rows::SelectRows::new(cx);
         Self {
             search,
             query: String::new(),
@@ -220,6 +233,10 @@ impl SettingsPage {
             time_zone,
             // ## m4b-t16-attach (named line)
             scripts,
+            // ## m5-t42-settings
+            completion,
+            format,
+            selects,
             _subscriptions: vec![
                 subscription,
                 limit_events,
@@ -384,9 +401,12 @@ impl SettingsPage {
             return all.iter().map(|r| r.key).collect();
         };
         if self.query.trim().is_empty() {
+            // ## m5-t42-settings: the Formatting rows behind "N more options" wait for it.
+            let more = self.format.more;
             return all
                 .iter()
                 .filter(|r| row_section(r.key) == Some(self.section))
+                .filter(|r| more || !formatting::ADVANCED.contains(&r.key))
                 .map(|r| r.key)
                 .collect();
         }
@@ -465,7 +485,8 @@ impl SettingsPage {
         let t = theme.tokens;
         let c = &t.colors;
         let key = row.key;
-        let title = tr(cx, row.title, NoArgs);
+        // ## m5-t42-settings: a lint rule's title is its message's `.title`.
+        let title = rows::title_of(cx, row);
         // ## m3b-t42-settings: the largest-value row is a field and a unit; every other row a
         // Segmented. While searching, a row names its section after the control.
         let mut line = div()
@@ -483,6 +504,29 @@ impl SettingsPage {
             // ## m4-t27-refresh-ui (named lines): the Metadata section's selects, fields and
             // button.
             line = line.children(controls);
+        // ## m5-t42-settings: the alias field, the clear button, the line width field, the
+        // names' fixed value; a lint rule the project file sets shows its value, no choices.
+        } else if let Some(control) = self.completion.control(key, cx) {
+            line = line.child(control);
+        } else if let Some(control) = self.format.control(key, theme, cx) {
+            line = line.child(control);
+        } else if let Some((p, level)) = lint::rule_id(key)
+            .and_then(|id| lint::project(cx).and_then(|p| Some((p, lint::project_level(p, id)?))))
+        {
+            // ## m5-t42 fix round 1 (I1): a wrapping paragraph (the Turkish text was cut).
+            line = line.child(
+                div().w_full().child(
+                    paragraph(
+                        lint::set_in_text(p, level, cx),
+                        TextSource::Fluent,
+                        t.type_ramp.body,
+                        c.text_2.to_hsla(),
+                    )
+                    .id(format!("settings-lint-set-in-{key}")),
+                ),
+            );
+        } else if let Some(control) = self.selects.control(key) {
+            line = line.child(control);
         } else {
             line = line.child(segmented_row(key, settings, cx));
         }
@@ -507,6 +551,31 @@ impl SettingsPage {
             .min_w_0()
             .gap(px(t.spacing.xs))
             .child(line);
+        // ## m5-t42 fix round 1 (I1): a lint rule's id (mono, `text-3`; users type it in
+        // suppression comments) and the fix it offers, under its choices as wrapping paragraphs:
+        // in the 200 px title column the longer ids were cut.
+        if let Some(id) = lint::rule_id(key) {
+            control = control.child(
+                paragraph(
+                    SharedString::new_static(id),
+                    TextSource::Data,
+                    t.type_ramp.mono_micro,
+                    c.text_3.to_hsla(),
+                )
+                .id(format!("settings-lint-id-{key}")),
+            );
+            if let Some(fix) = lint::fix_label(id) {
+                control = control.child(
+                    paragraph(
+                        tr(cx, fix, NoArgs),
+                        TextSource::Fluent,
+                        t.type_ramp.caption,
+                        c.text_2.to_hsla(),
+                    )
+                    .id(format!("settings-lint-fix-{key}")),
+                );
+            }
+        }
         match key {
             REGIONAL_FORMAT => {
                 control = control.child(self.regional_preview(theme, cx));
@@ -569,6 +638,23 @@ impl SettingsPage {
                     );
                 }
             }
+            // ## m5-t42-settings: notes with variables, and the fields' "not saved" notes.
+            completion::AUTO_POPUP => {
+                control = control.child(
+                    paragraph(
+                        completion::auto_popup_note(cx),
+                        TextSource::Fluent,
+                        t.type_ramp.caption,
+                        c.text_2.to_hsla(),
+                    )
+                    .id("settings-row-note-completion.auto_popup"),
+                );
+            }
+            completion::CUSTOM_ALIASES => {
+                if let Some(error) = self.completion.error_text(cx) {
+                    control = control.child(info_note(error, "settings-compl-custom-error", theme));
+                }
+            }
             _ => {}
         }
         if let Some(note) = rows::row_note(key) {
@@ -601,7 +687,8 @@ impl SettingsPage {
                     .w(px(TITLE_COLUMN_PX))
                     .min_h(px(t.spacing.field_height))
                     .flex()
-                    .items_center()
+                    .flex_col()
+                    .justify_center()
                     .child(
                         paragraph(
                             title,
@@ -613,6 +700,40 @@ impl SettingsPage {
                     ),
             )
             .child(control)
+    }
+
+    // ## m5-t42-settings
+    /// "N more options" / "Fewer options": shows or hides the Formatting rows behind it. Hiding
+    /// them moves the focus to the button, so the keyboard never rests on a control that went
+    /// away.
+    fn more_button(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme.tokens;
+        let more = self.format.more;
+        let focus = self.format.more_focus.clone();
+        div()
+            .flex()
+            .flex_row()
+            .pl(px(t.spacing.xl))
+            .py(px(t.spacing.sm))
+            .child(
+                div()
+                    .debug_selector(|| "settings-fmt-more".to_string())
+                    .flex_none()
+                    .child(
+                        Button::new("settings-fmt-more", formatting::more_label(more, cx))
+                            .kind(ButtonKind::Ghost)
+                            .expanded(more)
+                            .focus_handle(focus.clone())
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.format.more = !this.format.more;
+                                if !this.format.more {
+                                    window.focus(&focus, cx);
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .into_any_element()
     }
 
     // ## m3b-t42-settings
@@ -744,6 +865,84 @@ fn clamp_note(clamped: Clamped, theme: &Theme, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+// ## m5-t42-settings
+/// A note under a row's control with the info glyph (as the clamp note).
+fn info_note(text: SharedString, id: &'static str, theme: &Theme) -> AnyElement {
+    let t = theme.tokens;
+    let ink = t.colors.text_2.to_hsla();
+    div()
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(px(t.spacing.sm))
+        .child(
+            div()
+                .flex_none()
+                .pt(px(2.0))
+                .child(Icon::new(IconName::Info).size(IconSize::Chrome).color(ink)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(paragraph(text, TextSource::Fluent, t.type_ramp.caption, ink).id(id)),
+        )
+        .into_any_element()
+}
+
+/// A caption line of the page (a group heading, the table's head, a footnote), indented as the
+/// rows.
+fn caption_line(text: SharedString, id: &'static str, strong: bool, theme: &Theme) -> Div {
+    let t = theme.tokens;
+    let (style, ink) = if strong {
+        (t.type_ramp.body_strong, t.colors.text_2)
+    } else {
+        (t.type_ramp.caption, t.colors.text_2)
+    };
+    div()
+        .pl(px(t.spacing.xl))
+        .pr(px(t.spacing.xl))
+        .pt(px(t.spacing.md))
+        .pb(px(t.spacing.xs))
+        .child(paragraph(text, TextSource::Fluent, style, ink.to_hsla()).id(id))
+}
+
+/// The Lint page's table head: Rule over the titles, Severity over the choices.
+fn lint_head(theme: &Theme, cx: &App) -> Div {
+    let t = theme.tokens;
+    let ink = t.colors.text_3.to_hsla();
+    let head = |id, element: &'static str| {
+        Label::new(
+            tr(cx, id, NoArgs),
+            TextSource::Fluent,
+            t.type_ramp.caption,
+            ink,
+        )
+        .id(element)
+    };
+    div()
+        .flex()
+        .flex_row()
+        .pl(px(t.spacing.xl))
+        .pr(px(t.spacing.xl))
+        .pb(px(t.spacing.xs))
+        .gap(px(t.spacing.xl))
+        .border_b_1()
+        .border_color(t.colors.seam_soft.to_hsla())
+        .child(
+            div()
+                .flex_none()
+                .w(px(TITLE_COLUMN_PX))
+                .child(head(ids::hv::SETTINGS_LINT_RULE, "settings-lint-head-rule")),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(head(ids::hv::SETTINGS_LINT_SEV, "settings-lint-head-sev")),
+        )
+}
+
 impl Focusable for SettingsPage {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.search.focus_handle(cx)
@@ -765,6 +964,13 @@ impl Render for SettingsPage {
         self.metadata.follow(&settings, cx);
         // ## m4-t32-shots (named exception; PO R-W5-14 a)
         self.time_zone.follow(&settings, cx);
+        // ## m5-t42-settings: the alias and width fields follow the saved values; the preview
+        // is asked for the options in effect while the Formatting page shows.
+        let section_page = self.query.trim().is_empty();
+        self.completion.follow(&settings, cx);
+        let preview_shown = section_page && self.section == Section::Formatting;
+        self.format.follow(&settings, preview_shown, cx);
+        self.selects.follow(&settings, cx);
         let keys = self.visible_keys(cx);
         let all = settings_rows();
         let mut list = div()
@@ -794,10 +1000,71 @@ impl Render for SettingsPage {
                     ),
             );
         }
-        for key in &keys {
-            if let Some(row) = all.iter().find(|r| r.key == *key) {
-                list = list.child(self.row(row, &settings, &theme, cx));
+        // ## m5-t42-settings: the Lint page's notice, table head, group headings and footnote;
+        // the Formatting page's "N more options" and its preview beside (or under) the rows.
+        let lint_page = section_page && self.section == Section::Lint;
+        if lint_page {
+            if let Some(p) = lint::project(cx) {
+                let notice = lint::project_notice(p, cx);
+                list = list.child(
+                    div()
+                        .px(px(t.spacing.xl))
+                        .pb(px(t.spacing.sm))
+                        .child(info_note(notice, "settings-lint-project", &theme)),
+                );
             }
+            list = list.child(lint_head(&theme, cx));
+        }
+        let mut rows_col = div().flex().flex_col();
+        for (i, key) in keys.iter().enumerate() {
+            if lint_page && let Some(heading) = lint::group_heading(&keys, i) {
+                rows_col = rows_col.child(caption_line(
+                    tr(cx, heading, NoArgs),
+                    heading.id,
+                    true,
+                    &theme,
+                ));
+            }
+            if let Some(row) = all.iter().find(|r| r.key == *key) {
+                rows_col = rows_col.child(self.row(row, &settings, &theme, cx));
+            }
+        }
+        if lint_page {
+            rows_col = rows_col.child(caption_line(
+                tr(cx, ids::hv::SETTINGS_LINT_SUPPRESS_NOTE, NoArgs),
+                "settings-lint-suppress-note",
+                false,
+                &theme,
+            ));
+        }
+        if preview_shown {
+            rows_col = rows_col.child(self.more_button(&theme, cx));
+            let preview = self
+                .format
+                .preview_panel(&settings.format, &theme, window, cx);
+            // ## m5-t42 fix round 1 (R-M5-91): one row that wraps. The options take at least
+            // `OPTIONS_MIN_PX` and grow; the preview keeps its width. When the page holds both,
+            // the preview is beside the options (1,440 px with the explorer); else the layout
+            // puts it under them. Decided by the layout of the page's own width, in the frame
+            // itself: no measuring frame, no flip.
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_start()
+                    .w_full()
+                    .child(
+                        rows_col
+                            .flex_grow(1.0)
+                            .flex_shrink(1.0)
+                            .flex_basis(px(formatting::OPTIONS_MIN_PX))
+                            .min_w_0(),
+                    )
+                    .child(preview),
+            );
+        } else {
+            list = list.child(rows_col.w_full());
         }
         // ## m4b-t16-attach (named exception): Script libraries is its own content; a search
         // also lists the libraries it finds (NOTES M4b surface 4), under the section's title.
@@ -1004,6 +1271,42 @@ pub mod fixtures {
         let page = open_page(cx)?;
         let p = page.read(cx);
         Some((p.section, p.query.clone()))
+    }
+
+    // ## m5-t42-settings
+    /// The label a Select row shows.
+    pub fn select_shown(key: &str, cx: &App) -> Option<String> {
+        let page = open_page(cx)?;
+        page.read(cx).selects.shown(key, cx).map(|s| s.to_string())
+    }
+
+    // ## m5-t42 fix round 1 (M4)
+    /// Makes every preview asked from now on fail as a panicking job does (`false`: as usual).
+    pub fn fail_previews(on: bool, cx: &mut App) {
+        cx.set_global(super::formatting::PreviewFault(on));
+    }
+
+    // ## m5-t42 fix round 2 (I3)
+    /// The preview's rows drawn last and the box's width in characters.
+    pub fn format_preview_rows(cx: &App) -> Option<(usize, usize)> {
+        let page = open_page(cx)?;
+        page.read(cx).format.drawn_rows()
+    }
+
+    /// Whether the preview for the options in effect failed.
+    pub fn preview_failed(cx: &App) -> bool {
+        open_page(cx).is_some_and(|p| p.read(cx).format.preview_failed())
+    }
+
+    /// Whether the "Clear completion history" question is open.
+    pub fn clear_question_open(cx: &App) -> bool {
+        super::completion::clear_question_open(cx)
+    }
+
+    /// The formatter preview's text, once one arrived.
+    pub fn format_preview(cx: &App) -> Option<String> {
+        let page = open_page(cx)?;
+        page.read(cx).format.preview_text().map(str::to_string)
     }
 
     /// Whether the largest-value row shows its clamp note.

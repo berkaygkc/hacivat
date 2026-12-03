@@ -300,3 +300,6 @@ impl Doc {
             .collect()
     }
 }
+
+// ## m5-t36: the analysis-host helpers.
+pub mod lang;

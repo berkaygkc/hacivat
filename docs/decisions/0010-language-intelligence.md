@@ -6345,6 +6345,229 @@ fail closed. The reviewer's probes are kept as `sql-sema/tests/review_fr1.rs`, 7
   `contexts` (re-run on every edit that changes an effect: `O(n + k)` fold and overlay builds,
   then every statement's `scopes` re-runs and backdates) on a 16,000-statement Script file.
 
+## m5-t36 — the analysis host and the versioned, cancellable language service
+
+(Task 36: `hacivat-sql-editor/src/{host,catalog_bridge,service}.rs` (service named items),
+`usage.rs` (the seam stays; `hacivat-exec` `history/usage.rs` gets its bodies); tests
+`hacivat-sql-editor/tests/{host,bridge,service_m5}.rs` with `tests/support/lang.rs`. UI-EDIT-15;
+R-M5-5, R-M5-15, R-M5-16, R-M5-25, R-M5-35, R-M5-47, R-M5-82.)
+
+### One host per process (supersedes `## m5-ci-7`'s `shared_pool()`)
+
+- `AnalysisHost` owns the salsa `SqlDb` on its own thread (`hacivat-analysis-host`, started
+  with `spawn_big_stack`), the `ParsePool` (`min(4, cores / 2)` threads) and the green cache
+  (`DropOnPool::without_pool`), so the worker's `DocSyntax` and salsa's `parse` share entries
+  (the `## m5-t18` and `## m5-t25` carries).
+- `AnalysisHost::shared()` is the process's host, held through a `static Mutex<Weak<_>>` (the
+  ci-7 pattern): never two at a time. The app takes it once into a GPUI global
+  (`console::view::language_host`) and hands it to every service
+  (`SqlLanguageService::with_host`: consoles, script tabs, DDL views). A service made with
+  `new()` takes the shared one at its first `open`.
+  - **Deviation from "one service per app":** the app makes a service per console and per DDL
+    view (ci-7), so "one per app" holds for the host, not the service.
+- **Lifecycle:** jobs hold the host's channel weakly. With the last holder gone the host thread
+  sees its channel closed, abandons its queued reads, and drops the database on its own big
+  stack; the pool's threads end with it. `THREAD_SLACK` is unchanged.
+  `the_shared_pool_is_one_and_ends_with_its_last_holder` now proves the host's pool goes too.
+- **The worker's pool and cache** are the host's (`Passes.pool`, `Passes.green`). `SharedGreen`
+  and `shared_pool()` are gone. Two worker tests now count parses plus cache hits, because the
+  cache is shared by every test of the binary (`worker_parses_only_on_a_big_stack`,
+  `worker_never_parses_on_the_ui_thread`; named exception, the property is unchanged).
+
+### What the host is told
+
+- **Commands** on a std channel: `Open`, `Text`, `Dialect`, `Config`, `Close`, `Bind`, `Unbind`,
+  `Session`, `Poll`, `Read`, `Finished`. The host drains everything pending, then applies it in
+  order. A `Text` that a later `Text` of the same file supersedes (with no `Open`/`Close`
+  between) is skipped.
+- **Texts come from `change`, not from the worker (deviation).** `change` sends the same O(1)
+  rope clone the worker gets, and the host makes the string on its own thread. Waiting for the
+  worker's analysis would delay every read by an analysis. The UI thread still only records the
+  edit.
+- **Configuration** (`FileConfig`): the connection of the document's binding; the resolve mode
+  (the status-bar choice, else the origin's default from `editor.resolve_mode`: a console
+  Playground, a library file Script, D-055; `DocOrigin` comes from the app after `open`); the
+  reduced tier from `DocContext.tier`; lint at its defaults until Task 40.
+
+### Reads
+
+- **A read is a job on the parse pool.** It owns its own `Analysis` (taken by the host when it
+  dispatches) and drops it before it reports. No reader runs on the host thread, the UI thread
+  or a GPUI executor thread, and the host never holds a snapshot while it writes (rule 2).
+- **Lanes (UI-EDIT-15 step 3).**
+  - `Immediate`: completion and hover, dispatched at once.
+  - `Background`: diagnostics passes, at most `threads - 1` at a time. A pass waiting on
+    libpg_query (Task 35's first error) therefore never holds every pool thread an immediate
+    read needs (`## m5-t29` carry N11; the classifier has its own pool).
+- **One in flight per kind per document.** A newer request replaces the older: its ticket is
+  cancelled (a flag the host and the job read, plus the snapshot's `CancelHandle`, so salsa
+  stops it with `Local`) and its poller is dropped, so its reply is never called.
+  `LanguageService::cancel` does the same by id.
+- **Cancellation by writes.** A read that gets `PendingWrite` is issued again (at most 5 times).
+  `Local` ends silently. `PropagatedPanic` and any panic (`catch_unwind` at the bridge) give an
+  empty result, counted and logged once.
+- **Point reads** (completion, hover) read exactly the request's version. If the host's text
+  moved on before the job ran, the outcome is `Stale` and is dropped (the editor asks again).
+- **Diagnostics passes (R-M5-82, `## m5-t25-fr1` carries).**
+  - The whole file is read in chunks of at most 2,000 statements, with `sweep()` between chunks
+    and after a pass over more than 512 statements (the LRU size). A smaller pass does not
+    sweep: a sweep cancels every reader in flight.
+  - In sema's viewport-only tier (above 16,000 statements or 4 MiB, or the editor's reduced
+    tier) only the editor's viewport is read. The caret's statement is not known to the
+    service; completion and hover read at their own offsets.
+  - A chunk read under a newer text starts the pass over.
+  - Two stages: `Parse` (the own parser's errors) is asked at once after each edit; `Semantic`
+    (everything else) 150 ms after the last edit. A context change (SQL context, connection,
+    resolve mode, tier, `refresh`) asks both at once.
+- **No parse is added to the UI thread.** `exec_preview`, `fast.rs` and `preview_now` are
+  untouched (R-DF-11).
+
+### Replies (no GPUI wake from a foreign thread)
+
+- **Outcomes are polled.** A job puts its outcome into a `Slot`. A foreground task looks every
+  2 ms (`READ_POLL`, fake time in tests) and stops at the timeout: completion 2 s (an empty
+  answer with `timed_out`, "No suggestions (timed out)"), everything else 5 s (dropped
+  silently). This is the `## m5-t18-fr1` I1 reason: a pool thread waking a GPUI task fails the
+  test scheduler, and `hacivat-app` tests use this crate without `test-support`.
+- **Acceptance by version.**
+  - **Completion:** the answer is applied at its version. It is mapped to the editor's version
+    when every edit since was one insertion of identifier characters at the end of its replace
+    range (UI-EDIT-16 step 6). Otherwise it is dropped.
+  - **Hover:** mapped (`RangeKind::Content`) or dropped.
+  - **Diagnostics** are stored per stage with their version. `analysis_diagnostics(doc,
+    version, range)` maps them through the change log with `RangeKind::Content`: an item whose
+    text was edited inside is dropped (UI-EDIT-15 case 2), the others shift (case 1). A mapped
+    item carries **no fixes** until it is computed again (the C-M5-9 hazard: a stale fix must
+    never be applied).
+  - `DocShared`'s change log now keeps the changes since the oldest of the analysis, the syntax
+    and the stored diagnostics (`DocShared::floor`).
+- **API (in `sql-ide` types; the editor's trait methods stay declined until Tasks 38/39 render
+  them with Fluent).**
+  - Requests: `complete`, `hover_info`, `analysis_diagnostics`, `on_diagnostics` (a listener for
+    Task 39; **the editor's `on_update` notifier is never called for diagnostics**, so they never
+    ask the band again).
+  - Context: `set_connection(ConnectionBinding)`, `set_session`, `refresh`,
+    `set_resolve_mode`, `set_resolve_defaults`, `resolve_mode`, `set_completion_config`.
+  - Usage: `set_usage_sink`, `set_usage_recording`, `record_accepted`, `usage_top`.
+  - The trait's `status()` is implemented: the mode as a Fluent id (`hv-status-resolve-playground`
+    / `-script`, FTL block `## m5-t36-status`); `Reduced` in the editor's reduced tier,
+    `ReducedAnalysis` when sema found the file large; catalog freshness `None` without a
+    binding, `Loading` before the first non-empty generation, else `Read { age_secs }`. The
+    trait's `cancel` is implemented.
+- **Folding (300 ms) is not a host read:** the worker's passes already deliver parser folds
+  (Task 24).
+- **`DropOnPool` for reader results:** none of them holds a tree (completion and hover answers
+  are messages, diagnostics are `Diag`s), so none needs it. Every tree stays on the pool or the
+  host (`## m5-t04a` carry M-f: nothing parses on a GPUI thread; the readers assert a big
+  stack).
+
+### The catalog bridge (M4-1, A-10, A-22)
+
+- **Binding.** `ConnectionBinding { profile, source, session }`.
+  - `CatalogSource::Live { catalog, hooks, search_path }` (M4's `Catalog`, the engine's
+    `lookup_hooks()`, the session's `SearchPath`) or `Fixed(view)` (offline, tests).
+  - Each binding gets its own `ConnId` (reused after `Unbind`). Two consoles on different
+    connections never share a context, even with the same statement text.
+- **On the host thread.** The bridge subscribes before it reads `current()` and writes
+  `SnapshotView::new(current)` (with the hooks and the path) as the connection's
+  `CatalogSnapshot` (HIGH).
+  - It drains its receiver on every loop turn, and every 100 ms while a connection is bound:
+    `Published` and `NamespaceReplaced` write `current()`, `PendingConfirmation` writes nothing,
+    `Lagged` re-reads `current()`.
+  - It never blocks on I/O, and no thread is added.
+  - `Unbind` writes an empty view, so the snapshot is released.
+- **Loads come from the base view's hooks** (`## m5-t05` note). An unloaded namespace is
+  `Unknown`, and `LookupHooks` enqueues one load per namespace per generation.
+
+### Usage (R-M5-15, R-M5-47)
+
+- **Deviation (where the D-061 rule lives).** `UsageEntry` carries only a profile, so the app's
+  sink cannot tell a private console from another. The service keeps the per-document rule:
+  - `set_usage_recording(doc, on)` is **off until the app says so** (fail closed);
+  - nothing is recorded without a bound connection.
+  - The app's sink also refuses when history is off: the store is not opened, and `record`
+    drops a private `HistoryMeta`.
+- **`hacivat-exec` `history::usage` bodies:**
+  - one row per (profile, kind, name), names byte-exact;
+  - `score` is the decayed count as of `last_used_ts`, with a 14-day half-life computed in Rust;
+    out-of-order uses give the same result;
+  - writes go through the store's single writer in one `BEGIN IMMEDIATE`;
+  - a private console or a do-not-record profile records nothing;
+  - `clear` checkpoints the log.
+  - `HistoryStore::clear` deletes the profile's usage rows **in the same transaction** as its
+    history rows. It still answers the count of history entries.
+  - Named exception: `history/writer.rs` (the writer's `Cmd` and `Db::clear`).
+  - The stub test `usage_stub_records_nothing` is replaced by behaviour tests (F31; 14 tests in
+    `tests/{usage_stub,usage}.rs`).
+
+### Run's oracle on the app's pool (`## m5-t28` carry)
+
+`MapOracle::with_pool` (named exception, `sql-resolve/src/subquery.rs`) parses a statement the
+map lacks as an owned job on the pool (the document snapshot is an O(1) clone), not on a scoped
+big-stack thread per question. `orchestrator::resolve_for_run_subquery` hands it the process's
+host's pool. Test: `run_oracle_parses_on_the_pool_with_the_same_answers`.
+
+### Tests
+
+- `host.rs` (5):
+  - `readers_run_on_the_parse_pool`
+  - `no_analysis_work_on_the_ui_thread`
+  - `deep_nesting_through_a_reader_does_not_overflow` (the real request path; `(` × 10,000 and
+    `(SELECT f(CASE WHEN` × 10,000)
+  - `host_panic_keeps_the_editor_usable`
+  - `a_whole_file_pass_runs_in_chunks_with_sweeps` (4,500 statements)
+- `bridge.rs` (5):
+  - `catalog_publish_cancels_and_recomputes`
+  - `pending_confirmation_writes_nothing`
+  - `lagged_subscription_rereads_the_current_snapshot`
+  - `unloaded_schema_is_unknown_and_enqueues_one_load`
+  - `connection_switch_refreshes_within_200ms`
+- `service_m5.rs` (7):
+  - `semantic_result_is_mapped_through_later_edits`
+  - `token_edited_inside_drops_that_item_only`
+  - `older_completion_is_dropped_after_a_non_prefix_edit` (and the prefix-typing map)
+  - `requests_are_cancelled_and_time_out`
+  - `console_defaults_to_playground_file_to_script`
+  - `private_console_records_no_usage`
+  - `m3_preview_truth_and_d011_unchanged`
+- **Same-wave stubs.** `sql_ide::{completions, hover, diagnostics}` are Task 1a's stubs until
+  Tasks 33a-35 merge. The tests swap the readers (`set_readers`, `test-support`) for fakes over
+  `sql-sema`'s real `Analysis` (`names`, `diagnostics`, `parse`, `scopes`). The defaults are
+  `sql-ide`'s; proven end to end in Tasks 38/39.
+- **Mutations checked:** a `Container` mapping instead of `Content` fails
+  `token_edited_inside_drops_that_item_only`; no re-issue after `PendingWrite` fails
+  `catalog_publish_cancels_and_recomputes`.
+
+### Carries
+
+- **Task 38:**
+  - Wire the trait's `request_completion` to `complete`: map `CompletionList` to `PopupItem`s
+    with Fluent, and a `timed_out` answer to "No suggestions (timed out)".
+  - Call `record_accepted` on accept.
+  - In the app, bind each console's connection:
+    - `set_connection` from the profile's `ProfileCatalog` (`live::handle(..).lookup_hooks()`,
+      the session's `SearchPath`);
+    - `refresh` when the explorer's `CatalogHost` reports a publish;
+    - `set_usage_recording` from `settings.history.enabled` and the console's private flag;
+    - `set_usage_sink` over the history store (`top` must not block: cache it).
+  - Not wired here because nothing reads names before completion. Until then every catalog name
+    is `Unknown`, as before.
+- **Task 39:**
+  - Render `analysis_diagnostics` into `EditorDiagnostic`s, register `on_diagnostics`, and
+    keep the band unasked.
+  - Wire the trait's `hover` to `hover_info`.
+  - Replace the stub readers' `Stage` split if Task 35 tags sources differently (the parse
+    stage keeps `DiagSource::Parse`).
+- **Task 40:** `FileConfig.lint` from the settings and `.hacivat/sql.toml`. Fixes come only
+  from a fresh (unmapped) diagnostic.
+- **Task 41:** `status()` is ready (mode id, reduction, freshness); the toggle calls
+  `set_resolve_mode`.
+- **Task 42:** call `usage::clear(store, Some(profile))` from profile deletion (R-M5-47).
+- **Task 43:**
+  - measure a keystroke with the host writing the text, the 2,000-statement chunking, and the
+    rope-to-string copy per edit (O(n) on the host thread, coalesced);
+  - consider handing the worker's split to salsa (the `## m5-t25` carry).
+
 ## m5-t16b — MySQL/MariaDB grammar gaps before Task 26 (R-M5-75)
 
 (Task 16b: the grammar gaps that would be false denials of reads once our parser is the
@@ -8130,6 +8353,517 @@ dangerous rows each, MariaDB 1 on every line, all from Task 16b's forms. Named e
   4177) entered them; MariaDB's two 1221 rows of `m5-t20-fr3` are we-rejects. Neither fix above
   moves a listed row (both statements were dangerous rows only), so the confirming run's listings
   equal these.
+
+## m5-ci-9 — the stale-on-publish race of `plan_refresh` (Windows CI)
+
+- **Symptom.** `a_namespace_loading_when_marked_is_published_stale` (M4 T21 fix round 1, m5)
+  failed on Windows CI: the namespace read back `Loaded { stale: false }`. Reproduced on macOS
+  with 32 copies of a 500-iteration loop run at once (about 1 failure in 500 per copy).
+- **Root cause (test).** `RefreshCoordinator` sends `CoordEvent::Stale` when it hands the
+  marks to the engine (`IntroHandle::mark_stale`, a command), not when the engine applies them.
+  The engine's loop answers a finished task before a command (`biased` select), so when the
+  gate was released before the engine had read the command, the pass published fresh first
+  (generation 2) and the mark a step later (generation 3, stale). The end state is stale, so a
+  user sees a fresh namespace for one engine step at most; the test read that step. The test
+  now waits for the catalog to show the namespace stale (the mark applied) before releasing
+  the gate; `…_every_time` runs it 500 times (0 failures in 96 × 500 under the same load).
+  `CoordEvent::Stale`'s docs say what it means.
+- **Production fix (lasting).** A merge the mass-deletion guard held (read before the DDL) was
+  not recorded for stale-on-publish when the namespace was marked while the question was open,
+  so "Remove from cache" published it `stale: false`. `mark_stale` now records held merges
+  too (`scheduler.rs`, `## m5-ci-9`); test `a_held_merge_confirmed_after_a_mark_is_published_stale`.
+
+
+## m5-t37 — Docker conformance for M5's inferred facts (R-M5-17)
+
+(Task 37: `crates/core/hacivat-exec/tests/docker_m5_conformance.rs`. Named exceptions for the
+C-R1 finding below: `sql-resolve/src/resolve.rs` and a doc line in `src/scope.rs` (blocks
+marked `## m5-t37`), `sql-resolve/tests/dialect_deltas.rs`
+`sqlite_order_and_group_by_read_aliases_and_outer_queries` (was `…_their_own_level_only`). No
+manifest, CI or `common` change: `docker-pr`/`docker-full` already run every `hacivat-exec`
+Docker target, and the connection helper (T20's read-only oracle method) is local to the file,
+so nothing depends on the unmerged `m5-t20`.)
+
+### Method
+
+- **C-P1 (precedence), one case per table row.** A case is an expression `e`, our table's
+  grouping of it in parentheses (`ours`) and, where it is SQL, another grouping (`other`). Our
+  side: the canonical tree of `SELECT e` equals that of `SELECT ours` (parentheses dropped,
+  flat `BIN_EXPR`/`SET_OPERATION` chains folded left), and differs from `other`'s. The server's
+  side: `e` answers exactly as `ours` (rows or error code) and `other` differently, so every
+  case tells the groupings apart. A set-operation case compares `expr_prec.rs`'s shape string
+  and counts each grouping's rows (`SELECT count(*) FROM (…) AS x`; SQLite cannot parenthesise
+  a compound member, so its groupings are spelled with derived tables). `MYSQL_PREC` runs on
+  MySQL 8.0/8.4 and MariaDB 10.6/10.11/11.4 (`MEMBER OF` on MySQL only), `PG_PREC` on every
+  PostgreSQL line, `SQLITE_PREC` in process on the bundled SQLite (3.54.1). A coverage check
+  fails when a table row has neither a case nor a recorded reason.
+- **C-R1 (select-alias visibility), one case per entry** of the `m5-t21-fr1` and `m5-t21-fr2`
+  tables. The resolver reads the entry's statement over a catalog of `t(a, b)`, `u(k)`,
+  `b(x, y)`; the server runs it over derived tables of those names (the fixture databases hold
+  no such tables, and `hv_ro` creates nothing). Each reading the server could take is a
+  companion statement (the name replaced by the alias's expression, or qualified with its
+  table); the server's reading is the companion whose answer equals the statement's (the
+  undefined-column error is the "error" reading: PostgreSQL 42703, MySQL 1054 or 1247, SQLite
+  "no such column"), and it must be exactly one and be the resolver's. A row the resolver
+  leaves `Unknown` (fr2-5 on MySQL/MariaDB) checks only that the server picks one reading; the
+  "same column" row (fr1-8) checks only that the server answers as both. Every case also checks
+  the resolver against the ADR's matrix, on all four dialects without a server
+  (`resolver_readings_are_the_adr_matrix`). Adaptations, each keeping the name and its
+  clause: fr1-6 and fr2-6 aggregate their select lists (`max(b)`, `max(x)`; with a bare
+  non-grouped column both readings fail alike on PostgreSQL and MySQL), and fr1-9 selects `k`
+  instead of `1` (the resolver keeps PostgreSQL's `?column?` output name of a literal
+  uncertain, which leaves a bare ORDER BY name `Unknown` there; fail closed, recorded only).
+- **C-R2:** on every PostgreSQL line, `hv_test` in one rolled-back transaction shadows the
+  fixture table (`CREATE TEMP TABLE hv_probe`), adds `pg_temp.hv_t37_f()` and
+  `public.lower(text)`, and for five settings (`public`; `public, pg_temp`; `public,
+  pg_catalog`; `pg_temp, public`; `"$user", public`) compares `current_schemas(true)` with M4's
+  rule (`hacivat_meta::SearchPath::for_pg`, restated in the test: `hacivat-exec` cannot reach
+  `hacivat-meta` without a manifest edit), and `to_regclass('hv_probe')`,
+  `to_regprocedure('lower(text)')` and `to_regproc('hv_t37_f')` with `sql-resolve`'s
+  `CatalogLookup` over that path (a temporary schema searched for relations only).
+- **C-R4:** on every MariaDB line, as `hv_ro`: column names compared through derived tables
+  (the server's `find_field_in_table` comparison, as for base tables; Inferred) against
+  `sql_ident::key::pinned_column_eq` (ADR 0008 `m4-t17b`, probed on MariaDB 11.4 only, now
+  10.6 and 10.11 too), unpinned letters required to be `ServerDependent`; table names
+  (`hv_probe`, `HV_PROBE`, `Hv_Probe`) against `match_key` under the server's
+  `lower_case_table_names`.
+- **C-P2:** `CREATE TABLE`, `ALTER TABLE … ADD COLUMN` and `CREATE INDEX` in a transaction are
+  seen by its later statements and gone after `ROLLBACK` (for Task 22's per-dialect rollback
+  rule).
+- **PostgreSQL `P`:** `SELECT 'çğüşı' AS t37, hv_t37_no_such_column` fails with 42703 and `P`
+  is the 1-based character position (not the byte position), on both protocols (for Task 39).
+- **C-P3:** M3 pinned no test of it (the M3 ledger and test files hold none). `SET … = $1`,
+  `SHOW $1`, `COMMENT … IS $1` (as `hv_ro`), `CREATE TEMP TABLE … DEFAULT $1` and `ALTER TABLE
+  … SET DEFAULT $1` (as `hv_test`, rolled back) sent with a protocol-level value never run
+  (syntax error, or a statement with no parameter; the created object is absent), and
+  Hacivat's own scan refuses the DDL ones (`ParamDiag::ParamInDdl`).
+
+**Accounts and objects.** C-P1, C-R1, C-R4 and `P` run as `hv_ro` on a read-only profile (no
+`CLIENT_MULTI_STATEMENTS`, `SET SESSION TRANSACTION READ ONLY`) and send one `SELECT` a round
+trip. C-R2, C-P2 and C-P3's DDL rows run as `hv_test` inside a transaction that is always rolled
+back; nothing they create outlives the connection. Facts print as `HV-FACT m5-t37 prec|alias|
+search_path|mariadb_column|mariadb_table|ddl_rollback|pg_position|utility_param …`.
+
+### Rows not checked (with the reason the coverage check holds)
+
+(Superseded for `my-03n` and `my-04c` by `## m5-t37-rulings`: they now have cases.)
+
+- `my-03n`, `my-04c`: need `sql_mode` `HIGH_NOT_PRECEDENCE`/`PIPES_AS_CONCAT`, a session change
+  the read-only oracle never sends (controller rule: nothing beyond `SELECT`). A ruling may allow
+  `SET SESSION sql_mode` on `hv_ro` (session only, no object) and add the two cases.
+- `my-17` (`:=`): an assignment's value is its right-hand side under either grouping; only a
+  second statement reading the variable back would tell.
+- `pg-01`, `pg-03`, `pg-05`, `pg-06`, `pg-13`: Task 19's libpg_query differential covers them
+  (R-M5-17 names MySQL, MariaDB and SQLite for C-P1; the PostgreSQL cases are extra).
+
+### Finding: SQLite's ORDER BY and GROUP BY read outer queries (supersedes `m5-t21-fr1` I2 (c) and `m5-t21-fr2`'s correction of it)
+
+The bundled SQLite 3.54.1 resolves `SELECT (SELECT k FROM u ORDER BY a) FROM t` and `… GROUP BY
+a` to the outer `t.a` (a name neither level holds, `zzz`, is still "no such column"); the
+macOS system SQLite 3.51.0 answers "no such column" to both, which is what the T21 review saw.
+Hacivat opens SQLite files with the bundled library, so the resolver follows 3.54.1: the
+`closed` rule and its trigger-rows detour are removed, and a name an ORDER BY or GROUP BY does
+not hold goes on to the outer scope as in every other dialect (a trigger's `NEW`/`OLD` scope is
+an outer scope of its body, so `sqlite_order_by_in_a_trigger_body_sees_the_trigger_rows` still
+passes). C-R1 row fr1-9's SQLite column is now "outer `t.a`". The plain test
+`sqlite_select_alias_visibility_matrix` runs on every `cargo test`, so a rusqlite upgrade that
+changes this fails there.
+
+### Results
+
+Local (no Docker): `sqlite_precedence_rows_match_the_bundled_server` (18 cases, all match),
+`sqlite_select_alias_visibility_matrix` (17 rows, all match after the finding),
+`our_groupings_of_every_server_precedence_case` (the parse side of the MySQL, MariaDB and
+PostgreSQL cases) and `resolver_readings_are_the_adr_matrix` pass, both at every server version
+of the full set and with no version (the Docker tests use the version the server reports). The server rows run on CI (`docker-full` on
+`m5-t37`): `cargo xtask docker test --set full -p hacivat-exec --test docker_m5_conformance`
+(targets `precedence_rows_match_servers`, `select_alias_visibility_matrix`,
+`pg_search_path_pg_temp_and_catalog`, `mariadb_identifier_comparison`,
+`pg_transactional_ddl_rollback`, `pg_error_position_is_in_characters`,
+`pg_utility_statements_reject_protocol_parameters`). A failing row changes the case data or
+the resolver's matrix, never the test (R-M5-17).
+
+### Carries
+
+- **Task 39:** `P` is read as characters (pending the CI run's `pg_position` facts).
+- **Task 22:** PostgreSQL DDL rollback is pinned by `pg_transactional_ddl_rollback`.
+- **M4 / ADR 0008:** if a MariaDB 10.6/10.11 column fact differs from 11.4's, the pinned letter
+  table becomes per-version (data change in `sql_ident::key`).
+- **C-R2:** the test restates M4's `SearchPath::for_pg`; a change to that rule changes both.
+
+## m5-t37-rulings — controller rulings on Task 37 (supersede the m5-t37 points named below)
+
+- **SQLite outer references (accepted):** Hacivat ships the bundled SQLite, so the bundled
+  library's behaviour is the truth. The resolver's rule is **pinned to the bundled version**
+  (3.54.1 today): SQLite's ORDER BY and GROUP BY read outer queries, and the renamed T21 test
+  `sqlite_order_and_group_by_read_aliases_and_outer_queries` stays. A rusqlite upgrade that
+  changes this fails the plain test `sqlite_select_alias_visibility_matrix` (it runs on the
+  bundled library on every `cargo test`), and the rule is then revisited for that version.
+- **`sql_mode` rows (allowed):** `SET SESSION sql_mode = …` on the test's own `hv_ro`
+  connection is allowed (session only, nothing created). `my-03n` (`HIGH_NOT_PRECEDENCE`:
+  `NOT 1 BETWEEN -5 AND 5` is `(NOT 1) BETWEEN -5 AND 5`) and `my-04c` (`PIPES_AS_CONCAT`:
+  `1 || 2 ^ 3` is `(1 || 2) ^ 3`) now have cases: the flag is added to the session's mode
+  around the row and the saved mode restored after it; our parser reads the row with the
+  matching `LexModes` flag. Supersedes `m5-t37`'s "Rows not checked" for these two rows; only
+  `my-17` and the PostgreSQL rows left to Task 19 remain without a case.
+
+## m5-t37-ci1 — the first docker-full run (CI 46878545646, on c2494a6c)
+
+- **Passed (6 of 7):** `select_alias_visibility_matrix` (every row on PostgreSQL 14-18, MySQL
+  8.0/8.4, MariaDB 10.6/10.11/11.4 matches the resolver; fr2-5, which the resolver leaves
+  `Unknown` on MySQL/MariaDB, is read as the input column `b.y` by all five MySQL-family
+  servers: a later task may pin it), `pg_search_path_pg_temp_and_catalog` (M4's rule and the
+  resolver match on every line), `mariadb_identifier_comparison` (10.6 and 10.11 answer as
+  11.4's pinned table; the unpinned pair `Éa`/`éa` compares **equal** and `MÜŞTERİ`/`Müşteri`
+  not, on all three: carry for ADR 0008's table, which keeps accented letters unpinned),
+  `pg_transactional_ddl_rollback`, `pg_error_position_is_in_characters` (`P` = 24 characters,
+  29 bytes, both protocols, PostgreSQL 14-18: Task 39 reads `P` as characters) and
+  `pg_utility_statements_reject_protocol_parameters` (`SET`/`SHOW`/`COMMENT … $1`: 42601; the
+  two DDL rows are refused before they run, `kind:Unsupported`: the server describes no
+  parameter for them, so the driver never binds one).
+- **Failed:** `precedence_rows_match_servers`, at MySQL 8.0's `my-10m` `MEMBER OF` case: `1 = 2
+  MEMBER OF ('[0]')` and `(1 = 2) MEMBER OF ('[0]')` both answered 0, because `MEMBER OF` sees
+  a comparison's result as a JSON boolean, not the number 0. The case data changes (R-M5-17):
+  `0 = 2 MEMBER OF ('[1]')` (ours `0 = (2 MEMBER OF ('[1]'))` = 1; the other grouping is 0
+  whether the comparison is a boolean or a number). Every PostgreSQL row and MySQL 8.0's rows
+  before it matched (including the `sql_mode` rows `my-03n`, `my-04c`); `my-02c`'s other
+  grouping answered 1, not an error, which still tells it apart. The MySQL 8.4 and MariaDB
+  precedence rows had not run yet.
+
+## m5-t37-ci2 — the second docker-full run (CI 46923421439, on 14afab16)
+
+All seven Docker tests passed on the full set (PostgreSQL 14-18, MySQL 8.0/8.4, MariaDB
+10.6/10.11/11.4): every precedence case (the fixed `my-10m` included), every C-R1 row, C-R2,
+C-R4, C-P2, the error position and C-P3.
+
+## m5-t37-fr1 — review fix round 1 (supersedes the m5-t37 points named below)
+
+(Review of `14afab16`: the resolver change is correct and fail-closed for Task 28's subquery
+oracle. The reviewer's test `sql-resolve/tests/subquery.rs`
+`sqlite_order_and_group_by_outer_names_are_correlated` is adopted: a subquery whose ORDER BY or
+GROUP BY names an outer item is correlated and never offered alone.)
+
+- **I1: a set operation's ORDER BY never reads an outer query.** With the closed rule gone, a
+  qualified name in a set operation's (or `VALUES`') ORDER BY walked out to the outer query:
+  `SELECT (SELECT o.id FROM orders o UNION SELECT 2 ORDER BY c.email) FROM customers c` found
+  `customers.email`, while SQLite 3.54.1 refuses it ("1st ORDER BY term does not match any
+  column in the result set") and PostgreSQL too (0A000). `resolve.rs` `qualified` now stops
+  there: `Missing` on SQLite when the name is written in that clause, `Unknown` elsewhere and
+  when the walk came from a subquery inside it (block `## m5-t37-fr1`; unqualified names there
+  were already `Unknown`). Tests: `sql-resolve` `dialect_deltas.rs`
+  `set_operation_order_by_never_reads_an_outer_query` (SQLite `Missing`, PostgreSQL and MySQL
+  `Unknown`, a plain SELECT's ORDER BY still outer), and two SQLite-only C-R1 rows
+  (`SQLITE_ONLY_CASES`, run on the bundled library): the set-operation ORDER BY (error; the
+  compound's "ORDER BY term does not match" message counts as SQLite's undefined-name error)
+  and the GROUP BY twin of fr1-9 (`GROUP BY a` reads the outer `t.a`).
+- **I2: C-P3's answers are pinned** (supersedes `m5-t37`'s "never run (syntax error, or a
+  statement with no parameter …)"): `SET`/`SHOW`/`COMMENT … $1` answer 42601 at the server's
+  Parse; for `CREATE TEMP TABLE … DEFAULT $1` and `ALTER TABLE … SET DEFAULT $1` the server's
+  Parse succeeds but describes no parameter, so the driver refuses the bind before anything
+  executes (`kind:Unsupported`). Each DDL row's effect is checked inside its transaction: the
+  table is absent, the column has no default (`pg_attrdef`). Hacivat's own scan refuses the DDL
+  rows (`ParamInDdl`) and binds the others (asserted both ways).
+- **I3: the error position's encoding.** `pg_error_position_is_in_characters` reads and asserts
+  `SHOW server_encoding` = `UTF8` and prints it with the `P` fact. Supersedes the Task 39 carry:
+  **`P` counts characters in the server encoding (Unicode characters on UTF8; bytes under
+  SQL_ASCII)**; Task 39 converts with the session's `server_encoding` and treats `SQL_ASCII`
+  as bytes.
+- **Minors:** `dialect_deltas.rs`'s stale doc comment on
+  `sqlite_order_by_in_a_trigger_body_sees_the_trigger_rows` is corrected; `m5-t37`'s "Rows not
+  checked" points to `## m5-t37-rulings`; CI run 46923421439 is recorded above.
+
+
+## m5-t36-fr1 — review fix round 1 (supersedes the m5-t36 points named below)
+
+(Review of `680610d8`: no Critical. Three Important findings and minors. `m5` at `f0fb5b3a`
+was merged first; the ADR appends of both sides are kept.)
+
+- **I1: chunked passes starved each other.** This supersedes `## m5-t36` "Cancellation by
+  writes" and the sweep points of "Diagnostics passes".
+  - The cause: every `sweep()` cancels every reader in flight, the retries counted across a
+    whole pass, and a pass that ran out stored an **empty** list (a false clean, and flicker).
+  - **Sweeps are serialised.** A chunk's `SweepThen` only marks a sweep as pending. The host
+    sweeps once no read of either lane is in flight. Until then no background read starts, and
+    the chunks that asked for the sweep wait for it. Immediate reads (completion, hover) still
+    start at once.
+  - **The retries count per chunk** (reset when a chunk completes).
+  - **A read that runs out of retries answers `GaveUp`**, never an empty list. The stored
+    diagnostics stay, and the stage is asked again after 150 ms, at most 3 times in a row
+    (`DIAG_RETRIES`). A timeout (5 s) is handled the same way. Only a panic still answers
+    empty (UI-EDIT-15 step 7).
+  - **Test:** `concurrent_chunked_passes_end_with_full_diagnostics`, the reviewer's probe on a
+    4-thread host:
+    - 15,000 statements and twice 9,000, both stages, with a slow reader that checks
+      cancellation;
+    - every diagnostic lands, with **no** re-issued read and no `GaveUp`;
+    - the old sweep rule (sweeping at once) re-issues 15 reads and fails it.
+  - **Test:** `a_pass_that_gives_up_keeps_the_shown_diagnostics`.
+- **I2: flaky host tests.** The `reads` counter is now read before anything is sent. The host,
+  host fix-round, bridge and service suites ran 10 times each.
+- **I3: a dropped service frees its documents.** `impl Drop for SqlLanguageService` sends
+  `Close` and `Unbind` for every open document. A test hook, `AnalysisHost::open_files`,
+  counts the files the host holds. Tests: `dropping_a_service_frees_its_files` (three rounds of
+  two consoles, one of them bound) and `a_closed_document_gets_nothing` (the reviewer's probe).
+- **Minors:**
+  - **A panicking host write resets the database instead of ending the host.** Every
+    command, the bridge poll and the sweep run under `catch_unwind`. On a panic the database is
+    made again from what the host keeps: each open file's newest text, context and
+    configuration, the bound catalogs, and the sessions. If the rebuild panics too, the host
+    starts empty. Test: `a_panicking_write_resets_the_host`.
+  - **A job the pool drops without running is abandoned** (`Unrun` guard), so its request
+    is answered `GaveUp`.
+  - **Completion reuse.** An answer with `valid_for: Nothing` is used only at its own
+    version. Otherwise, edits that do not touch its replace range map it, and typing
+    identifier characters at its end extends it; any other edit drops it (UI-EDIT-03 test 6).
+    Test: `a_far_edit_keeps_the_completion_answer`.
+  - **Re-requests.**
+    - Diagnostics are asked again after a timeout or a `GaveUp` (above).
+    - Completion and hover answers that come back `Stale` or `GaveUp` are dropped; the editor
+      asks again on its next keystroke, which is its own idle rule (UI-EDIT-16 step 2).
+  - **The viewport-only tier asks again when the viewport moves.** `statements()` (which has
+    no `App`) sends both stages' viewport passes. Their outcomes land when the diagnostics are
+    next read, without calling the `on_diagnostics` listener; Task 39 reads them every frame.
+  - **Connection ids are never reused** (a fresh `ConnId` per binding), so no binding can meet
+    another's catalog.
+  - **A closed catalog subscription** sets `ConnState.closed`, and `status()` then answers
+    `CatalogFreshness::Failed`. Task 38 binds again on a new `ProfileCatalog`.
+  - **A catalog publish refreshes (UI-EDIT-15 step 5).** Each bound document has a watcher
+    task that looks at the bridge's written generation every 100 ms (polled: nothing on the
+    host wakes a GPUI task). A new generation asks both diagnostics stages again. Cost: one
+    100 ms foreground timer per bound document (Task 38 binds consoles; Task 43 measures it).
+  - **Run's oracle uses the app's host** (`AnalysisHost::current()`) and never starts one for
+    a Run. Without a host it parses on a scoped big-stack thread as before.
+    - Priority: background diagnostics hold at most `threads - 1` pool threads, so one thread
+      is left for Run's parse and the immediate reads.
+    - The worker's passes share the pool and are not capped; a lane of the pool's own would be
+      a named exception in `sql-parser`'s `pool.rs` (Task 43 measures first).
+  - **Mapped diagnostics are cached per version** (`Lang.mapped`), so reading them each frame
+    no longer costs O(diagnostics × edits).
+  - **Settings and origins.** Settings' resolve modes now follow into open consoles (an
+    `AppState` observer calls `set_resolve_defaults`). A script tab's library and path never
+    change while the tab lives (R-M4b-4), so there is no rename to follow. A moved file is a
+    new tab, which calls `set_origin` again.
+- **Task 43 carry (added):** on a file over 2,000 statements, the parse stage asks a chunked
+  pass on every keystroke. Each pass cancels the previous one, so only the last runs to its
+  end. Measure it on the 16,000-statement file, and consider asking only the edited
+  statements' parse errors.
+
+## m5-t36-fr2 — review fix round 2 (supersedes the m5-t36-fr1 points named below)
+
+(Re-review of `8fc53392`: I1–I3 verified fixed. One more Important finding, a new ruling,
+and minors. The reviewer's two probes are now the tests `a_rebuild_failure_drops_only_what_panics`
+and `a_hover_stream_never_postpones_the_sweep`, in `tests/host_fr2.rs`.)
+
+- **1: a failed rebuild dropped every file for good.** This supersedes `## m5-t36-fr1`'s
+  reset minor.
+  - **Item by item.** `reset` rebuilds each bound catalog, each session and each file under
+    its own `catch_unwind`, and drops only the item that panics again. It never clears every
+    file.
+  - **A catalog that panics** (in the rebuild, or on the bind path before it is held) is a
+    failed binding. `Bridge::fail` sets its `ConnState`, `status()` answers
+    `CatalogFreshness::Failed`, and the host holds it no more.
+  - **A file the host does not hold** answers `NotOpen` to every read (never the old
+    "abandon"). The service then sends `Open` again from what it keeps (`Lang.opened`: the
+    context, the flavor, the configuration last sent; the newest rope; the editor's version),
+    and asks the read again within the retry bound.
+  - **Tests** (in `tests/host_fr2.rs` and `tests/host_fr1.rs`):
+    - `a_rebuild_failure_drops_only_what_panics` (the reviewer's probe 1): every file is kept,
+      both panicking bindings are `Failed`, and an unbound console's new diagnostics land;
+    - `a_bind_that_panics_ends_failed`;
+    - `a_panicking_write_resets_the_host` (`host_fr1.rs`) now also asserts the lost binding's
+      status and that the file is kept.
+- **2: the deferred sweep had no upper bound. Ruling R-M5-89:**
+  - While a sweep is pending, **no read of either lane starts**.
+  - Completion and hover then wait at most for the reads already in flight. The sweep runs,
+    then the held reads start, immediate ones first.
+  - This supersedes `## m5-t36-fr1` I1's "Immediate reads still start at once".
+  - **Test:** `a_hover_stream_never_postpones_the_sweep` (a hover every ~20 ms, each read
+    ~40 ms): the 3,000-statement document's diagnostics land while the stream runs. It fails
+    when immediate reads may start during a pending sweep.
+- **Minors:**
+  - **3: `Finished` on every exit.** A `Report` guard sends `Finished { lane, next }` when a pool
+    job ends, `Next::Done` if it unwound, so a lane is never frozen.
+  - **4: sweep and dispatch loop.** The host repeats `maybe_sweep` and `dispatch` until
+    neither changes anything, so a failed spawn that ends the last read lets a pending sweep
+    run in the same turn.
+  - **5: an explicit invoke always answers.** `Trigger::Invoked` with a `GaveUp` (or
+    `NotOpen`) answers as the timeout does (empty, `timed_out`). Automatic triggers stay
+    silent. Test: `an_invoked_completion_that_gives_up_still_answers`.
+  - **6: the catalog watcher.** Each diagnostics request records the generation it was sent
+    at (`asked_generation`). The watcher asks again only when the bridge wrote a newer one
+    after its first write, so binding no longer restarts the first pass.
+  - **7: viewport-tier results.**
+    - The pull from `statements()` is gone. Once a pass finds the document in sema's
+      viewport-only tier, a task with `App` looks at the viewport every 50 ms
+      (`VIEWPORT_POLL`) while the document stays large, and asks both stages again when the
+      viewport moved.
+    - Their landing calls the `on_diagnostics` listener.
+  - **8: retry counts.** Edit- and context-driven requests reset the stage's retry count; only
+    the retry path counts.
+  - **9: tests tightened.**
+    - The concurrent pass test asserts that no stage of any document falls below full once it
+      landed.
+    - `a_pass_that_gives_up_…` asserts the re-asks stop after 3 per stage (8 give-ups), and
+      that an edit starts the count again.
+    - `dropping_a_service_frees_its_files` asserts the binding is released (new hook
+      `AnalysisHost::open_bridges`).
+  - **10: a second `open` of an open document** also clears the mapped cache, the retry counts,
+    the viewport read last and its watcher.
+- **Tests:** the host, host fix-round 1 and 2, bridge and service suites ran 10 times each.
+
+## m5-t36-fr3 — review fix round 3 (supersedes the m5-t36-fr2 points named below)
+
+(Re-review of `be3af854`: items 1–5 and 8–10 verified. One Important finding and minors. The
+reviewer's probe is now `a_switch_to_a_younger_catalog_keeps_refreshing` (with its control
+`a_publish_refreshes_a_fresh_binding`) in `tests/host_fr3.rs`.)
+
+- **Important: the watcher stopped after a connection switch.** This supersedes
+  `## m5-t36-fr2` minor 6.
+  - Catalog generations are per catalog, but `asked_generation` only grew. After a switch from
+    a catalog at generation ~41 to one at generation 1, the new catalog's publishes were
+    skipped.
+  - `set_connection` now resets it to 0 for the new binding.
+  - The probe fails without the reset (60 s timeout) and passes with it.
+- **Minor 1: an `Open` that always panics.**
+  - The host runs `Open` under its own `catch_unwind`. On a panic it drops the file,
+    remembers `(file, editor version)` in `failed_opens`, and makes the database again.
+  - Reads of such a file answer `OpenFailed(version)` (not `NotOpen`).
+  - The service opens a file again (`reopen_for`) at most once per editor version, and only
+    for a version newer than the failed one. Otherwise the outcome is final until the next
+    edit: no re-ask, no more resets.
+  - **Test:** `an_open_that_always_panics_resets_once_per_version`. At most one reset per
+    version, none while idle; the other console stays open and its new diagnostics land. A
+    test hook, `AnalysisHost::panic_on_open(marker)`, provides the panic.
+- **Minor 2: no reset for a panic before the write; every rebuild step is safe.**
+  - The bridge now reads its view (`prepare`: generation, rules) before it touches the
+    database (`write`). A bind that panics in `prepare` only fails the binding; one that panics
+    inside the write fails it and makes the database again.
+  - `reset` now rebuilds from a fresh database each time and drops the first item that panics
+    (a bridge is failed, a session is dropped, a file goes to `failed_opens`), then starts
+    again. Each round drops one item, so it ends.
+  - This replaces `rebuild_db_if_poisoned`: a panicking session or file write can leave the
+    database half written too, so every item now takes the bridge path's care.
+  - **Named test changes**, because a bind that panics in `prepare` no longer resets the host:
+    - `a_panicking_write_resets_the_host` (`host_fr1`) now asserts the binding failed with
+      **no** reset.
+    - `a_rebuild_failure_drops_only_what_panics` (`host_fr2`) now makes its reset with a file
+      whose open panics. The rebuild still meets A's panicking catalog and drops only it and
+      that file.
+- **Minor 3 (accepted trade-off of R-M5-89, carried to Task 43):** while a large file's chunked
+  passes run, a completion or hover read waits for the reads in flight before each sweep (at
+  most one chunk read). Task 43 measures completion p95 against the B3 budget while a
+  16,000-statement file's passes run. If it misses, sweep only between passes, not between
+  chunks.
+- **Minor 4: the viewport watch parks when idle.**
+  - Without a `statements()` call for 2 s (`VIEWPORT_IDLE`: the editor is hidden or idle), the
+    watch parks on a oneshot.
+  - The next `statements()` call wakes it. That wake comes from the UI thread, which the
+    test scheduler drives, so it is allowed.
+  - So there are no 20 Hz wakeups while idle.
+- **Minor 5: new tests.**
+  - `a_lost_file_is_opened_again_and_its_read_lands`: the host forgets a file (test hook
+    `AnalysisHost::forget_file`); after an edit, the next read answers `NotOpen`, the file is
+    opened again with the newest text, and the read lands.
+  - `the_viewport_tier_follows_the_viewport`: in the reduced tier each viewport move asks
+    again, its diagnostics cover only the new viewport, and the listener is called. After
+    2.2 s with no call the watch is parked, and the next call wakes it (test hook
+    `SqlLanguageService::viewport_watch`).
+- **Tests:** the host suites (host, host_fr1, host_fr2, host_fr3, bridge, service_m5) ran 10
+  times each.
+
+## m5-t36-fr4 — follow-ups after the round 3 approval
+
+- **`reopen_for` gives a three-way answer** (`Reopen`):
+  - `Opened`: `Open` was sent again now.
+  - `Already`: another request already re-opened the file for this editor version.
+  - `Failed`: the open failed for this version, so the outcome is final until the next edit.
+- **A diagnostics stage is asked again after `Opened` and `Already`.** Before this, when both
+  stages met a lost file at once, the second stage was never asked again for that version.
+- **Test:** `both_stages_land_after_a_lost_file` (`host_fr3`, the reviewer's probe). It fails
+  when `Already` stops the stage (60 s timeout).
+- **Rename:** `host_fr1`'s `a_panicking_write_resets_the_host` is now
+  `a_catalog_that_panics_when_bound_fails_its_binding`. The earlier sections keep the old
+  name.
+
+## m5-t42 — Settings keys, the formatter preview and the lint seams
+
+The UI is ADR 0007 `## m5-t42`. The engine-facing parts:
+
+- **Three keys added to `hacivat-settings`' append-only list** (named exception; ADR `## m5-t33b`'s
+  carry, R-M5-55; `## m5-t31`'s R-M5-80 switch):
+  - `completion.suggest_scope`: `"search_path"` (default) or `"all_schemas"` (`SuggestScope`,
+    `sql_ide`'s `InsertConfig::suggest_scope`).
+  - `completion.custom_aliases`: a table of `table = "alias"` (`CustomAliases`), written as one
+    inline table. Validated constructors: `AliasTable::new` (1–128 bytes, no control character,
+    no `=` or `,`, no blank at either end; `name` or `schema.name`) and `AliasWord::new` (1–64
+    bytes, a letter or `_` first, then letters, digits, `_`, `$`); at most 200 entries. An entry
+    the file holds that is not valid is left out with `settings-invalid-value`
+    (`completion.custom_aliases.<name>`) and stays in the file until the user changes the setting
+    (`Pref::from_item` reads strictly, so an unreadable file value is never "already meant").
+    Whether the dialect reads an alias as one word, a keyword or a taken name is still decided
+    where it is inserted (`sql_ide::completion::alias::generate_alias`), so a word valid here
+    and not there is not used. `CompletionSettings` is no longer `Copy`.
+  - `lint.missing_group_by_on_sqlite` (bool, default `true`; `LintSettings` has a hand-written
+    `Default` now), `sql_lint::LintConfig::missing_group_by_on_sqlite`.
+- **`[format]` → `FormatOptions`**: `hacivat_sql_editor::format_preview::format_options` (the
+  preset's options, then every option the user set; `identifier_case` has its one value).
+  **Carry (Task 40):** the reformat commands use this mapping, so the preview and the commands
+  never disagree.
+- **The preview runs on a big stack** (R-M5-25): `format_preview::PreviewRunner` starts one
+  `spawn_big_stack` thread per request (16 MiB, as `ParsePool::spawn`'s one-off fallback does; a
+  request is one click or one committed field, never a stream): split as the editor splits
+  (psql), parse each statement Tolerant, `format_range`, apply the edits, lex the result into
+  painted pieces; the answer comes back on a `futures` oneshot. No parse or format work runs on
+  the UI thread or the GPUI executor. **Deviation:** not the parse pool. On `m5` the pool is
+  `service::shared_pool` (private) and Task 36 moves it into the analysis host
+  (`AnalysisHost::shared().pool()`); a runner that holds neither leaves both untouched and
+  starts no pool or host while only the Settings page is open. The sample formats whole in
+  every preset (`the_sample_formats_whole_with_every_preset`).
+- **R-M5-70** is said in the Settings help, under the preview (`hv-settings-fmt-result-names`).
+- **The project lint file** (R-M5-35): Task 42 adds no reader; it shows what Task 40 hands it
+  (`settings_ui::lint::set_project_lint`), with `sql_lint::LintConfig`'s key rule (rule id >
+  group > `all`). `LintConfig::connection_profile` stays Task 40's (`## m5-t32`'s carry).
+- **Completion usage** (R-M5-15, R-M5-47): "Clear completion history" calls
+  `history::usage::clear(store, None)`; deleting a profile calls `usage::clear(store,
+  Some(profile))` (`## m5-t01c`'s carry). With the history off, the file is opened for that
+  clear only (no retention) and closed, as M4's "Clear query history" does. Until Task 36's
+  bodies merge, `usage::clear` is the stub and the two tests that count rows stay red.
+
+## m5-t42-fr1 — review fix round 1 (supersedes the m5-t42 points named below)
+
+- **I2, the new keys feed nothing yet: carries.**
+  - **Task 38:** map `completion.suggest_scope` into `InsertConfig::suggest_scope`
+    (`SuggestScope::{SearchPath, AllSchemas}` one to one) and `completion.custom_aliases` into
+    `InsertConfig::custom_aliases`, converting `hacivat_settings::CustomAliases` (its `iter()`
+    pairs, table then alias) into `sql_ide::completion::alias::CustomAliases` with one `insert`
+    per pair. Until then both are saved and shown but completion ignores them.
+  - **Task 40:** map `lint.missing_group_by_on_sqlite` into
+    `LintConfig::missing_group_by_on_sqlite`, and the `lint.rules` rows into the user layer's
+    `LintConfig::levels` (`Default` absent; `Off`/`Error`/`Warning`/`Info` as `RuleLevel`;
+    `WeakWarning` as `Info`, the nearest level `sql_lint` has), under the project file's layer
+    (`LintConfig::layered`). Until then both are saved and shown but lint ignores them.
+- **Task 43 (deviation 5's carry):** once Task 36 has merged, move `PreviewRunner`'s job onto
+  `AnalysisHost::shared().pool()` (one thread per request today, `## m5-t42`).
+- **M6, `AliasTable::new` (supersedes `## m5-t42`'s rule).** It also refuses Unicode format
+  characters (`Cf`: bidi embeddings, overrides and isolates such as U+202E, zero-width joiners,
+  the BOM, tags; `hacivat_settings::is_format_char`, the ranges listed by hand: the crate has no
+  Unicode-category table and no manifest change is allowed) and an empty dotted part (`.`,
+  `.a`, `a.`, `a..b`). `AliasWord` is unchanged (a letter or `_` first, then letters, digits,
+  `_` or `$`; a joiner is not alphanumeric, so it is refused); the field's error text now says
+  exactly that. Tests `m5_t42_alias_tables_refuse_format_characters_and_empty_parts` and the
+  review's P2/P3 as `m5_t42_alias_tables_round_trip_over_a_standard_table_and_odd_keys`.
+- **The preview's runner** gained `PreviewRunner::run(job)` (the test hook's panicking job goes
+  through it; a panic cancels the answer: `the_runner_answers_off_the_calling_thread`).
+
+## m5-t42-fr2 — review fix round 2 (supersedes the m5-t42-fr1 points named below)
+
+- **M9.** `is_format_char` is pinned at Unicode 15.1's 170 `Cf` code points
+  (`m5_t42_the_format_character_table_is_unicode_15_1`: a Unicode bump that adds some fails
+  there). `AliasTable::new` and `AliasWord::new` also refuse the default-ignorable characters
+  outside `Cf` that draw nothing (`is_invisible_char`: U+034F, U+FE00–FE0F, U+115F, U+1160,
+  U+3164, U+FFA0, U+2800; 22 code points); `AliasWord` needed it because the Hangul fillers are
+  letters to Unicode. Test `m5_t42_invisible_characters_are_refused_in_table_names_and_aliases`.
+- The preview's wrapping is ADR 0007 `## m5-t42-fr2` (I3).
 
 ## m5-t16c — MySQL/MariaDB grammar completeness (R-M5-81: the ≥ 980 ‰ gate)
 

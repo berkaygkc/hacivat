@@ -6,8 +6,10 @@
 //! round N6). It declares [`UsageSink`], shaped like `hacivat_exec::history::usage`'s
 //! `record`/`top`/`clear` but over generic types; `hacivat-app` implements it over the history
 //! store's `completion_usage` table and owns the rule "nothing when history is disabled or the
-//! console is private" (D-061). Until Task 36 the service holds [`NoUsage`]: nothing is recorded
-//! and nothing ranks.
+//! console is private" (D-061). The service holds [`NoUsage`] until the app hands its sink
+//! (`SqlLanguageService::set_usage_sink`, Task 38): nothing is recorded and nothing ranks. ##
+//! m5-t36: the service also keeps the per-document rule (`set_usage_recording`, off until the
+//! app says so), because an entry names only a profile.
 
 use std::sync::Arc;
 
@@ -43,7 +45,7 @@ pub trait UsageSink: 'static {
     fn clear(&self, profile: Option<&str>);
 }
 
-/// The sink until Task 36 hands the app's: records nothing, ranks nothing.
+/// The sink until the app hands its own: records nothing, ranks nothing.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoUsage;
 

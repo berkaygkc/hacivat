@@ -552,6 +552,14 @@ pub(crate) async fn query(
     if open.is_some() || is_copy(spec.sql) {
         return Err(unsupported());
     }
+    // ## m5-sec1: the server must read the text as Hacivat did.
+    crate::exec::Exec {
+        client: cx.client,
+        wire: cx.wire,
+        notices: cx.notices,
+    }
+    .pin_encoding(spec.sql)
+    .await?;
     *cx.report = None;
     // Fix round 1 (I-2): a bytes value in malformed `\x` form is refused here as on MySQL and
     // SQLite (the server would answer 22P02 for a `bytea` parameter, but store it verbatim in a
