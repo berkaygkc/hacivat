@@ -3,6 +3,10 @@
 # statement); gap: the server accepts, Strict does not read it yet (fail closed). Every verdict is Inferred
 # from the MySQL 8.0/8.4 Reference Manual and the MariaDB Knowledge Base; Task 20 checks them on the servers.
 # dialect: mysql, mariadb, both (unknown versions), mysql8.4, mariadb11.4.
+# ## m5-t16c: rows flipped or split per product by Task 20's server evidence (CI run 46968950308,
+# MySQL 8.0.46/8.4.13, MariaDB 10.6.28/10.11.19/11.4.13); a `gap` row Strict now reads is `ok`.
+# ## m5-t16d: rows flipped or split per product by the same run's server evidence (R-M5-94: the
+# plain reads Task 26's switch denied); `tests/t16d.rs` holds their trees.
 ok	both	SELECT 1
 ok	both	SELECT * FROM t
 ok	both	SELECT t.* FROM t
@@ -149,8 +153,8 @@ err	both	SELECT a FROM t LIMIT 1.0
 err	both	SELECT a FROM t ORDER BY a NULLS LAST
 err	both	SELECT a FROM t OFFSET 1
 err	both	SELECT ALL DISTINCT a FROM t
-err	both	SELECT DISTINCT DISTINCT a FROM t
-err	both	SELECT * FROM a FULL JOIN b ON a.x = b.x
+ok	both	SELECT DISTINCT DISTINCT a FROM t
+ok	both	SELECT * FROM a FULL JOIN b ON a.x = b.x
 err	both	SELECT * FROM a LEFT JOIN b
 err	both	SELECT * FROM a NATURAL JOIN b USING (x)
 err	both	SELECT * FROM a.b.c
@@ -169,9 +173,12 @@ err	both	SELECT upper(a) OVER () FROM t
 err	both	SELECT a := 1
 err	both	SELECT a IS DISTINCT FROM b
 err	both	SELECT CAST(a AS text)
-err	both	SELECT CAST(a AS varchar(10))
-err	both	SELECT SUM(a) OVER (GROUPS 1 PRECEDING) FROM t
-err	both	SELECT a FROM t FOR UPDATE WAIT 1
+ok	mariadb	SELECT CAST(a AS varchar(10))
+err	mysql	SELECT CAST(a AS varchar(10))
+ok	mysql	SELECT SUM(a) OVER (GROUPS 1 PRECEDING) FROM t
+err	mariadb	SELECT SUM(a) OVER (GROUPS 1 PRECEDING) FROM t
+ok	mariadb	SELECT a FROM t FOR UPDATE WAIT 1
+err	mysql	SELECT a FROM t FOR UPDATE WAIT 1
 err	both	SELECT a FROM t FOR
 err	both	SELECT a FROM t INTO
 err	both	SELECT 1 INTO x
@@ -194,9 +201,10 @@ err	both	WITH x AS (DELETE FROM t) SELECT 1
 err	both	SELECT * FROM t WHERE a = (WITH x AS (UPDATE t SET a = 1) SELECT 1)
 err	both	SELECT (DELETE FROM t)
 err	both	SELECT 1 UNION (DELETE FROM t)
-err	both	VALUES ROW()
+ok	mysql	VALUES ROW()
+err	mariadb	VALUES ROW()
 err	mysql	VALUES (1)
-err	mysql	SELECT SQL_CACHE a FROM t
+ok	mysql	SELECT SQL_CACHE a FROM t
 err	mysql	SELECT a FROM t ORDER BY a OFFSET 1 ROWS
 err	mysql	SELECT a FROM t ORDER BY a FETCH FIRST 1 ROWS ONLY
 err	mysql	SELECT rank FROM t
@@ -215,29 +223,31 @@ err	mariadb	SELECT * FROM t FOR SYSTEM_TIME ALL
 err	mariadb	WITH x AS (SELECT 1) UPDATE t SET a = 1
 err	mariadb	SELECT dual FROM t
 err	mariadb	SELECT returning FROM t
-err	mariadb	SELECT * FROM a NATURAL INNER JOIN b
+ok	mariadb	SELECT * FROM a NATURAL INNER JOIN b
 err	mariadb	INSERT INTO t TABLE u
 ok	both	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
-err	both	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$'))
+ok	both	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$'))
 err	mysql	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (NESTED '$[*]' COLUMNS (w INT PATH '$'))) AS jt
 err	mariadb	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (NESTED '$[*]' COLUMNS (w INT PATH '$'))) AS jt
-gap	both	SELECT a COLLATE 'utf8mb4_bin' FROM t
+ok	both	SELECT a COLLATE 'utf8mb4_bin' FROM t
 gap	both	SELECT * FROM (a, b) JOIN c ON a.x = c.x
-gap	both	SELECT * FROM a JOIN b JOIN c ON b.x = c.x ON a.x = b.x
-gap	both	SELECT 1 UNION SELECT 2 INTO @x
-gap	both	SELECT offset FROM t
+ok	both	SELECT * FROM a JOIN b JOIN c ON b.x = c.x ON a.x = b.x
+gap	mariadb	SELECT 1 UNION SELECT 2 INTO @x
+ok	mysql	SELECT 1 UNION SELECT 2 INTO @x
+ok	mysql	SELECT offset FROM t
+err	mariadb	SELECT offset FROM t
 gap	both	SELECT a FROM t GROUP BY a DESC
-gap	both	SELECT {d '2020-01-01'}
+ok	both	SELECT {d '2020-01-01'}
 gap	both	SELECT INTERVAL(5, 1, 10)
-gap	both	SELECT UTC_DATE
-gap	both	SELECT SUBSTR('abc' FROM 2)
-gap	both	SELECT MID('abc' FROM 2)
+ok	both	SELECT UTC_DATE
+ok	both	SELECT SUBSTR('abc' FROM 2)
+ok	both	SELECT MID('abc' FROM 2)
 gap	both	SELECT ((SELECT 1) UNION (SELECT 2))
-gap	both	SELECT _latin1'a' 'b'
+ok	both	SELECT _latin1'a' 'b'
 gap	mysql	SELECT @`quoted`
 gap	mysql	SELECT CAST(a AS CHAR ASCII)
-gap	mysql	SELECT CAST(a AS POINT)
-gap	mysql	SELECT LEAD(a) RESPECT NULLS OVER () FROM t
+ok	mysql	SELECT CAST(a AS POINT)
+ok	mysql	SELECT LEAD(a) RESPECT NULLS OVER () FROM t
 ok	both	INSERT INTO t VALUES (1)
 ok	both	INSERT t VALUES (1)
 ok	both	INSERT INTO t VALUE (1), (2)
@@ -302,8 +312,8 @@ err	both	UPDATE t SET
 err	both	UPDATE t SET a
 err	both	UPDATE t SET a = 1 FROM u
 err	both	UPDATE t SET a = 1 LIMIT 1, 2
-err	both	UPDATE t, u SET t.a = 1 ORDER BY t.a
-err	both	UPDATE t JOIN u ON t.a = u.a SET t.a = 1 LIMIT 1
+ok	both	UPDATE t, u SET t.a = 1 ORDER BY t.a
+ok	both	UPDATE t JOIN u ON t.a = u.a SET t.a = 1 LIMIT 1
 err	both	UPDATE t SET a = 1 RETURNING a
 err	both	DELETE t
 err	both	DELETE FROM
@@ -324,12 +334,12 @@ gap	both	DELETE FROM t.* USING t
 gap	both	INSERT INTO t (t.a) VALUES (1)
 gap	mariadb11.4	UPDATE t FOR PORTION OF p FROM '2020-01-01' TO '2021-01-01' SET a = 1
 gap	mariadb11.4	DELETE HISTORY FROM t BEFORE SYSTEM_TIME '2020-01-01'
-err	both	UPDATE t PARTITION (p0), u SET t.a = 1 LIMIT 1
-err	both	UPDATE t AS x FORCE INDEX (i) JOIN u ON x.a = u.a SET x.a = 1 LIMIT 1
+ok	both	UPDATE t PARTITION (p0), u SET t.a = 1 LIMIT 1
+ok	both	UPDATE t AS x FORCE INDEX (i) JOIN u ON x.a = u.a SET x.a = 1 LIMIT 1
 ok	both	UPDATE t PARTITION (p0) SET a = 1 ORDER BY a LIMIT 1
-err	mysql	TABLE t INTO @x
-err	mysql	TABLE t ORDER BY a INTO @x
-err	mysql	VALUES ROW(1) ORDER BY 1 INTO @x
+ok	mysql	TABLE t INTO @x
+ok	mysql	TABLE t ORDER BY a INTO @x
+ok	mysql	VALUES ROW(1) ORDER BY 1 INTO @x
 # ## m5-t20-fr2: server facts from Task 20's differential (CI run 46853892527, MySQL 8.0.46
 # and 8.4.13, MariaDB 10.6.28, 10.11.19 and 11.4.13: a row of the dangerous bucket and its
 # neighbours). Not Inferred: the servers answered.
@@ -376,8 +386,9 @@ ok	mysql8.0	SELECT array FROM t
 ok	mysql8.4	SELECT array FROM t
 ok	mariadb	SELECT array FROM t
 # CI run 46892724060: ER_WRONG_USAGE (1221) on MariaDB 10.6, 10.11 and 11.4 after a twin 1064
-# (a refusal the twin cannot see).
-err	mariadb	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
+# (a refusal the twin cannot see). ## m5-t16d: read (the grammar takes it; the server refuses it
+# after its parse, so it never runs).
+ok	mariadb	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
 ok	mysql	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
 err	mariadb	SELECT SQL_CACHE SQL_NO_CACHE a FROM t
 ok	mariadb	SELECT SQL_NO_CACHE a FROM t

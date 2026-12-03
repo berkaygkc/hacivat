@@ -103,7 +103,8 @@ RenameStmt =
   'ALTER' ObjectKind IfExists? 'ONLY'? (QualifiedName ParamList? | ObjectSignature) 'op'?
   ('ON' QualifiedName)? 'RENAME' ('COLUMN' | 'CONSTRAINT' | 'ATTRIBUTE')? NameRef? 'TO' Name
   ('CASCADE' | 'RESTRICT')?
-| 'RENAME' ('TABLE' | 'TABLES' | 'USER') RenamePair (',' RenamePair)*
+// ## m5-t16c (shared-rule change): MariaDB's `RENAME TABLE IF EXISTS a TO b`.
+| 'RENAME' ('TABLE' | 'TABLES' | 'USER') IfExists? RenamePair (',' RenamePair)*
 
 // `COMMENT ON kind name [(arg types)] [ON table] IS 'text' | NULL` (`CommentStmt`).
 // ## m5-t14c: every kind of the server's `CommentStmt` (`ObjectSignature`s, `LARGE OBJECT n`,
@@ -284,6 +285,22 @@ AlterTableCmd =
 | 'ADD' 'ATTRIBUTE' ColumnDef ('CASCADE' | 'RESTRICT')?
 | 'DROP' 'ATTRIBUTE' IfExists? NameRef ('CASCADE' | 'RESTRICT')?
 | 'ALTER' 'ATTRIBUTE' NameRef ('SET' 'DATA')? 'TYPE' TypeRef CollateConstraint? ('CASCADE' | 'RESTRICT')?
+// ## m5-t16c (shared-rule change): MySQL's and MariaDB's subcommands that name no column
+// definition or constraint (partition maintenance, keys, ordering, conversion, index
+// visibility, check enforcement); a partition name is a `NameRef`.
+| 'TRUNCATE' 'PARTITION' ('ALL' | NameRef (',' NameRef)*)
+| ('DISCARD' | 'IMPORT') ('PARTITION' ('ALL' | NameRef (',' NameRef)*))? 'TABLESPACE'
+| 'DROP' 'PARTITION' NameRef (',' NameRef)*
+| 'COALESCE' 'PARTITION' 'number'
+| 'REMOVE' 'PARTITIONING'
+| 'EXCHANGE' 'PARTITION' NameRef 'WITH' 'TABLE' QualifiedName (('WITH' | 'WITHOUT') 'VALIDATION')?
+| ('ENABLE' | 'DISABLE') 'KEYS'
+| 'FORCE'
+| OrderByClause
+| 'CONVERT' 'TO' ('CHARACTER' 'SET' | 'CHARSET') (Name | 'DEFAULT') ('COLLATE' Name)?
+| 'RENAME' ('INDEX' | 'KEY') NameRef 'TO' Name
+| 'ALTER' ('INDEX' | 'KEY') NameRef ('VISIBLE' | 'INVISIBLE' | 'NOT'? 'IGNORED')
+| 'ALTER' ('CHECK' | 'CONSTRAINT') NameRef 'NOT'? 'ENFORCED'
 
 // The other `ALTER [COLUMN] c` subcommands (the server's `alter_table_cmd` column forms).
 AlterColumnCmd =

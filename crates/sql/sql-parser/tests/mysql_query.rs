@@ -685,8 +685,10 @@ fn hint_reader_never_hides_a_set_var_behind_a_backslash() {
 }
 
 /// ## m5-t15-fr1 (review minors): the UPDATE single-table form is read from the parsed items, so
-/// a partition list or an index hint never hides a second table or a join from the `ORDER BY` /
-/// `LIMIT` rule; a statement that starts with `VALUES` or `TABLE` takes no `INTO`.
+/// a partition list or an index hint never hides a second table or a join. ## m5-t16c (server
+/// evidence, Task 20's differential, CI run 46968950308): a multi-table UPDATE takes `ORDER BY`
+/// and `LIMIT` in the servers' grammar (refused after the parse), and on MySQL a statement that
+/// starts with `VALUES` or `TABLE` takes the trailing `INTO`.
 #[test]
 fn update_order_limit_and_table_into_follow_the_parsed_shape() {
     for text in [
@@ -694,10 +696,10 @@ fn update_order_limit_and_table_into_follow_the_parsed_shape() {
         "UPDATE t USE INDEX (i), u SET t.a = 1 ORDER BY t.a LIMIT 1",
         "UPDATE t x USE INDEX (i), u SET x.a = 1 LIMIT 1",
         "UPDATE t AS x FORCE INDEX (i) JOIN u ON x.a = u.a SET x.a = 1 LIMIT 1",
-        "UPDATE (t) SET a = 1 LIMIT 1",
     ] {
-        rejects(text);
+        accepts(text, StmtKind::Update);
     }
+    accepts("UPDATE (t) SET a = 1 LIMIT 1", StmtKind::Update);
     for text in [
         "UPDATE t PARTITION (p0) SET t.a = 1 ORDER BY a LIMIT 1",
         "UPDATE t AS x FORCE INDEX (i) SET x.a = 1 LIMIT 1",
@@ -712,8 +714,10 @@ fn update_order_limit_and_table_into_follow_the_parsed_shape() {
         "VALUES ROW(1) INTO @x",
         "VALUES ROW(1) ORDER BY 1 INTO @x",
     ] {
-        rejects_in(text, mysql());
+        accepts_in(text, mysql(), StmtKind::Select);
     }
+    rejects_in("VALUES (1) INTO @x", mariadb());
+    rejects_in("TABLE t INTO @x INTO @y", mysql());
     accepts_in("TABLE t ORDER BY a LIMIT 1", mysql(), StmtKind::Select);
 }
 
@@ -851,10 +855,12 @@ fn t17_carries_are_errors() {
         "SELECT sum(*) FROM t",
         "SELECT count(t.*) FROM t",
         "SELECT a COLLATE x.y FROM t",
-        "SELECT a COLLATE 'utf8mb4_bin' FROM t",
     ] {
         rejects(text);
     }
+    // ## m5-t16d (named exception; server evidence, Task 20's differential): a plain string names
+    // the collation on both products (`tests/t16d.rs`).
+    accepts("SELECT a COLLATE 'utf8mb4_bin' FROM t", StmtKind::Select);
     for text in [
         "SELECT count(*), count(ALL *), count(DISTINCT a, b) FROM t",
         // ## m5-t20-fr2 (named exception; server evidence, Task 20's differential): the bare word `binary` after `COLLATE` is the
@@ -1129,10 +1135,14 @@ fn multi_table_targets_are_identifiable() {
     );
     rejects_in("DELETE FROM t AS x WHERE x.a = 1", my_at(8, 0, 15));
     rejects_in("DELETE FROM t AS x WHERE x.a = 1", mariadb());
-    // Multi-table forms take no ORDER BY or LIMIT; `LIMIT m, n` is a query's.
-    for text in [
-        "UPDATE t, u SET t.a = 1 ORDER BY t.a",
+    // ## m5-t16c: a multi-table UPDATE takes ORDER BY and LIMIT (refused after the parse);
+    // a multi-table DELETE takes neither; `LIMIT m, n` is a query's.
+    accepts("UPDATE t, u SET t.a = 1 ORDER BY t.a", StmtKind::Update);
+    accepts(
         "UPDATE t JOIN u ON t.a = u.a SET t.a = 1 LIMIT 1",
+        StmtKind::Update,
+    );
+    for text in [
         "DELETE t FROM t JOIN u ON t.a = u.a LIMIT 1",
         "DELETE FROM t, u USING t, u ORDER BY 1",
         "UPDATE t SET a = 1 LIMIT 1, 2",
@@ -1206,7 +1216,9 @@ fn statement_kinds_from_every_t15_row() {
     }
     // MySQL's VALUES statement needs ROW.
     rejects_in("VALUES (1)", mysql());
-    rejects_in("VALUES ROW()", mysql());
+    // ## m5-t16d (named exception; server evidence, Task 20's differential): MySQL reads `VALUES
+    // ROW()` (3942 after the parse; `tests/t16d.rs`).
+    accepts_in("VALUES ROW()", mysql(), StmtKind::Values);
     // WITH before INSERT or REPLACE: MySQL puts it inside (`INSERT … WITH … SELECT`).
     rejects("WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x");
     accepts(
@@ -1269,11 +1281,10 @@ fn mysql_expressions_parse() {
         // DISTINCT/ALL only in aggregates; OVER only after an aggregate or a window function.
         "SELECT upper(DISTINCT a) FROM t",
         "SELECT upper(a) OVER () FROM t",
-        // Unknown cast types; GROUPS frames; EXCLUDE.
+        // Unknown cast types; EXCLUDE.
         "SELECT CAST(a AS VARCHAR(10)) FROM t",
         "SELECT CAST(a AS INT) FROM t",
         "SELECT SUM(a) OVER (ROWS 1 PRECEDING EXCLUDE CURRENT ROW) FROM t",
-        "SELECT SUM(a) OVER (GROUPS 1 PRECEDING) FROM t",
         // Reserved words as names.
         "SELECT select FROM t",
         "SELECT a AS from FROM t",
@@ -1282,6 +1293,16 @@ fn mysql_expressions_parse() {
         rejects_in(text, mysql());
     }
     accepts_in("SELECT CAST(a AS INT) FROM t", mariadb(), StmtKind::Select);
+    // ## m5-t16c (Task 20's differential, CI run 46968950308): MySQL reads a GROUPS frame
+    // (refused after the parse), MariaDB has none; MariaDB casts to VARCHAR(n), MySQL does not.
+    let groups = "SELECT SUM(a) OVER (GROUPS 1 PRECEDING) FROM t";
+    accepts_in(groups, mysql(), StmtKind::Select);
+    rejects_in(groups, mariadb());
+    accepts_in(
+        "SELECT CAST(a AS VARCHAR(10)) FROM t",
+        mariadb(),
+        StmtKind::Select,
+    );
     // MariaDB sequences: NEXT VALUE FOR advances one (the tree shows it).
     accepts_in(
         "SELECT NEXT VALUE FOR db.s, PREVIOUS VALUE FOR s",
@@ -1335,25 +1356,35 @@ fn mysql_queries_parse() {
         accepts_in(text, mysql(), StmtKind::Select);
         rejects_in(text, maria_at(11, 4, 0));
     }
-    // ## m5-t20-fr3: see above.
+    // ## m5-t20-fr3: see above. ## m5-t16d (named exception; server evidence, Task 20's
+    // differential): MariaDB's grammar reads it, the 1221 comes after its parse.
     let rollup = "SELECT a FROM t WHERE b = 1 GROUP BY a WITH ROLLUP HAVING COUNT(*) > 1 ORDER BY a DESC LIMIT 5, 10";
     accepts_in(rollup, mysql(), StmtKind::Select);
-    rejects_in(rollup, mariadb());
+    accepts_in(rollup, mariadb(), StmtKind::Select);
     for text in [
         "SELECT id FROM t ORDER BY id OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY",
         "SELECT id FROM t ORDER BY id FETCH FIRST 2 ROWS WITH TIES",
-        "SELECT SQL_CACHE a FROM t",
         "SELECT a FROM t LOCK IN SHARE MODE NOWAIT",
     ] {
         accepts_in(text, mariadb(), StmtKind::Select);
         rejects_in(text, mysql());
     }
+    // ## m5-t16c: MySQL 8.0 and 8.4 still read `SQL_CACHE` (Task 20's differential); MariaDB's
+    // `WAIT n` is not MySQL's.
+    accepts("SELECT SQL_CACHE a FROM t", StmtKind::Select);
+    accepts_in(
+        "SELECT a FROM t FOR UPDATE WAIT 5",
+        mariadb(),
+        StmtKind::Select,
+    );
+    rejects_in("SELECT a FROM t FOR UPDATE WAIT 5", mysql());
     rejects_in("SELECT id FROM t OFFSET 1 ROWS", maria_at(10, 5, 0));
     for text in [
-        // MySQL has no target-less SELECT, no bare `*` after another item, no FULL JOIN.
+        // MySQL has no target-less SELECT, no bare `*` after another item, no FULL JOIN
+        // (## m5-t16c: `a FULL JOIN b ON …` is `a` aliased `full`; `FULL OUTER JOIN` is no join).
         "SELECT FROM t",
         "SELECT a, * FROM t",
-        "SELECT * FROM a FULL JOIN b ON a.x = b.x",
+        "SELECT * FROM a FULL OUTER JOIN b ON a.x = b.x",
         // Outer joins need a condition; natural joins take none.
         "SELECT * FROM a LEFT JOIN b",
         "SELECT * FROM a NATURAL JOIN b ON a.x = b.x",
@@ -1370,13 +1401,11 @@ fn mysql_queries_parse() {
         // FORCE INDEX names one; index hints follow the alias.
         "SELECT * FROM t FORCE INDEX ()",
         "SELECT * FROM t USE INDEX (i) AS x",
-        // MariaDB's WAIT n is not read; NULLS is not MySQL's.
-        "SELECT a FROM t FOR UPDATE WAIT 5",
+        // NULLS is not MySQL's.
         "SELECT a FROM t ORDER BY a NULLS FIRST",
-        // ## m5-t16b: JSON_TABLE is read now; without its required alias it is an error.
-        "SELECT * FROM JSON_TABLE('[1, 2, 3]', '$[*]' COLUMNS (v INT PATH '$'))",
-        // MySQL's right-nested joins are not read (fail closed).
-        "SELECT * FROM a JOIN b JOIN c ON c.x = b.x ON b.y = a.y",
+        // ## m5-t16d (named exception; server evidence, Task 20's differential): the right-nested
+        // joins are read now (`tests/t16d.rs`); a third condition still has no join.
+        "SELECT * FROM a JOIN b JOIN c ON c.x = b.x ON b.y = a.y ON 1",
         // ASC/DESC in GROUP BY (MariaDB's, MySQL 5.7's) is not read (`GROUP BY ROLLUP(a)` is a call).
         "SELECT a FROM t GROUP BY a DESC",
     ] {

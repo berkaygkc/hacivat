@@ -484,7 +484,15 @@ pub(crate) static STMT_TABLE: [StmtEntry; 67] = [
         first: "ANALYZE",
         second: None,
         kind: StmtKind::Analyze,
-        kinds: &[StmtKind::Analyze],
+        // ## m5-t16d: MariaDB's `ANALYZE statement` is the statement's own kind.
+        kinds: &[
+            StmtKind::Analyze,
+            StmtKind::Select,
+            StmtKind::Insert,
+            StmtKind::Replace,
+            StmtKind::Update,
+            StmtKind::Delete,
+        ],
         parse: utility::analyze_statement,
     }, // T16 (## m5-t16)
     StmtEntry {

@@ -144,10 +144,10 @@ fn name_or_call(p: &mut Parser<'_>) -> CompletedMarker {
     }
     qualified_name(p, check_reserved);
     if is_call && p.at(K::L_PAREN) {
-        arg_list(p);
+        let ordered = arg_list(p);
         // ## m5-t17: SQLite's `FILTER (WHERE …)` and `OVER …` after a call.
         if is_sqlite(p) {
-            crate::grammar::sqlite::expr::call_suffix(p);
+            crate::grammar::sqlite::expr::call_suffix(p, ordered);
         }
         m.complete(p, K::CALL_EXPR)
     } else {
@@ -237,9 +237,13 @@ pub(crate) fn star(p: &mut Parser<'_>) -> CompletedMarker {
     m.complete(p, K::STAR)
 }
 
-/// `ARG_LIST { '(' ('DISTINCT' | 'ALL')? (ARG (',' ARG)*)? ')' }`, at `(`, one nesting level.
-fn arg_list(p: &mut Parser<'_>) {
+/// `ARG_LIST { '(' ('DISTINCT' | 'ALL')? (ARG (',' ARG)*)? ORDER_BY_CLAUSE? ')' }`, at `(`, one
+/// nesting level; answers whether it holds an `ORDER BY`. ## m5-t16d: SQLite 3.44's aggregate
+/// `ORDER BY` after at least one argument expression (`idj LP distinct exprlist ORDER BY
+/// sortlist RP`; never after `*`), its sort expressions walked like any other.
+fn arg_list(p: &mut Parser<'_>) -> bool {
     let m = p.start();
+    let mut ordered = false;
     let _ = p.nest(|p| {
         p.bump(); // (
         let quantified = p.at_kw(kw::DISTINCT) || p.at_kw(kw::ALL);
@@ -249,6 +253,7 @@ fn arg_list(p: &mut Parser<'_>) {
         // ## m5-t17: SQLite takes a star only as `f(*)` (no `t.*`, no other argument, no
         // `DISTINCT`).
         let mut first = true;
+        let mut exprs = false;
         if !p.at(K::R_PAREN) {
             loop {
                 let a = p.start();
@@ -262,6 +267,7 @@ fn arg_list(p: &mut Parser<'_>) {
                     star(p);
                 } else {
                     expr_or_missing(p);
+                    exprs = true;
                 }
                 a.complete(p, K::ARG);
                 if !p.eat(K::COMMA) {
@@ -269,9 +275,15 @@ fn arg_list(p: &mut Parser<'_>) {
                 }
             }
         }
+        if exprs && is_sqlite(p) && p.at_kw(kw::ORDER) && p.nth_at_kw(1, kw::BY) {
+            crate::grammar::sqlite::gate(p, crate::grammar::sqlite::AGGREGATE_ORDER_BY_SINCE);
+            crate::grammar::sqlite::select::order_by(p);
+            ordered = true;
+        }
         expect_r_paren(p);
     });
     m.complete(p, K::ARG_LIST);
+    ordered
 }
 
 /// At `(`: `SUBQUERY_EXPR { '(' SELECT_STMT ')' }` when a query starts inside, else
@@ -354,8 +366,20 @@ pub(crate) fn cast_call(p: &mut Parser<'_>) -> CompletedMarker {
         p.bump(); // CAST
         p.bump(); // (
         expr_or_missing(p);
+        // ## m5-t16c: MySQL 8.0.22+'s `CAST(ts AT TIME ZONE [INTERVAL] '+00:00' AS DATETIME[(n)])`.
+        let at_time_zone =
+            is_mysql(p) && p.at_kw(kw::AT) && p.nth_at_kw(1, kw::TIME) && p.nth_at_kw(2, kw::ZONE);
+        if at_time_zone {
+            crate::grammar::mysql::expr::cast_at_time_zone(p);
+        }
         if p.expect_kw(kw::AS) {
+            if at_time_zone && !p.at_kw(kw::DATETIME) {
+                p.error(E::UnexpectedToken);
+            }
             type_ref(p);
+            if is_mysql(p) {
+                crate::grammar::mysql::expr::cast_array(p);
+            }
         }
         expect_r_paren(p);
     });
@@ -422,6 +446,11 @@ pub(crate) fn type_ref(p: &mut Parser<'_>) {
 /// `x IN (…)`'s list after `IN`: at `(`, the subquery or the parenthesised list (the tokens of
 /// the `IN_EXPR` itself), one nesting level.
 pub(crate) fn in_list(p: &mut Parser<'_>) {
+    // ## m5-t16d: SQLite's `x IN [schema.]table` and `x IN [schema.]f(args)`.
+    if is_sqlite(p) && crate::grammar::sqlite::nth_is_nm(p, 0) {
+        crate::grammar::sqlite::select::in_table(p);
+        return;
+    }
     if !p.at(K::L_PAREN) {
         p.error(E::UnexpectedToken);
         return;

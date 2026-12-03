@@ -11,6 +11,10 @@
 # Functions", "SHOW WARNINGS", "SHOW ERRORS"; MariaDB Knowledge Base "JSON_TABLE", "SHOW AUTHORS",
 # "SHOW CONTRIBUTORS", "SHOW LOCALES"), Inferred until Task 20's server differential.
 # ---- JSON_TABLE: the read corpus's rows
+# ## m5-t16c: rows flipped or split per product by Task 20's server evidence (CI run 46968950308,
+# MySQL 8.0.46/8.4.13, MariaDB 10.6.28/10.11.19/11.4.13); a `gap` row Strict now reads is `ok`.
+# ## m5-t16d: rows flipped or split per product by the same run's server evidence (R-M5-94: the
+# plain reads Task 26's switch denied); `tests/t16d.rs` holds their trees.
 ok	all	Select	SELECT * FROM JSON_TABLE('[1, 2, 3]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
 ok	all	Select	SELECT jt.v FROM JSON_TABLE('[{"v": 1}]', '$[*]' COLUMNS (v INT PATH '$.v')) AS jt
 # ---- JSON_TABLE: the column forms
@@ -48,7 +52,7 @@ ok	all	Select	SELECT * FROM JSON_TABLE(?, '$[*]' COLUMNS (v INT PATH '$')) AS jt
 ok	all	Insert	INSERT INTO t (a) SELECT v FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
 ok	all	Explain	EXPLAIN SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
 # ---- JSON_TABLE: what the servers reject
-err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$'))
+ok	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$'))
 err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt (a)
 err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS 'jt'
 err	all	Select	SELECT * FROM JSON_TABLE('[1]', CONCAT('$', '[*]') COLUMNS (v INT PATH '$')) AS jt
@@ -65,7 +69,8 @@ err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS ()) AS jt
 err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT)) AS jt
 err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v PATH '$')) AS jt
 err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (id INT FOR ORDINALITY)) AS jt
-err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (b INT EXISTS PATH '$' NULL ON EMPTY)) AS jt
+ok	my	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (b INT EXISTS PATH '$' NULL ON EMPTY)) AS jt
+err	maria	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (b INT EXISTS PATH '$' NULL ON EMPTY)) AS jt
 err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' NULL ON EMPTY NULL ON EMPTY)) AS jt
 err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' NULL ON ERROR NULL ON ERROR)) AS jt
 err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' DEFAULT ON EMPTY)) AS jt
@@ -92,11 +97,12 @@ err	all	Select	SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (NESTED PATH COLUMNS 
 err	all	Select	SELECT * FROM (JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$')) AS jt)
 ok	all	Select	SELECT * FROM (JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$')) AS jt JOIN t ON TRUE)
 # ---- JSON_TABLE: the servers accept, Strict does not read (fail closed)
-gap	maria	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' NULL ON ERROR NULL ON EMPTY)) AS jt
-gap	my	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' NULL ON ERROR NULL ON EMPTY)) AS jt
-gap	my	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' DEFAULT 0 ON EMPTY)) AS jt
-gap	my	Select	SELECT * FROM JSON_TABLE('[1]', '$' '[*]' COLUMNS (v INT PATH '$')) AS jt
-gap	my	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v ENUM('a', 'b') PATH '$')) AS jt
+ok	maria	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' NULL ON ERROR NULL ON EMPTY)) AS jt
+ok	my	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' NULL ON ERROR NULL ON EMPTY)) AS jt
+ok	my	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' DEFAULT 0 ON EMPTY)) AS jt
+ok	maria	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' DEFAULT 0 ON EMPTY)) AS jt
+ok	my	Select	SELECT * FROM JSON_TABLE('[1]', '$' '[*]' COLUMNS (v INT PATH '$')) AS jt
+ok	my	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v ENUM('a', 'b') PATH '$')) AS jt
 gap	my	Select	SELECT * FROM JSON_TABLE('["a"]', '$[*]' COLUMNS (v VARCHAR(10) COLLATE utf8mb4_bin PATH '$')) AS jt
 # ---- SHOW COUNT(*) WARNINGS | ERRORS
 ok	all	Show	SHOW COUNT(*) WARNINGS

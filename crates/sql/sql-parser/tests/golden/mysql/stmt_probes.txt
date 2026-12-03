@@ -5,6 +5,10 @@
 # Task 20 checks them on the servers. dialect: mysql, mariadb, both (unknown versions), mysql8.4,
 # mariadb11.4. A `\n` in a statement is a line break.
 # ---- CREATE TABLE
+# ## m5-t16c: rows flipped or split per product by Task 20's server evidence (CI run 46968950308,
+# MySQL 8.0.46/8.4.13, MariaDB 10.6.28/10.11.19/11.4.13); a `gap` row Strict now reads is `ok`.
+# ## m5-t16d: rows flipped or split per product by the same run's server evidence (R-M5-94: the
+# plain reads Task 26's switch denied); `tests/t16d.rs` holds their trees.
 ok	both	CREATE TABLE t (a INT)
 ok	both	CREATE TABLE IF NOT EXISTS db.t (a INT NOT NULL AUTO_INCREMENT PRIMARY KEY, b VARCHAR(20) DEFAULT 'x')
 ok	both	CREATE TEMPORARY TABLE t (a INT)
@@ -40,7 +44,7 @@ ok	mariadb	CREATE OR REPLACE TABLE t (a INT)
 ok	mariadb	CREATE TABLE t (a INT AS (1) PERSISTENT)
 ok	mariadb	CREATE TABLE t (a INET6, b UUID)
 ok	both	CREATE TABLE `t` (`id` int(11) NOT NULL AUTO_INCREMENT, `name` varchar(255) DEFAULT NULL, PRIMARY KEY (`id`), KEY `idx_name` (`name`)) ENGINE=InnoDB AUTO_INCREMENT=5 DEFAULT CHARSET=utf8mb4
-err	both	CREATE TABLE t
+ok	both	CREATE TABLE t
 err	both	CREATE TABLE t (a FOO)
 err	both	CREATE TABLE t (a VARCHAR)
 err	both	CREATE TABLE t (a INT,)
@@ -100,7 +104,7 @@ ok	mariadb	CREATE PROCEDURE IF NOT EXISTS p() BEGIN END
 err	both	CREATE PROCEDURE p() BEGIN SELECT 1 END
 err	both	CREATE PROCEDURE p() BEGIN SELECT 1;
 err	both	CREATE PROCEDURE p() RETURN 1
-err	both	CREATE FUNCTION f RETURNS STRING SONAME 'udf.so'
+ok	both	CREATE FUNCTION f RETURNS STRING SONAME 'udf.so'
 err	both	CREATE FUNCTION f() RETURNS INT BEGIN COMMIT; RETURN 1; END
 err	both	CREATE PROCEDURE p() BEGIN CREATE PROCEDURE q() BEGIN END; END
 err	both	CREATE PROCEDURE p() BEGIN USE db; END
@@ -143,7 +147,8 @@ err	both	CREATE PROCEDURE p() BEGIN SIGNAL; END
 err	both	CREATE PROCEDURE p() BEGIN DECLARE UNDO HANDLER FOR SQLEXCEPTION SET @a = 1; END
 err	both	CREATE PROCEDURE p() BEGIN DECLARE a INT; FETCH c a; END
 err	both	CREATE PROCEDURE p() BEGIN SELECT 1 /*!; DROP TABLE t */; END
-err	both	CREATE PROCEDURE p() BEGIN BEGIN NOT ATOMIC SELECT 1; END; END
+ok	mariadb	CREATE PROCEDURE p() BEGIN BEGIN NOT ATOMIC SELECT 1; END; END
+err	mysql	CREATE PROCEDURE p() BEGIN BEGIN NOT ATOMIC SELECT 1; END; END
 err	both	CREATE PROCEDURE p() BEGIN SELECT 1 INTO x FROM t, (SELECT 1 INTO y) AS d; END
 gap	mariadb	CREATE PROCEDURE p() BEGIN FOR i IN 1..3 DO SELECT i; END FOR; END
 gap	mariadb	IF 1 THEN SELECT 1; END IF
@@ -158,12 +163,20 @@ ok	both	ALTER TABLE t ENGINE = InnoDB, ALGORITHM = INPLACE, LOCK = NONE
 ok	both	ALTER TABLE t DEFAULT CHARSET = utf8mb4
 ok	both	ALTER TABLE db.t COMMENT = 'x'
 ok	mariadb	ALTER TABLE IF EXISTS t ADD COLUMN IF NOT EXISTS b INT
-err	both	ALTER TABLE t
-err	both	ALTER TABLE t TRUNCATE PARTITION p0
-err	both	ALTER TABLE t ORDER BY a
-err	both	ALTER TABLE t CONVERT TO CHARACTER SET utf8mb4
+ok	both	ALTER TABLE t
+ok	both	ALTER TABLE t TRUNCATE PARTITION p0
+ok	both	ALTER TABLE t ORDER BY a
+# ## m5-t16c-fr1: ALTER TABLE … ORDER BY takes column names only (the servers' simple_ident_nospvar).
+err	both	ALTER TABLE t ORDER BY (SELECT sys_exec('x'))
+err	both	ALTER TABLE t ORDER BY f(a)
+# ## m5-t16c-fr2: unreserved stop-set words are column names there.
+ok	mysql	ALTER TABLE t ORDER BY offset
+ok	mysql	ALTER TABLE t ORDER BY returning
+ok	mariadb	ALTER TABLE t ORDER BY window
+ok	both	ALTER TABLE t ORDER BY full
+ok	both	ALTER TABLE t CONVERT TO CHARACTER SET utf8mb4
 err	both	ALTER TABLE t ADD COLUMN (a INT, b INT)
-err	both	ALTER TABLE t EXCHANGE PARTITION p WITH TABLE u
+ok	both	ALTER TABLE t EXCHANGE PARTITION p WITH TABLE u
 gap	mariadb	ALTER ONLINE TABLE t ADD b INT
 ok	both	DROP TABLE t
 ok	both	DROP TEMPORARY TABLE IF EXISTS t, db.u CASCADE
@@ -311,8 +324,9 @@ err	mariadb	SHOW LOCALES
 err	mysql	SHOW AUTHORS
 err	mysql	SHOW CONTRIBUTORS
 err	mysql	SHOW LOCALES
-gap	both	SHOW PROFILE CPU FOR QUERY 1
-gap	mariadb	SHOW EXPLAIN FOR 1
+ok	both	SHOW PROFILE CPU FOR QUERY 1
+ok	mariadb	SHOW EXPLAIN FOR 1
+err	mysql	SHOW EXPLAIN FOR 1
 ok	both	USE db
 ok	both	USE `my db`
 err	both	USE
@@ -407,8 +421,9 @@ ok	both	ANALYZE TABLE t
 ok	both	ANALYZE NO_WRITE_TO_BINLOG TABLE t, db.u
 ok	both	ANALYZE LOCAL TABLE t
 err	both	ANALYZE TABLE
-gap	mysql	ANALYZE TABLE t UPDATE HISTOGRAM ON a WITH 10 BUCKETS
-gap	mariadb	ANALYZE SELECT 1
+ok	mysql	ANALYZE TABLE t UPDATE HISTOGRAM ON a WITH 10 BUCKETS
+ok	mariadb	ANALYZE SELECT 1
+err	mysql	ANALYZE SELECT 1
 # ---- admin heads (kind only)
 ok	both	KILL 5
 ok	both	KILL QUERY 5
@@ -432,7 +447,7 @@ err	both	FLUSH TABLES /*! ; DROP TABLE t */
 # ---- sql_mode=ORACLE (MariaDB) and statements outside the scope
 ok	mysql	CREATE TABLE t (a INT)
 err	both	CREATE TABLE t (a INT) PARTITION BY HASH(a + (SELECT 1)) PARTITIONS 2
-err	both	KILL (SELECT id FROM t LIMIT 1)
+ok	both	KILL (SELECT id FROM t LIMIT 1)
 err	both	CREATE TABLE t (a INT) PARTITION BY HASH(a) PARTITIONS 2 /*!; DROP TABLE u */
 err	both	EXPLAIN FORMAT = JSON t
 # ---- m5-t16-fr1 (the hostile review's shapes)
@@ -442,9 +457,11 @@ ok	mariadb	CREATE TABLE t (a INT) PARTITION BY HASH(a) VALUES (1)
 ok	both	CREATE TABLE t (a INT) PARTITION BY LIST (a) (PARTITION p0 VALUES IN (1, 2))
 err	both	CREATE TABLE t (a INT) PARTITION BY RANGE (a) (PARTITION p0 VALUES LESS THAN ((TABLE u)))
 err	both	CREATE TABLE t (a INT) PARTITION BY LIST (a) (PARTITION p0 VALUES IN ((VALUES ROW(1))))
-err	both	KILL (TABLE u)
-err	both	KILL (VALUES ROW(1))
-err	both	KILL (WITH x AS (SELECT 1) SELECT * FROM x)
+ok	mysql	KILL (TABLE u)
+err	mariadb	KILL (TABLE u)
+ok	mysql	KILL (VALUES ROW(1))
+err	mariadb	KILL (VALUES ROW(1))
+ok	both	KILL (WITH x AS (SELECT 1) SELECT * FROM x)
 ok	both	FLUSH TABLE t
 ok	both	SET PASSWORD := 'pw'
 ok	mariadb	SET PASSWORD := PASSWORD('pw')
@@ -522,7 +539,7 @@ err	mariadb	SET PASSWORD FOR u = 'new' REPLACE 'old' RETAIN CURRENT PASSWORD
 err	mariadb	CREATE INDEX i ON t ((a + 1))
 err	mariadb	CREATE TABLE t (a INT, INDEX ((a + 1)))
 ok	mysql	CREATE TABLE t (a INT, INDEX ((a + 1)))
-err	mariadb	CREATE ROLE IF NOT EXISTS reader, writer
+ok	mariadb	CREATE ROLE IF NOT EXISTS reader, writer
 ok	mariadb	CREATE ROLE IF NOT EXISTS reader
 err	mariadb	CREATE USER u IDENTIFIED BY RANDOM PASSWORD
 err	mariadb	CREATE USER u IDENTIFIED WITH caching_sha2_password BY 'pw'
