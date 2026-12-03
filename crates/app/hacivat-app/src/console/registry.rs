@@ -115,6 +115,8 @@ impl Consoles {
         if c.focused == Some(id) {
             c.focused = None;
         }
+        // ## m5-t40-lint-config (named line): its lint inputs go with it.
+        crate::console::lint_wiring::detach(id, cx);
     }
 
     // ## m4b-t01b-seams (named lines, plan Task 1b)

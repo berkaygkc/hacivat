@@ -8864,3 +8864,125 @@ The UI is ADR 0007 `## m5-t42`. The engine-facing parts:
   U+3164, U+FFA0, U+2800; 22 code points); `AliasWord` needed it because the Hangul fillers are
   letters to Unicode. Test `m5_t42_invisible_characters_are_refused_in_table_names_and_aliases`.
 - The preview's wrapping is ADR 0007 `## m5-t42-fr2` (I3).
+
+## m5-t40 — format and lint wiring; one-click Safe fixes (SQL-FMT in the editor; R-M5-12)
+
+(Task 40: `hacivat-sql-editor/src/{format,lint_config}.rs`, `service.rs` (named items: the
+`Lang` fields `lint`/`fixes`, `ReqKind::{Format, Fix}`, the trait's `format`, `keyword_case`,
+`apply_fix`, `config_of`'s lint), `hacivat-app/src/console/{format_toast,lint_wiring}.rs`
+(named lines in `console/{mod,view,registry}.rs`, `exec_ui/context.rs`,
+`scripts/projection.rs`); named exceptions `hacivat-scripts/src/manifest.rs`
+(`read_project_lint`) and the editor's seam (ADR 0007 `## m5-t40`). Tests
+`hacivat-sql-editor/tests/format_m5.rs` (10), `hacivat-app/tests/{format_m5,lint_m5}.rs`
+(4 + 7), `hacivat-ui-editor/tests/format_commands.rs` (4), unit tests in `format.rs`,
+`lint_config.rs` and `commands/format.rs`.)
+
+### Format and keyword case
+
+- **Every job is a point read of the analysis host on the parse pool** (`point_job`, the
+  immediate lane), over the snapshot of exactly the request's version: the text, sema's split
+  (the editor's client), each statement's Tolerant parse (`Analysis::parse`), the dialect.
+  Nothing parses on the UI thread or a GPUI executor thread (R-M5-25); libpg_query is reached
+  only through `sql-fmt`'s verification at `Format` priority (R-M5-28). An answer for another
+  version is never given (the editor refuses one too). Timeout 30 s (`FORMAT_TIMEOUT`): a
+  format that has not answered by then changes nothing.
+- **Scope** (`format::selected`): a caret → `statement_at` (touching counts); selections →
+  every statement a non-empty range intersects; the document → all. The selected statements
+  are formatted in runs of neighbours, one `format_range` per run, so a multi-caret selection
+  never formats the statements between its ranges.
+- **Options:** `format_preview::format_options(settings.format)`, the preview's mapping
+  (`## m5-t42`'s carry), handed to the service by the app at start and on every settings change
+  (`set_format_settings`).
+- **Skips** become `SkippedUnit { index (in the scope, from 1), kind }`: `ParseError` →
+  `SyntaxError`; `VerifyFailed`, `SplitChanged`, `CommentUnplaceable`, `OracleUnavailable` →
+  `Verification`; anything else → `NotImplemented`. `FormatOff` (the user's own
+  `-- hacivat-format: off`) is neither formatted nor reported. A skipped statement keeps every
+  byte (`format_range`'s rule); the others are formatted.
+- **No builders (SQLite, Generic, …): a reformat is keyword case only** (NOTES surface 8),
+  with the options' keyword case (`Preserve`: nothing). `FormatOutcome::keyword_case_only`
+  (new field, ADR 0007) says so; the toast adds the SQLite note.
+- **`editor.keyword_case`** is "Keyword case: UPPER" (`hv-cmd-editor-keyword-case`, one
+  command): `normalize_keywords(…, Upper)` per selected statement (FMT-03, every dialect; a
+  statement whose re-cased text does not verify keeps its case). `formatted` counts the
+  statements that changed. **Deviation:** the NOTES palette's "Keyword case: lower" has no
+  command (the keymap seam has one id); a lower-case command is a later row.
+
+### One-click fixes (R-M5-12)
+
+- **Offered** only by `SqlLanguageService::fix_ids(doc, version, &Diag)`: a lint diagnostic of
+  a rule whose `FixSafety` is `Safe`, with **exactly one** fix (an ambiguous column with
+  several qualifiers is the user's pick, not one click), stored fresh at the editor's version
+  (a mapped diagnostic is never fresh, and its fixes are cleared, `## m5-t36`). The id is
+  remembered with the version, the diagnostic and the text its range had then; entries of
+  another version are dropped at the next call. The same diagnostic at the same version keeps
+  its id. **Carry (T39 / the merge):** the diagnostics renderer fills
+  `EditorDiagnostic::fixes` from `fix_ids` (the editor shows Apply fix for exactly these, in
+  the hover card and the problems panel; ADR 0007 `## m5-t08` fr1's contract).
+- **`apply_fix`** answers `Refused(Stale)` for a version that is not the editor's or an id not
+  offered at it, else runs `format::fix_job` as a point read: the diagnostic's text in that
+  version must equal the remembered text (**C-M5-9**: a stale qualifier — or any — fix never
+  applies), the fix must still be one-click, and `sql_lint::apply_fixes_in(text, [diag],
+  FixPick::Fix { 0, 0 }, ctx, env)` re-reads it as its closed form and verifies it (R-M5-77,
+  R-M5-80: `SplitShape` / `same_boundaries` inside). `env` is the diagnostic's statement's
+  `view_before` and `context_before` (the catalog and context it was found with, ADR 0010
+  `## m5-t31-fr1` M8) and the session's `sql_mode_known`. The fixed text comes back as one
+  edit (common prefix and suffix kept, on char boundaries); the editor lands it as one
+  `input.apply_fix` group (Task 8).
+- **Never unverified.** Any `FixError` — `OracleUnavailable` included — and a verification
+  that does not answer within 5 s (`FIX_TIMEOUT`: the job waits for the oracle's queue, where
+  `FixVerify` overtakes `Format` and `Diagnostics`) answer `Refused(NotVerified)`.
+  `fix_waits_for_the_oracle_or_refuses`: with 200 diagnostics jobs queued (10 ms each), the
+  fix's answer lands verified while more than 100 are still queued; with the oracle
+  unavailable (test hook `simulate_oracle_unavailable`, which runs the pool job with
+  `sql_oracle_pg::stack::simulate_unavailable_on_this_thread`) it is refused and the text is
+  unchanged. Test hook `OracleLoad` (doc-hidden) queues the diagnostics jobs (the app has no
+  `sql-oracle-pg` edge).
+
+### Lint configuration (`lint_config.rs`)
+
+- `user_layer(LintSettings)`: each `lint.rules` row (`Default` absent; `WeakWarning` → `Info`)
+  and `lint.missing_group_by_on_sqlite` (`## m5-t42-fr1`'s carry).
+- **The project file** (R-M5-35): `hacivat_scripts::manifest::read_project_lint(library_dir)`
+  reads `.hacivat/sql.toml` exactly as the manifest is read (directory handles, no link
+  followed — a `.hacivat` or `sql.toml` link anywhere is `LinkIgnored` —, a plain file of at
+  most 64 KiB, never a dataless one). `parse_project_file` reads only `[lint.rules]`: keys a
+  rule id, a group or `all` (`sql_lint::rule_ids`), values `off`/`info`/`warning`/`error`
+  (`weak_warning` → `info`). Anything else — another table or key, an unknown rule, a bad
+  value, too large, not UTF-8, nested deeper than 8, invalid TOML — is a `ProjectDiag`
+  (escaped and cut keys, never a value; at most 32, then a count) and sets nothing. It is read
+  once per script tab, on the background executor; Hacivat never writes it. The diagnostics are
+  logged (`tracing`, counts only); **carry (T44 or later):** show them (a notice in Settings ›
+  Lint).
+- `lint_config(user, project, facts)`: `LintConfig::layered(user, project)`, then the
+  session's facts set last, so no layer can change them:
+  - `SessionFacts::from_sql_mode(dialect, sql_mode)` (MySQL/MariaDB only, the comma-separated
+    words ASCII case-insensitively): `only_full_group_by`, `sql_mode_known`, `strict_mode`
+    (`STRICT_TRANS_TABLES` or `STRICT_ALL_TABLES`). The app passes the raw value its context
+    probe read (`exec_ui/context.rs`, named lines; ADR 0010 near `## m5-t32`'s rule 17 carry
+    "per-console session facts").
+  - `with_session(read_only)`: **`LintConfig::connection_profile`** (`## m5-t32`'s carry) is
+    `ReadOnlyPlusExplain` for a read-only session (what Run's gate checks a read-only session
+    with, `hacivat-exec` `gate.rs`), `Admin` for a read-write one, `None` without a session.
+- **The app** (`console/lint_wiring.rs`): every console's service gets
+  `set_lint_config(doc, lint_config(…))` (the host file's `FileConfig.lint`, Task 36's carry;
+  a change reconfigures the file and asks its diagnostics again) and `set_format_settings` at
+  open, on every `AppState` change, on each context probe, and when a script tab's project
+  file has been read. `settings_ui::lint::set_project_lint` gets the project file of the
+  console in front (the editor that took the focus last; `None` for a console of its own).
+- Suppression comments are the engine's (`apply_suppressions`, Task 31), unchanged.
+
+### Deviations and carries
+
+- **Format on save** (`format.on_save`, D-060) is off by default and nothing formats a saved
+  file (`format_never_runs_on_save_by_default`). Turning it on does nothing yet. **Carry:** a
+  later task formats a library file before its save when it is on (after the PO's call).
+- **The toolbar's Format button and Explain ▾ menu** (NOTES surface 8/9, Q6; R-M5-67 handed the
+  menu to this task) are **not added**: they change the console toolbar every M3–M4b shot
+  draws and the Overflow Rule's order; ⇧⌥F and the palette reach both. Carry to T44 (shots) or
+  a controller ruling.
+- **The toast's "Show" button** (move the caret to the skipped statement) is not drawn: the
+  outcome gives the statement's index in the scope, not its place. Carry with the toolbar.
+- **"Already formatted"** is the editor's status message (`commands::say`), which holds until
+  the caret or the text moves, not 3 s.
+- **psql variables** (`## m5-t30`'s carry) are fingerprinted as Run sends them; no Strict-accepted
+  statement with one reaches `format_range` yet (the grammar), so the path stays unexercised.

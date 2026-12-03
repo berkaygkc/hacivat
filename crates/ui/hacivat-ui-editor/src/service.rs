@@ -79,6 +79,11 @@ pub struct FormatOutcome {
     /// Units formatted (changed or already formatted).
     pub formatted: u32,
     pub skipped: SmallVec<[SkippedUnit; 1]>,
+    // ## m5-t40-format (named item)
+    /// Only keyword case was changed: `editor.keyword_case`, or a reformat on a dialect the
+    /// formatter has no layout for (SQLite; NOTES surface 8's "Keyword case changed in N
+    /// statements").
+    pub keyword_case_only: bool,
 }
 
 // ## m5-t01b-seams
@@ -477,6 +482,22 @@ pub trait LanguageService: 'static {
     /// Formats `scope` of `doc` at `version`. Default: declined, `reply` never called (nothing
     /// is formatted).
     fn format(
+        &self,
+        doc: DocId,
+        version: u64,
+        scope: FormatScope,
+        reply: FormatReply,
+        cx: &mut App,
+    ) -> RequestId {
+        let _ = (doc, version, scope, cx);
+        drop(reply);
+        RequestId::NONE
+    }
+
+    // ## m5-t40-format (named item)
+    /// Re-cases the keywords of `scope` of `doc` at `version` (`editor.keyword_case`, FMT-03:
+    /// keyword case only, on every dialect). Default: declined, `reply` never called.
+    fn keyword_case(
         &self,
         doc: DocId,
         version: u64,

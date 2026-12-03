@@ -57,7 +57,11 @@ mod diagnostics;
 mod exec_diagnostics;
 mod format;
 mod host;
-mod lint_config;
+// ## m5-t40-lint-config (named exception: public now)
+pub mod lint_config;
+// ## m5-t40-format: a test hook (a busy PG oracle).
+#[doc(hidden)]
+pub use format::OracleLoad;
 mod origin;
 mod status_lang;
 mod usage;

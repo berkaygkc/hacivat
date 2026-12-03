@@ -6135,3 +6135,61 @@ hv-settings-lint-suppress-note = A comment -- hacivat-lint: off rule-id turns a 
 hv-settings-lint-sqlite = Missing GROUP BY on SQLite
 # The note under it.
 hv-settings-lint-sqlite-note = SQLite runs a query that names a column outside GROUP BY next to an aggregate and takes the value from any row of the group; the other databases refuse it. Off: the rule says nothing on SQLite.
+
+## m5-t40-format
+# Said politely when a reformat or keyword-case change could not be applied because the text changed while it was computed; nothing changed.
+# Review: PO
+hv-format-not-applied = The format wasn't applied: the text changed while it was being prepared.
+# The status bar's short message when a reformat found nothing to change.
+# Review: PO
+hv-format-already = Already formatted
+# The format toast's title when the statements were formatted.
+# Variables:
+#   $n (Number) - the statements formatted, e.g. 3.
+# Review: PO
+hv-format-done = { $n ->
+        [one] Formatted 1 statement
+       *[other] Formatted { $n } statements
+    }
+# The format toast's second line: the key that undoes the format.
+# Variables:
+#   $key (String) - the Undo key as the keymap writes it, e.g. ⌘Z.
+# Review: PO
+hv-format-undo-hint = { $key } undoes it
+# The format toast's title when a statement was left unformatted because formatting would have changed what it does.
+# Variables:
+#   $index (Number) - the statement's position in what was formatted, from 1, e.g. 2.
+# Review: PO
+hv-format-left-as-is = Statement { $index } left as it was
+# The format toast's second line under hv-format-left-as-is.
+# Review: PO
+hv-format-verify-note = Formatting would have changed what it does, so nothing in it changed. The other statements are formatted.
+# The format toast's second line when statements with a syntax error were skipped.
+# Variables:
+#   $n (Number) - the statements skipped, e.g. 1.
+#   $index (Number) - the first skipped statement's position in what was formatted, from 1, e.g. 4.
+# Review: PO
+hv-format-skipped-syntax = { $n ->
+        [one] 1 skipped: statement { $index } has a syntax error
+       *[other] { $n } skipped: statement { $index } has a syntax error
+    }
+# The format toast's second line when statements the formatter cannot lay out yet were skipped.
+# Variables:
+#   $n (Number) - the statements skipped, e.g. 1.
+#   $index (Number) - the first skipped statement's position in what was formatted, from 1, e.g. 4.
+# Review: PO
+hv-format-skipped-unsupported = { $n ->
+        [one] 1 skipped: statement { $index } can't be formatted yet
+       *[other] { $n } skipped: statement { $index } can't be formatted yet
+    }
+# The format toast's title when only the keywords' case changed (Keyword case: UPPER, or a reformat on SQLite).
+# Variables:
+#   $n (Number) - the statements whose keywords changed, e.g. 1.
+# Review: PO
+hv-format-keyword-case = { $n ->
+        [one] Keyword case changed in 1 statement
+       *[other] Keyword case changed in { $n } statements
+    }
+# The format toast's second line on SQLite, which has no formatter yet.
+# Review: PO
+hv-format-sqlite-note = SQLite has no formatter yet; only keyword case changes.

@@ -1,0 +1,250 @@
+// ## m5-t40-format
+//! M5 Task 40 through the real service: `format`, `keyword_case` and `apply_fix` read the
+//! analysis host's snapshot of exactly the asked version on the parse pool; a statement that
+//! does not parse is left verbatim and reported; SQLite is keyword case only; a one-click fix is
+//! offered only for a fresh `Safe` lint diagnostic, re-verified against the current text, and
+//! never applied unverified (the PG oracle busy or unavailable).
+
+mod support;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::TestAppContext;
+use hacivat_ui_editor::{
+    FixId, FixOutcome, FormatOutcome, FormatScope, LanguageService, Refusal, RequestId, SkipKind,
+};
+use smallvec::SmallVec;
+use sql_syntax::Diag;
+use support::lang::{LDoc, private_host, replies, wait_until};
+use support::{pg, sqlite};
+
+fn applied(text: &str, edits: &[(std::ops::Range<usize>, Arc<str>)]) -> String {
+    let mut out = text.to_owned();
+    for (r, t) in edits.iter().rev() {
+        out.replace_range(r.clone(), t);
+    }
+    out
+}
+
+fn format(
+    cx: &mut TestAppContext,
+    d: &LDoc,
+    scope: FormatScope,
+    keyword_case: bool,
+) -> FormatOutcome {
+    let got = replies::<FormatOutcome>();
+    let sink = got.clone();
+    let id = cx.update(|cx| {
+        let reply = Box::new(move |o, _: &mut gpui::App| sink.borrow_mut().push(o));
+        if keyword_case {
+            d.svc.keyword_case(d.doc, d.version(), scope, reply, cx)
+        } else {
+            d.svc.format(d.doc, d.version(), scope, reply, cx)
+        }
+    });
+    assert_ne!(id, RequestId::NONE);
+    wait_until(cx, "a format answer", || !got.borrow().is_empty());
+    let o = got.borrow()[0].clone();
+    o
+}
+
+#[gpui::test]
+fn reformat_formats_the_statement_at_the_caret_only(cx: &mut TestAppContext) {
+    let host = private_host();
+    let text = "select a from t;\nselect   b   from   u;\n";
+    let d = LDoc::open(cx, &host, text, pg());
+    let o = format(cx, &d, FormatScope::Caret(20), false);
+    assert_eq!(o.version, d.version());
+    assert!(!o.keyword_case_only);
+    assert_eq!((o.formatted, o.skipped.len()), (1, 0));
+    let after = applied(text, &o.edits);
+    assert!(after.starts_with("select a from t;\nSELECT"), "{after}");
+    assert!(after.contains("FROM u"), "{after}");
+    assert!(o.edits.iter().all(|(r, _)| r.start >= 17), "{:?}", o.edits);
+}
+
+#[gpui::test]
+fn a_statement_with_a_syntax_error_is_left_verbatim(cx: &mut TestAppContext) {
+    let host = private_host();
+    let text = "select   1;\nselect from from;\n";
+    let d = LDoc::open(cx, &host, text, pg());
+    let o = format(cx, &d, FormatScope::Document, false);
+    assert_eq!(o.formatted, 1);
+    assert_eq!(o.skipped.len(), 1);
+    assert_eq!(
+        (o.skipped[0].index, o.skipped[0].kind),
+        (2, SkipKind::SyntaxError)
+    );
+    let after = applied(text, &o.edits);
+    assert!(after.contains("select from from;"), "{after}");
+    assert!(after.starts_with("SELECT 1;"), "{after}");
+}
+
+#[gpui::test]
+fn sqlite_reformat_changes_keyword_case_only(cx: &mut TestAppContext) {
+    let host = private_host();
+    let text = "select   a ,b from   t where a = 1;";
+    let d = LDoc::open(cx, &host, text, sqlite());
+    let o = format(cx, &d, FormatScope::Document, false);
+    assert!(o.keyword_case_only);
+    let after = applied(text, &o.edits);
+    assert_eq!(after, "SELECT   a ,b FROM   t WHERE a = 1;");
+    assert_eq!(o.formatted, 1);
+}
+
+#[gpui::test]
+fn keyword_case_upper_cases_the_selection_statements(cx: &mut TestAppContext) {
+    let host = private_host();
+    let text = "select 1;\nselect ıd from t;\nselect 3;";
+    let d = LDoc::open(cx, &host, text, pg());
+    let o = format(
+        cx,
+        &d,
+        FormatScope::Selections(SmallVec::from_buf([12..14])),
+        true,
+    );
+    assert!(o.keyword_case_only);
+    // Only the selection's statement; the Turkish name keeps its letters.
+    assert_eq!(
+        applied(text, &o.edits),
+        "select 1;\nSELECT ıd FROM t;\nselect 3;"
+    );
+}
+
+#[gpui::test]
+fn a_request_for_an_older_version_is_declined(cx: &mut TestAppContext) {
+    let host = private_host();
+    let mut d = LDoc::open(cx, &host, "select 1", pg());
+    let old = d.version();
+    d.edit(cx, 8..8, " ");
+    let id = cx.update(|cx| {
+        d.svc.format(
+            d.doc,
+            old,
+            FormatScope::Document,
+            Box::new(|_, _| panic!("no reply")),
+            cx,
+        )
+    });
+    assert_eq!(id, RequestId::NONE);
+}
+
+/// The lint diagnostics of `code` at the editor's version, once they landed.
+fn lint_diag(cx: &mut TestAppContext, d: &LDoc, code: &str) -> Diag {
+    let code = code.to_owned();
+    d.wait_diags(cx, "the lint diagnostic", |ds| {
+        ds.iter().any(|(_, c)| *c == code)
+    });
+    d.svc
+        .analysis_diagnostics(d.doc, d.version(), 0..usize::MAX)
+        .into_iter()
+        .find(|x| *x.code == *code)
+        .expect("the diagnostic")
+}
+
+fn fix(cx: &mut TestAppContext, d: &LDoc, id: FixId) -> FixOutcome {
+    let got = replies::<FixOutcome>();
+    let sink = got.clone();
+    cx.update(|cx| {
+        d.svc.apply_fix(
+            d.doc,
+            d.version(),
+            id,
+            Box::new(move |o, _| sink.borrow_mut().push(o)),
+            cx,
+        )
+    });
+    wait_until(cx, "a fix answer", || !got.borrow().is_empty());
+    let o = got.borrow()[0].clone();
+    o
+}
+
+const NULL_CMP: &str = "lint.correctness.null-comparison";
+
+#[gpui::test]
+fn a_safe_fix_is_offered_verified_and_applied(cx: &mut TestAppContext) {
+    let host = private_host();
+    let text = "SELECT * FROM t WHERE a = NULL;";
+    let d = LDoc::open(cx, &host, text, pg());
+    let diag = lint_diag(cx, &d, NULL_CMP);
+    let ids = d.svc.fix_ids(d.doc, d.version(), &diag);
+    assert_eq!(ids.len(), 1);
+    // The same diagnostic asked again keeps its id.
+    assert_eq!(d.svc.fix_ids(d.doc, d.version(), &diag), ids);
+    match fix(cx, &d, ids[0]) {
+        FixOutcome::Edits { version, edits } => {
+            assert_eq!(version, d.version());
+            assert_eq!(applied(text, &edits), "SELECT * FROM t WHERE a IS NULL;");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[gpui::test]
+fn an_unsafe_fix_gets_no_id(cx: &mut TestAppContext) {
+    let host = private_host();
+    let d = LDoc::open(cx, &host, "WITH u AS (SELECT 1) SELECT 2;", pg());
+    let diag = lint_diag(cx, &d, "lint.suspicious.unused-cte");
+    assert!(!diag.fixes.is_empty(), "the rule offers its (Unsafe) fix");
+    assert!(d.svc.fix_ids(d.doc, d.version(), &diag).is_empty());
+}
+
+/// C-M5-9: after an edit, a diagnostic is mapped (no fix) and an id given before is stale.
+#[gpui::test]
+fn a_fix_of_an_older_text_is_never_applied(cx: &mut TestAppContext) {
+    let host = private_host();
+    let mut d = LDoc::open(cx, &host, "SELECT * FROM t WHERE a = NULL;", pg());
+    let diag = lint_diag(cx, &d, NULL_CMP);
+    let ids = d.svc.fix_ids(d.doc, d.version(), &diag);
+    assert_eq!(ids.len(), 1);
+    d.edit(cx, 0..0, "  ");
+    let mapped = d
+        .svc
+        .analysis_diagnostics(d.doc, d.version(), 0..usize::MAX)
+        .into_iter()
+        .find(|x| *x.code == *NULL_CMP);
+    if let Some(m) = mapped
+        && m.fixes.is_empty()
+    {
+        assert!(d.svc.fix_ids(d.doc, d.version(), &m).is_empty());
+    }
+    // The old diagnostic at the new version: not fresh.
+    assert!(d.svc.fix_ids(d.doc, d.version(), &diag).is_empty());
+    assert_eq!(fix(cx, &d, ids[0]), FixOutcome::Refused(Refusal::Stale));
+    assert_eq!(d.text(), "  SELECT * FROM t WHERE a = NULL;");
+}
+
+#[gpui::test]
+fn a_fix_is_refused_when_the_oracle_is_unavailable(cx: &mut TestAppContext) {
+    let host = private_host();
+    let d = LDoc::open(cx, &host, "SELECT * FROM t WHERE a = NULL;", pg());
+    let diag = lint_diag(cx, &d, NULL_CMP);
+    let ids = d.svc.fix_ids(d.doc, d.version(), &diag);
+    d.svc.simulate_oracle_unavailable(true);
+    assert_eq!(
+        fix(cx, &d, ids[0]),
+        FixOutcome::Refused(Refusal::NotVerified)
+    );
+    d.svc.simulate_oracle_unavailable(false);
+    assert!(matches!(fix(cx, &d, ids[0]), FixOutcome::Edits { .. }));
+}
+
+/// R-M5-28: with 200 diagnostics jobs queued on libpg_query's thread, the fix's verification
+/// (`FixVerify`) overtakes them: its answer lands while most are still queued.
+#[gpui::test]
+fn a_fix_overtakes_queued_diagnostics_jobs(cx: &mut TestAppContext) {
+    let host = private_host();
+    let d = LDoc::open(cx, &host, "SELECT * FROM t WHERE a = NULL;", pg());
+    let diag = lint_diag(cx, &d, NULL_CMP);
+    let ids = d.svc.fix_ids(d.doc, d.version(), &diag);
+    let load = hacivat_sql_editor::OracleLoad::new(200, Duration::from_millis(10));
+    let outcome = fix(cx, &d, ids[0]);
+    let left = hacivat_sql_editor::OracleLoad::queued();
+    drop(load);
+    assert!(matches!(outcome, FixOutcome::Edits { .. }), "{outcome:?}");
+    assert!(
+        left > 100,
+        "the fix waited for the diagnostics jobs: {left} left"
+    );
+}

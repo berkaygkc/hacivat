@@ -3527,3 +3527,30 @@ lines; `hacivat-sql-editor/src/{preview,service}.rs`.)
   (the page's own, its Segmented and Select labels) must have been in view once, and none may
   be cut, ellipsized or out of its card. It found one more: the literal case Select ellipsized
   "Anahtar sözcükler gibi" at 200 px; the Select rows are 236 px now.
+
+## m5-t40 — the format commands (SQL-FMT in the editor; R-M5-18)
+
+(Task 40: `hacivat-ui-editor/src/commands/format.rs`; named exceptions `commands/mod.rs` (the
+three stub rows are commands now; `stub`/`not_yet` kept, unused, for a later seam),
+`service.rs` (`FormatOutcome::keyword_case_only`, `LanguageService::keyword_case` with a
+declining default), `view.rs` (`EditorEvent::Formatted`); tests `tests/format_commands.rs`,
+`seams_m5.rs` (`FILLED_BY_T40`, the keyword-case default declines), `commands.rs` (comment);
+app `seams_m5.rs` (the three rows filled, enabled and listed; the toast's new signature).)
+
+- **`editor.reformat`** (⇧⌥F; Linux also Ctrl+Shift+I) asks `LanguageService::format` with the
+  selection's scope: the non-empty ranges of every caret (`FormatScope::Selections`), else the
+  main caret (`Caret`). **`editor.reformat_file`** asks `Document`. **`editor.keyword_case`**
+  asks the new `LanguageService::keyword_case` with the selection's scope (default: declined,
+  F31). A read-only editor asks nothing.
+- **Landing.** The reply is deferred to the editor; its edits land only when the answer's
+  version is the asked one and still the editor's. Then: `seal_history`, one `change`
+  (`input.reformat`), `seal_history` — one undo group that never joins typing. Otherwise
+  nothing changes and `hv-format-not-applied` is announced. An answer with no edits and no
+  skip says `hv-format-already` through the status bar's transient message (`say`). The host
+  hears `EditorEvent::Formatted { outcome, applied }` (the app's format toast).
+- **Carets kept by anchors** (`map_offset`): a caret inside a same-length rewrite (a re-cased
+  keyword) keeps its column in the word; inside another replaced range it goes to the end of
+  the new text; an insertion exactly at a caret stays after it; anything else moves with its
+  text. The selection is passed to the transaction (`Some(..)`), not left to the default map.
+- The commands seal nothing themselves (`seals_history: false`): the seal belongs to the
+  answer that lands later.

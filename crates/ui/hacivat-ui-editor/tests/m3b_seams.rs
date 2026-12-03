@@ -134,7 +134,8 @@ fn m3b_editor_commands_are_in_the_table() {
     // ## m5-t12a (named exception): and Task 12a's two (`replace`).
     // ## m5-t08-diagnostics (named exception): and Task 8's four (problems, the hover card).
     // ## m5-t12b (named exception): and Task 12b's one (`editor.toggle_soft_wrap`).
-    assert_eq!(commands().iter().filter(|c| c.stub).count(), 3);
+    // ## m5-t40-format (named exception): and Task 40's three (format): none is left.
+    assert_eq!(commands().iter().filter(|c| c.stub).count(), 0);
     assert!(commands().iter().take(69).all(|c| !c.stub));
     // M3a's commands are not stubs.
     for c in commands().iter().take(45) {

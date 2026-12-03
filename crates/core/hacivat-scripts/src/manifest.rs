@@ -664,7 +664,17 @@ fn read_manifest_file(h: &Dir) -> Result<(Vec<u8>, Metadata), FsError> {
 /// source's caller decides from its own `lstat`, so the one made here closes the window
 /// between the two.
 fn read_manifest_checked(h: &Dir, refuse_dataless: bool) -> Result<(Vec<u8>, Metadata), FsError> {
-    let meta = h.lstat(MANIFEST)?;
+    read_named_checked(h, MANIFEST, refuse_dataless)
+}
+
+// ## m5-t40-lint-config (named exception in Task 3's file: the manifest's reader, by name)
+/// [`read_manifest_checked`] for the file `name` of the `.hacivat` folder `h`.
+fn read_named_checked(
+    h: &Dir,
+    name: &str,
+    refuse_dataless: bool,
+) -> Result<(Vec<u8>, Metadata), FsError> {
+    let meta = h.lstat(name)?;
     if refuse_dataless && crate::dataless::is_dataless(&meta) {
         return Err(FsError::NotFile);
     }
@@ -677,7 +687,7 @@ fn read_manifest_checked(h: &Dir, refuse_dataless: bool) -> Result<(Vec<u8>, Met
     if meta.len() > MANIFEST_MAX_BYTES as u64 {
         return Err(FsError::TooLarge);
     }
-    let file = h.open_read(MANIFEST, &meta)?;
+    let file = h.open_read(name, &meta)?;
     let mut bytes = Vec::new();
     file.take(MANIFEST_MAX_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
@@ -686,6 +696,29 @@ fn read_manifest_checked(h: &Dir, refuse_dataless: bool) -> Result<(Vec<u8>, Met
         return Err(FsError::TooLarge);
     }
     Ok((bytes, meta))
+}
+
+// ## m5-t40-lint-config (named exception in Task 3's file; R-M5-35)
+/// The project lint file of a library, in its `.hacivat` folder (M5 Task 40). Hacivat only
+/// reads it; it never writes it (the one file Hacivat writes there stays `workspace.toml`).
+pub const PROJECT_LINT: &str = "sql.toml";
+
+// ## m5-t40-lint-config (named exception in Task 3's file; R-M5-35)
+/// The bytes of `<library_dir>/.hacivat/sql.toml`, read exactly as [`read`] reads the
+/// manifest: under directory handles, no link followed (a `.hacivat` or a `sql.toml` that is a
+/// link, a junction included, is refused, wherever it points), a plain file of at most
+/// [`MANIFEST_MAX_BYTES`], never a dataless one (reading it would download it). `Ok(None)`:
+/// the library has no such file. The bytes are untrusted library content: the caller parses
+/// them with a fixed schema (`hacivat_sql_editor`'s lint configuration).
+pub fn read_project_lint(library_dir: &Path) -> Result<Option<Vec<u8>>, Diag> {
+    let found = Dir::open_root(library_dir)
+        .and_then(|root| root.subdir(HACIVAT))
+        .and_then(|h| read_named_checked(&h, PROJECT_LINT, true));
+    match found {
+        Ok((bytes, _)) => Ok(Some(bytes)),
+        Err(FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(read_diag(e)),
+    }
 }
 
 // ## m4b-cifix-3-manifest-poll (named exception in Task 3's file; CI 45068616161)

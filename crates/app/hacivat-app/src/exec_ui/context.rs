@@ -112,7 +112,11 @@ pub(crate) fn probe(
             _ => None,
         });
     let base = dialect_ctx(kind, version.as_ref(), None);
+    // ## m5-t40-lint-config (named lines): the session's facts for the lint (its read-only
+    // state; below, the `sql_mode` the probe reads).
+    let read_only = Some(session.state().borrow().read_only);
     let Some(sql) = probe_sql(kind) else {
+        crate::console::lint_wiring::on_probe(console, base.id, None, read_only, cx);
         set(console, SqlContext::Known(base), cx);
         return;
     };
@@ -129,6 +133,14 @@ pub(crate) fn probe(
             });
             let ctx = match answer {
                 Answer::Value(row) => {
+                    // ## m5-t40-lint-config (named line)
+                    crate::console::lint_wiring::on_probe(
+                        console,
+                        base.id,
+                        row.as_deref(),
+                        read_only,
+                        cx,
+                    );
                     SqlContext::Known(dialect_ctx(kind, version.as_ref(), row.as_deref()))
                 }
                 Answer::NoValue => SqlContext::Unknown(base),
