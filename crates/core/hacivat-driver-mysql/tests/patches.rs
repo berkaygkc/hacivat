@@ -347,3 +347,54 @@ async fn abandon_closes_the_socket_without_reading_the_rest_or_quitting() {
     assert!(server.write_failed(), "the rest was read");
     assert!(!server.quit_seen(), "no COM_QUIT");
 }
+
+// ## m5-sec1: patch §8. A MariaDB greeting offering every extended capability: the client's
+// handshake response carries the bulk bits it uses and never `MARIADB_CLIENT_CACHE_METADATA`,
+// so every `COM_STMT_EXECUTE` answer carries fresh column definitions (their character set
+// decides how Hacivat reads text, ADR 0005 `## m5-sec1`).
+#[tokio::test]
+async fn mariadb_metadata_caching_is_never_asked_for() {
+    const STMT_BULK_OPERATIONS: u32 = 0x04;
+    const CACHE_METADATA: u32 = 0x10;
+    const BULK_UNIT_RESULTS: u32 = 0x20;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, seen) = oneshot::channel::<u32>();
+    tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        // No CLIENT_LONG_PASSWORD (0x1): MariaDB's sign for its extended capabilities.
+        let caps: u32 = 0x0200 | 0x8000 | 0x0008_0000 | 0x0100_0000;
+        let mut p = vec![10u8];
+        p.extend_from_slice(b"5.5.5-10.6.0-MariaDB-hv\0");
+        p.extend_from_slice(&1u32.to_le_bytes());
+        p.extend_from_slice(b"abcdefgh\0");
+        p.extend_from_slice(&(caps as u16).to_le_bytes());
+        p.push(45);
+        p.extend_from_slice(&2u16.to_le_bytes());
+        p.extend_from_slice(&((caps >> 16) as u16).to_le_bytes());
+        p.push(21);
+        p.extend_from_slice(&[0u8; 6]);
+        p.extend_from_slice(&0x3Fu32.to_le_bytes());
+        p.extend_from_slice(b"ijklmnopqrst\0");
+        p.extend_from_slice(b"mysql_native_password\0");
+        let mut out = (p.len() as u32).to_le_bytes()[..3].to_vec();
+        out.push(0);
+        out.extend(p);
+        s.write_all(&out).await.unwrap();
+        let mut hdr = [0u8; 4];
+        s.read_exact(&mut hdr).await.unwrap();
+        let len = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], 0]) as usize;
+        let mut body = vec![0u8; len];
+        s.read_exact(&mut body).await.unwrap();
+        // capabilities (4), max packet (4), collation (1), 19 zero bytes, MariaDB's (4).
+        let _ = tx.send(u32::from_le_bytes(body[28..32].try_into().unwrap()));
+    });
+    let _ = Conn::new(plain_opts(port)).await;
+    let ext = seen.await.unwrap();
+    assert_eq!(
+        ext & (STMT_BULK_OPERATIONS | BULK_UNIT_RESULTS),
+        STMT_BULK_OPERATIONS | BULK_UNIT_RESULTS,
+        "{ext:#x}: the response carries the extended capabilities"
+    );
+    assert_eq!(ext & CACHE_METADATA, 0, "{ext:#x}: patch §8");
+}

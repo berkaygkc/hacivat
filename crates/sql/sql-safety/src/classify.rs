@@ -622,6 +622,22 @@ fn classify_with(
         dedup_reasons(item);
         copy_to_client(item, plan);
     }
+    // ## m5-sec1 (named exception; ADR 0005 `## m5-sec1`): a MySQL/MariaDB script sent as one
+    // multi-statement `COM_QUERY` is lexed one statement at a time, each in the client
+    // character set its predecessors left; after one that may change it unread, the server may
+    // end the later statements elsewhere (`gbk` swallows a backslash), so no item after it is
+    // a reading of the text.
+    if ctx.expect == Expect::Script
+        && matches!(ctx.dialect.id, DialectId::MySql | DialectId::MariaDb)
+        && let Some(at) = items.iter().position(may_change_client_charset)
+        && let Some(next) = items.get(at + 1)
+    {
+        return decided(vec![Reason {
+            code: ReasonCode::AmbiguousBoundary,
+            range: Some(next.range),
+            arg: None,
+        }]);
+    }
     taint_after_context_changes(sql, &mut items, ctx.dialect.id);
     // ## m4-t01c-core (named exception, fix round 1): `ddl` from each item's final kind,
     // effects and flags (the taint pass may have added `UNKNOWN`).
@@ -1039,6 +1055,33 @@ fn item_changes_context(item: &StmtReport, sql: &str, dialect: DialectId) -> boo
         _ => &[],
     };
     RUNS_DEFINED_CODE.iter().any(is) || dialect_words.iter().any(is)
+}
+
+// ## m5-sec1 (named exception; ADR 0005 `## m5-sec1`)
+/// Whether a MySQL/MariaDB item may change the client character set in a way the classifier
+/// does not read: a lexing-mode change (`SET NAMES`, `character_set_client`, `sql_mode`;
+/// denied anyway), dynamic SQL or an `EXECUTE` (a prepared `SET NAMES`), procedural code (a
+/// MariaDB compound statement), a `SET` whose targets were not all read, or a statement the
+/// backend could not parse. Not a routine call: MySQL and MariaDB restore the caller's
+/// `character_set_client` (how later statements lex) when a routine returns; the results set it
+/// may leave changed is the driver's (`hacivat-driver-mysql` `charset.rs`).
+fn may_change_client_charset(item: &StmtReport) -> bool {
+    item.flags
+        .intersects(RiskFlags::LEX_MODE_CHANGE | RiskFlags::DYNAMIC_SQL)
+        || item.kind == StmtKind::Execute
+        || (item.kind == StmtKind::Set
+            && (item.set_targets.is_empty() || class_of(item.effects) == CoarseClass::Unknown))
+        || (class_of(item.effects) == CoarseClass::Unknown
+            && matches!(item.kind, StmtKind::Other | StmtKind::Begin))
+        || item.reasons.iter().any(|r| {
+            matches!(
+                r.code,
+                ReasonCode::LexModeChange
+                    | ReasonCode::DynamicSql
+                    | ReasonCode::ProceduralCode
+                    | ReasonCode::ParseError
+            )
+        })
 }
 
 /// The leading ASCII letters of `sql[range]`.

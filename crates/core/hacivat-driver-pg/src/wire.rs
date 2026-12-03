@@ -16,6 +16,10 @@
 //!   until every one has been answered, and the status is then exact.
 //! - **Command tag.** The text of the last `CommandComplete` (first 64 bytes), which the
 //!   read-only guard's post-check reads (`INSERT 0 1`, `CREATE TABLE`).
+//! - **Client encoding (## m5-sec1, ADR 0005 `## m5-sec1`).** The last `ParameterStatus` of
+//!   `client_encoding` (first 64 bytes of the message): the server reports every change of it,
+//!   a rollback's included, before the request's `ReadyForQuery`, and the observer reads it
+//!   before `tokio-postgres` does. `Exec::pin_encoding` reads it before a send.
 //! - **COPY FROM STDIN (fix round 1, I1).** `tokio-postgres` fails a request that meets a
 //!   `CopyInResponse` (`G`) or `CopyBothResponse` (`W`), and the server would wait in copy-in
 //!   mode for data that never comes, with no `ReadyForQuery`. The observer answers it itself
@@ -35,7 +39,7 @@
 //!
 //! Framing is one type byte and a big-endian `i32` length that counts itself; a length below 4
 //! or above 1 GiB is `InvalidData`. Message bodies are skipped by count: only the first bytes of
-//! `R`, `K`, `Z` and `C` bodies are copied, into a fixed buffer.
+//! `R`, `K`, `Z`, `C` and `S` bodies are copied, into a fixed buffer.
 
 use std::error::Error;
 use std::fmt;
@@ -145,6 +149,27 @@ pub struct WireState {
     broken: AtomicBool,
     /// The observer refused a `COPY … FROM STDIN` since [`WireState::take_copy_refused`] (I1).
     copy_refused: AtomicBool,
+    // ## m5-sec1
+    /// The `client_encoding` the server last reported (`ParameterStatus`): [`ENCODING_UNREPORTED`],
+    /// [`ENCODING_UTF8`] or [`ENCODING_OTHER`].
+    client_encoding: AtomicU8,
+}
+
+// ## m5-sec1
+/// No `ParameterStatus` of `client_encoding` yet: the startup asked for `UTF8`
+/// (`tokio-postgres` sends `client_encoding=UTF8`, which outranks every role, database and
+/// server setting), and every PostgreSQL server reports it before its first `ReadyForQuery`.
+const ENCODING_UNREPORTED: u8 = 0;
+/// The server reported `UTF8` (or its alias `UNICODE`).
+const ENCODING_UTF8: u8 = 1;
+/// The server reported anything else, or a value the observer could not read whole.
+const ENCODING_OTHER: u8 = 2;
+
+/// Whether the server reads text sent in client encoding `name` as Hacivat lexed it: `UTF8`
+/// and its alias `UNICODE` only, ASCII case folded. Anything else is pinned again before a
+/// statement with a non-ASCII byte is sent (`Exec::pin_encoding`).
+pub fn encoding_lexes_as_utf8(name: &str) -> bool {
+    name.eq_ignore_ascii_case("UTF8") || name.eq_ignore_ascii_case("UNICODE")
 }
 
 impl fmt::Debug for WireState {
@@ -173,6 +198,8 @@ impl WireState {
             tag: Mutex::new(None),
             broken: AtomicBool::new(false),
             copy_refused: AtomicBool::new(false),
+            // ## m5-sec1
+            client_encoding: AtomicU8::new(ENCODING_UNREPORTED),
         })
     }
 
@@ -257,6 +284,33 @@ impl WireState {
         self.copy_refused.swap(false, Ordering::SeqCst)
     }
 
+    // ## m5-sec1
+    /// Whether the server's client encoding, as it last reported it, lexes as UTF-8
+    /// ([`encoding_lexes_as_utf8`]); before any report, the startup's `UTF8`.
+    pub fn client_encoding_is_utf8(&self) -> bool {
+        self.client_encoding.load(Ordering::SeqCst) != ENCODING_OTHER
+    }
+
+    /// A `ParameterStatus` body (`name NUL value NUL`), or its first bytes: only
+    /// `client_encoding` is kept. A value cut short by the capture is not one the observer can
+    /// vouch for.
+    fn on_parameter(&self, body: &[u8]) {
+        let mut parts = body.splitn(3, |b| *b == 0);
+        if parts.next() != Some(b"client_encoding".as_slice()) {
+            return;
+        }
+        let value = parts.next();
+        let whole = parts.next().is_some();
+        let utf8 = whole
+            && value
+                .and_then(|v| std::str::from_utf8(v).ok())
+                .is_some_and(encoding_lexes_as_utf8);
+        self.client_encoding.store(
+            if utf8 { ENCODING_UTF8 } else { ENCODING_OTHER },
+            Ordering::SeqCst,
+        );
+    }
+
     /// Waits until [`WireState::synced`], at most `limit`, and says how the wait ended.
     pub(crate) async fn settle(&self, limit: Duration) -> Settled {
         let wait = async {
@@ -324,7 +378,8 @@ fn wanted(typ: u8) -> usize {
     match typ {
         b'R' | b'K' => 4,
         b'Z' => 1,
-        b'C' => TAG_CAP,
+        // ## m5-sec1: `ParameterStatus` (`client_encoding\0UTF8\0` fits).
+        b'C' | b'S' => TAG_CAP,
         _ => 0,
     }
 }
@@ -399,12 +454,12 @@ impl Reader {
         Ok(())
     }
 
-    /// Acts once the captured prefix is complete (`R`, `K`, `Z`) or the message ended (`C`),
-    /// then starts the next header when the body is done.
+    /// Acts once the captured prefix is complete (`R`, `K`, `Z`) or the message ended (`C`,
+    /// `S`), then starts the next header when the body is done.
     fn after_bytes(&mut self, state: &WireState) -> io::Result<()> {
         let typ = self.typ();
         let captured = self.capture_len == self.capture_want;
-        let ready = if typ == b'C' {
+        let ready = if matches!(typ, b'C' | b'S') {
             self.left == 0
         } else {
             captured
@@ -447,6 +502,8 @@ impl Reader {
                 None => return Err(invalid("ReadyForQuery without a status")),
             },
             b'C' => state.on_tag(prefix),
+            // ## m5-sec1
+            b'S' => state.on_parameter(prefix),
             b'G' | b'W' if state.auth_ok.load(Ordering::SeqCst) => {
                 state.copy_refused.store(true, Ordering::SeqCst);
                 self.copy_in = true;

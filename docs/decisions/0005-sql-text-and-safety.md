@@ -2347,3 +2347,227 @@ because the frozen golden's ids are positions in it.
   double.
 - **Task 45:** delete only `classify_interim_here` and its plan arm; `backend/second_opinion.rs`,
   `views.rs` and `own.rs`'s `finalize` stay.
+
+## m5-sec1 — client encodings that read a statement differently from Hacivat
+
+**Finding** (hostile review of M5 Task 22, C2; investigated on `main` 9f7a7469 and `m5`
+1fe849f1, whose drivers, gate, run service and prescan are byte-identical; line numbers are
+main's). Hacivat lexes, splits and classifies every statement as UTF-8 text and sends its UTF-8
+bytes. Under a client encoding whose trail bytes include `0x5C` (MySQL/MariaDB `gbk`, `big5`,
+`sjis`, `cp932`, `gb18030`; PostgreSQL `SJIS`, `BIG5`, `GBK`, `UHC`, `GB18030`, `JOHAB`) the
+last byte of a UTF-8 character can lead a two-byte character that swallows the backslash after
+it: `丁` is `E4 B8 81`, `81 5C` is one `gbk`/`SJIS` character. `SELECT '丁\'; DROP TABLE orders;
+-- '` is then one `SELECT` of a literal to Hacivat (class `Read`: no question, even on
+production) and a `SELECT`, a `DROP` and a comment to the server. MySQL lexes in
+`character_set_client`; PostgreSQL converts the whole message from `client_encoding` before it
+lexes it (so `backslash_quote = safe_encoding` never sees the `\'`).
+
+**The product path, per dialect.**
+- *What is sent.* Run 1/2/3 send each unit with `Protocol::Extended` (`hacivat-exec`
+  `service.rs:502-504`), a selection run as one (`UnitKind::Verbatim`) with `Protocol::Simple`,
+  classified `Expect::Script` (`units.rs:349,359`). Script runs and the playground use the same
+  service.
+- *MySQL/MariaDB, read-write.* The connection asks for `CLIENT_MULTI_STATEMENTS`
+  (`hacivat-driver-mysql` `connect.rs:129`, `.multi_statements(!req.read_only)`). Extended sends
+  a statement prepared (`COM_STMT_PREPARE`: the server parses one statement and refuses a second
+  with 1064), except every `SET` (`exec.rs:376`, `typed.rs:887`: `extended_route` → text) and a
+  statement the server cannot prepare (`ER_UNSUPPORTED_PS`, `exec.rs:392`, `typed.rs:900`), which
+  go out over `COM_QUERY`; Run as one is one `COM_QUERY` (`exec.rs:373`, `typed.rs:827`). A
+  multi-statement `COM_QUERY` lexes each statement only when it reaches it, in the character set
+  its predecessors left.
+- *MySQL/MariaDB, read-only.* No multi-statement capability, Run as one refused
+  (`hacivat-session` `run.rs:443`), `SET NAMES utf8mb4` in the guard's setup
+  (`hacivat-guard` `plan.rs:89`), every statement inside `START TRANSACTION READ ONLY`.
+- *PostgreSQL.* Extended is one `Parse` (the server refuses several commands); Run as one is a
+  simple-query message (`hacivat-driver-pg` `typed.rs:567`, `exec.rs:310`), parsed whole, in the
+  encoding it arrived in. `tokio-postgres` asks for `client_encoding=UTF8` at startup, which
+  outranks role, database and server settings (`connect.rs:117`); the read-only guard sets it too
+  (`plan.rs:74`).
+- *Who may change the encoding afterwards.* Nothing pinned it on a read-write MySQL connection
+  after the handshake, so a server with `character_set_client_handshake = OFF` and a `gbk`
+  default, or an `init_connect` that sets one (non-`SUPER` users), gave every session `gbk` with
+  no statement at all. The classifier denies `SET NAMES`/`CHARSET`/`CHARACTER SET` and the lexing
+  variables in every profile (`prescan.rs:752,775`; PostgreSQL `client_encoding`, `SET NAMES`,
+  a literal `set_config`), but the exec gate applies the policy only on production and
+  read-only connections (`gate.rs:1120`, `1222`): off production every class runs, so
+  `SET NAMES gbk` and `SET client_encoding = 'SJIS'` run without a question. On production the
+  changes that pass after one question: MariaDB `EXECUTE IMMEDIATE 'SET NAMES gbk'` (dynamic SQL,
+  `Confirm`), a PostgreSQL `DO` block or a `set_config` whose name is not a literal (`Unknown`,
+  `Confirm`), and (found here) `SET charácter_set_client = gbk`, a variable name with a letter
+  outside ASCII, which the server's accent- and case-insensitive lookup may still match but the
+  prescan's ASCII comparison did not (`SessionState` only). On MySQL `PREPARE` does not parse
+  (denied), so `EXECUTE` has no prepared `SET` to run.
+- *Exploitable on main: yes.* Production MariaDB and PostgreSQL after one confirmed "dynamic SQL"
+  or "unknown" statement, and every MySQL production session whose server overrides the
+  handshake's character set: a later Run as one of `SELECT '丁\'; DROP TABLE orders; -- '` is a
+  `Read` that runs without a question and drops the table; on the MySQL family the `SET` route
+  (`SET @x = '丁\'; DROP TABLE orders; -- '`) runs the `DROP` behind a confirmation that shows
+  only a `SET`. A single prepared statement can be read differently too (`SELECT '丁\', f() --
+  '` calls `f()`). Off production the same texts bypass only the calm unsafe-`DELETE`/`UPDATE`
+  confirmation (writes run unasked there anyway). Read-only sessions are not exploitable.
+
+**Decision: the server always lexes as UTF-8 when Hacivat sends; the classifier never vouches
+for boundaries after an unread change.** Fail closed, in the drivers, below every caller (Run,
+scripts, the playground, metadata reads, the read-only guard), not in the gate (which off
+production is not consulted for this) nor in the run context (read lazily, only for runs).
+
+1. **MySQL/MariaDB: pinned at connect, checked before the next send** (`hacivat-driver-mysql`
+   `charset.rs`). Every connection's setup runs `SET NAMES utf8mb4` first (`mysql_async` runs
+   the setup after the handshake and after every `COM_RESET_CONNECTION`, popping
+   `Opts::setup` from its end, so the list is built in run order and reversed:
+   `connect.rs` `setup_in_run_order`). The connection is unverified while a reset runs and stays
+   so unless the reset's replay succeeded. Text sent over `COM_QUERY`
+   (the `SET` route, Run as one, the 1295 fallback, `batch`) that `may_change` the character set
+   (a byte outside ASCII, or `NAMES`, `CHARSET`, `CHARACTER`, `COLLATION`, `EXECUTE` anywhere;
+   the pin itself excepted) leaves the connection unverified; the next `execute`, `batch` or
+   typed `query` first reads `SELECT @@SESSION.character_set_client` and, unless it is
+   `utf8mb4`/`utf8mb3`/`utf8`, sends `SET NAMES utf8mb4` before its own statement. A read the
+   server refuses is answered by the pin, which decides by itself; a refused pin (or a broken
+   connection) is that send's error, nothing of it sent. Why words suffice: the text goes out
+   while the session lexes as UTF-8, so the server reads exactly its bytes; a change names its
+   variable or runs text built elsewhere (`EXECUTE`); keywords and variable names cannot be
+   escaped; a routine restores the caller's `character_set_client` when it returns (below). The
+   prepared route never marks for lexing (every `SET` goes as text; `EXECUTE` and compound
+   statements cannot be prepared). Why not a read after every
+   statement: the read resets `ROW_COUNT()`, `FOUND_ROWS()` and the diagnostics area and would
+   consume a one-shot `SET TRANSACTION`'s characteristics in its own autocommit transaction.
+   `SHOW WARNINGS` and the probes neither check nor mark. Since the meta pool's connections go
+   through the same driver, they are covered too (their own probe stays).
+   **Results (CI follow-up, run 46876037379).** The read covers all three variables
+   (`character_set_client`, `_connection`, `_results`; a `NULL` results set too) and pins
+   unless every one is UTF-8, so results never come back in another set after a change the
+   driver saw. A stored routine's `SET NAMES` leaves `character_set_results` changed after it
+   returns (below), which no text shows, so: a `CALL` leaves the connection unverified; and
+   every result's column definitions are checked (`decode::result_charset`, by collation ID:
+   the UTF-8 IDs and `binary` are read as they are, every other classic ID is another set,
+   MariaDB's `NO PAD` and `uca1400` IDs follow their families, an unknown ID only makes the
+   connection check again). A text column in another set is kept as its bytes
+   (`Col::Bytes`, never read as UTF-8 text), `execute` refuses such a summary
+   (`Unsupported`: Hacivat's own reads then fail closed), and the connection is unverified, so
+   the next send pins. The user sees at most one result as bytes, never other text.
+   **MariaDB's metadata cache (CI run 46904930404, mariadb106).** With
+   `MARIADB_CLIENT_CACHE_METADATA`, MariaDB omits a prepared statement's column definitions on
+   execute when it deems them unchanged, and `mysql_async` reuses the cached ones; a changed
+   `character_set_results` does not count, so after a function's `SET NAMES gbk` a re-executed
+   `SELECT '丁'` came back as gbk bytes under definitions naming utf8mb4 (`Lossy([B6 A1])`).
+   `mysql_async` patch §8 (`third_party/mysql_async/PATCHES.md`) no longer asks for the
+   capability: every execute carries fresh definitions, so the check above sees the real set
+   (test `patches.rs` `mariadb_metadata_caching_is_never_asked_for`; the Docker test's decoding
+   check is unchanged: text `丁` or the raw gbk bytes, never `Lossy` text).
+2. **PostgreSQL: the server's own report, checked before a send that could be read otherwise**
+   (`hacivat-driver-pg` `wire.rs`, `exec.rs`). The wire observer keeps the last
+   `ParameterStatus` of `client_encoding` (the server reports every change of it, including a
+   rollback's, before its `ReadyForQuery`, so before `tokio-postgres` completes the request; a
+   value cut short by the 64-byte capture is not vouched for). Before `execute`, `batch` or a
+   typed `query` whose text holds a byte outside ASCII, a reported encoding other than
+   `UTF8`/`UNICODE` is pinned with `SET client_encoding = 'UTF8'`, and the text goes out only once
+   the server reported `UTF8`; otherwise the pin's error (a failed transaction's `25P02`) or
+   `Unsupported` is the send's, nothing of it sent. ASCII text reads the same in every encoding
+   PostgreSQL accepts from a client (all are ASCII supersets), so it goes out as it is: a
+   `ROLLBACK` in a failed transaction is never blocked. Before any report the startup's `UTF8`
+   stands. No extra round trip unless the encoding changed.
+3. **The classifier** (`sql-safety`). A MySQL/MariaDB `SET` target that names a system variable
+   with a letter outside ASCII is a lexing-mode change (denied in every profile; `prescan.rs`).
+   In a MySQL/MariaDB script sent as one (`Expect::Script`), an item that may change the client
+   character set unread (a lexing-mode change, dynamic SQL, `EXECUTE`, procedural code, a `SET`
+   whose targets were not all read, an unparsed statement; not a routine call) followed by any
+   item makes the report pre-decided `AmbiguousBoundary` at the next item (`classify.rs`
+   `may_change_client_charset`): the gate denies it on production and read-only connections and
+   asks off production when its raw words write. PostgreSQL scripts keep their items (parsed
+   whole on arrival). Existing copy (`safety-reason-ambiguous-boundary`,
+   `safety-reason-lex-mode-change`) says it: no new FTL message, EN or TR.
+
+**Changes that name no `SET` (T22 re-review), and why the classifier is not the defence.**
+PostgreSQL changes `client_encoding` through `set_config('client_encoding', …)` under any
+spelling (`U&"set_c\006fnfig"(…)`), `UPDATE pg_settings SET setting = … WHERE name =
+'client_encoding'` (the view's rule calls `set_config`; any user may), any function or `DO`
+block, and a cursor's `FETCH` over such a query; the classifier denies the literal forms and
+reads the rest as `Unknown` (a question on production, none elsewhere), so recognising
+statements cannot be complete. The driver layer does not depend on it: the server reports
+every change of `client_encoding` itself, whatever caused it, and 2 reads that report before
+each send (`hacivat-driver-pg --test docker_sec1` runs every one of these vectors). One
+statement per round trip on PostgreSQL holds by construction: Extended is one `Parse`; a
+simple-query message (Run as one) is converted and parsed whole on arrival, in the encoding
+in effect then, which 2 makes `UTF8`, so its statements are exactly the ones Hacivat split, and a
+change inside the message cannot re-lex the rest of it. On MySQL and MariaDB a statement that
+changes `character_set_client` must name it or run text built elsewhere (1's words). A stored
+routine (procedure, function, trigger, event) runs in its creation context, and on return the
+server restores the caller's `character_set_client` and `collation_connection` (the
+`Object_creation_ctx` backup holds those two, as `SHOW CREATE PROCEDURE` lists them) **but not
+`character_set_results`**: the first draft of this section claimed the whole character set was
+restored, and CI run 46876037379 (mysql80) disproved it: after `CALL p()` (`SET NAMES gbk`)
+a prepared `SELECT '丁\', 1 -- '` came back as the gbk bytes `B6 A1 27 2C 20 31 20 2D 2D 20`,
+i.e. lexed as UTF-8 (the literal is whole) and returned in gbk. So lexing needs no mark after a
+routine, but results do (1, Results). `hacivat-exec --test docker_sec1_client_encoding` checks
+lexing (`HEX` of the literal) and decoding (`丁` as text, or kept as its gbk bytes, and as text
+again at the next read) separately after a procedure and a function, and on MySQL reads both
+variables from `performance_schema` right after the call (client `utf8mb4`, results `gbk`).
+Session-state tracking (`CLIENT_SESSION_TRACK`) was not used: `mysql_async` does not request
+it, and `session_track_system_variables` is a session variable any statement can empty.
+
+**Not done, and why.**
+- *Multi-statements stay on for read-write MySQL.* Run as one needs them, and `mysql_async`
+  cannot toggle `CLIENT_MULTI_STATEMENTS` per command (no `COM_SET_OPTION`; patch §3 says the
+  driver never sends one). With 1 in place the server's statement boundaries are Hacivat's for
+  the `SET` route and the 1295 fallback (one statement each, classified `SingleStatement`; the
+  1295 fallback only follows a prepare that parsed one statement), so a second statement cannot
+  run there. A per-send toggle (a vendored `COM_SET_OPTION`) is optional hardening, not a fix.
+- *No notice when the driver pins again.* A user who ran `SET NAMES gbk` off production finds it
+  undone before the next send; Hacivat sends and decodes UTF-8 only, so no other client character
+  set ever worked (results came back mis-decoded). Only the UTF-8 sets are kept: `latin1` and
+  the other single-byte sets lex string boundaries alike but are not proven to lex every token
+  alike (`swe7` reads `\` and `|` as letters), so they are pinned too (fail closed).
+- *The off-production gate* still runs `DenyAlways` items without a question (its design since
+  M3b); that is a product decision outside this fix (open question for the PO).
+
+**Tests.** `sql-safety` `client_encoding_sec1` (every MySQL/MariaDB/PostgreSQL form denied in
+every profile, the attack texts read as one statement, the `AmbiguousBoundary` rule and what
+keeps its items) and the updated `classify::a_context_change_makes_every_later_item_unknown`
+(named exception: its MySQL scripts after `sql_mode`, `SET NAMES` or `EXECUTE` are now
+pre-decided, stricter than an `Unknown` item); `hacivat-driver-mysql` `charset` unit tests,
+`charset_sec1` (scripted server: the setup pin, the read and pin before the next send on every
+route, no read after other text, a refused read answered by the pin, a refused pin refusing the
+send, the pin running first and a failed reset replay staying unverified) and `unit.rs` (the
+setup's run order: the pin first; two fake-server matchers narrowed to the test's own `SET @`);
+`hacivat-driver-pg` `wire.rs` (the observer's encoding, the pin before non-ASCII text, a pin that
+does not take refuses the send on `execute`, `batch` and the typed path). Docker (CI only,
+`#[ignore = "docker"]`): `hacivat-exec --test docker_sec1_client_encoding` (development and
+production consoles of every PostgreSQL, MySQL 8.0/8.4 and MariaDB line: the server-side control
+splits under `gbk`, the attacks through Run as one, the `SET` route and a prepared statement
+keep the table and return Hacivat's literal, the encoding is UTF-8 again; production's direct
+forms deny) and `hacivat-driver-pg --test docker_sec1` (a plain `tokio-postgres` control deletes
+under `SJIS`; Hacivat's driver, on every route and after every change vector above, does
+not). The MySQL-family Docker test also checks what a routine restores and what it leaves
+(above).
+
+**Carries.**
+- **C-M5-6 → T26 and the splitter.** After a client-encoding change in the same text, Hacivat's
+  lexing is not the server's: T26's own backend, when it replaces the interim one for MySQL and
+  MariaDB, keeps `may_change_client_charset`'s rule (or an equivalent) for scripts sent as one;
+  the splitter and the editor's boundary refinement (T46) never mark the text after such an item
+  certain for a Run as one. PostgreSQL is exempt (whole-message parse).
+- **C-SEC1-1 (PO):** whether the off-production gate should ask for `DenyAlways` items
+  (`LexModeChange`, `PrivilegeChange`), and whether a pin the driver had to repeat deserves a log
+  line.
+- **C-SEC1-3 (PostgreSQL behind a pooler or proxy):** 2 trusts the server's `ParameterStatus`
+  reports. A pooler or proxy that drops later reports of `client_encoding` (one that forwards
+  only the startup's) makes 2 fail open. Carry: on a connection known to be proxied, read
+  `SHOW client_encoding` before a send with a byte outside ASCII (PgBouncer forwards the
+  report; a custom proxy is not checked).
+- **C-SEC1-4 (MySQL, persistent refusal):** a server that refuses the pin itself on every try
+  (a hostile `init_connect`-style setup cannot do that; a broken one could) refuses every send
+  until a reset or reconnect: fail closed, by design.
+- **Dumps run as one, off production:** a mysqldump-style text (`/*!40101 SET NAMES utf8mb4 */;`
+  then the `CREATE`/`INSERT`s) run as one is now `AmbiguousBoundary` (3); off production the
+  gate asks once, never suppressible, when its words write (every dump's do). Intended: the
+  server lexes the rest in whatever the comment set.
+- **Introducers:** `_gbk'…'` names the literal's character set after lexing; the pinned session
+  lexes the text as UTF-8 either way. `docker_sec1_client_encoding` checks it with a control
+  (`SELECT _gbk'丁\'; DROP TABLE …; -- '` run as one keeps the table).
+- **C-SEC1-5 (names and messages):** column names, `SHOW WARNINGS` text and error messages
+  also come in `character_set_results`. After a function's or a trigger's `SET NAMES` they
+  may be misread for the one statement that reveals the change (a result without a text
+  column reveals nothing until a later one); the next send pins. A per-name check needs the
+  charset tables `mysql_async` does not expose (an `encoding_rs` dependency: a manifest edit).
+- **C-SEC1-2 (optional hardening):** a vendored `COM_SET_OPTION` so a read-write MySQL connection
+  carries `CLIENT_MULTI_STATEMENTS` only while a Run as one is sent.

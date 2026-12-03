@@ -108,11 +108,11 @@ fn forwarded_dial(port: u16) -> Dial {
 /// copied out of its `SecretString` here, at the last moment; the caller hands the value
 /// straight to `Conn::new` (P49).
 fn build_opts(req: &DriverConnect, dial: Dial, tls: Option<&TlsParams>) -> Opts {
-    let setup: Vec<&str> = if req.read_only {
-        vec![READ_ONLY_SESSION]
-    } else {
-        Vec::new()
-    };
+    // ## m5-sec1: every connection lexes as UTF-8 (`crate::charset`), whatever the server's
+    // own character set, `init_connect` or `character_set_client_handshake` say: the pin runs
+    // first (`setup_in_run_order`).
+    let mut setup = setup_in_run_order(req);
+    setup.reverse();
     OptsBuilder::default()
         .ip_or_hostname(dial.host)
         .tcp_port(dial.port)
@@ -131,6 +131,20 @@ fn build_opts(req: &DriverConnect, dial: Dial, tls: Option<&TlsParams>) -> Opts 
         .setup(setup)
         .connect_attribute("program_name", req.application_name.clone())
         .into()
+}
+
+// ## m5-sec1
+/// The connection's setup statements in the order the server runs them: the client character
+/// set pinned first (`charset::PIN_SQL`), then `SET SESSION TRANSACTION READ ONLY` on a
+/// read-only connection. `mysql_async` pops `Opts::setup` from its end
+/// (`run_setup_commands`), so the `Opts` hold them reversed.
+#[doc(hidden)]
+pub fn setup_in_run_order(req: &DriverConnect) -> Vec<&'static str> {
+    if req.read_only {
+        vec![crate::charset::PIN_SQL, READ_ONLY_SESSION]
+    } else {
+        vec![crate::charset::PIN_SQL]
+    }
 }
 
 /// The `Opts` the driver would connect with: the Direct ones for a TCP target, else the
@@ -615,7 +629,16 @@ impl RawConn for MySqlConn {
             let Some(conn) = self.conn.as_mut() else {
                 return Err(err(RawErrorKind::Io(io::ErrorKind::NotConnected)));
             };
-            let r = exec::execute(conn, self.read_only, &mut self.tx, sql, opts).await;
+            let r = exec::execute(
+                conn,
+                self.read_only,
+                &mut self.tx,
+                // ## m5-sec1
+                &mut self.typed.charset_unverified,
+                sql,
+                opts,
+            )
+            .await;
             // ## m3a-t22-typed-readonly: a result out of shape (a binary column type
             // `mysql_common` cannot parse among them) leaves its rows unread on the wire: the
             // connection is abandoned (patch §7), so nothing ever parses them, and answers
@@ -634,7 +657,8 @@ impl RawConn for MySqlConn {
             let Some(conn) = self.conn.as_mut() else {
                 return Err(err(RawErrorKind::Io(io::ErrorKind::NotConnected)));
             };
-            exec::batch(conn, &mut self.tx, sql).await
+            // ## m5-sec1
+            exec::batch(conn, &mut self.tx, &mut self.typed.charset_unverified, sql).await
         })
     }
 
@@ -649,7 +673,15 @@ impl RawConn for MySqlConn {
             let Some(conn) = self.conn.as_mut() else {
                 return Err(err(RawErrorKind::Io(io::ErrorKind::NotConnected)));
             };
-            exec::reset(conn, &mut self.tx).await
+            // ## m5-sec1: unverified while the reset runs; verified again only when
+            // `mysql_async` re-ran `setup` (the pin first) after `COM_RESET_CONNECTION`: a
+            // server without the command (`Ok(false)`) or a failed replay leaves it unverified.
+            self.typed.charset_unverified = true;
+            let r = exec::reset(conn, &mut self.tx).await;
+            if r.is_ok() {
+                self.typed.charset_unverified = false;
+            }
+            r
         })
     }
 
