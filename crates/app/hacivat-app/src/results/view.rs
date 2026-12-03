@@ -760,7 +760,15 @@ impl ResultsHost {
             // fill them); the frozen count needs nothing from the tile yet (Task 35).
             // ## m3c-t36: the local sort.
             GridEvent::SortRequested(spec) => {
-                super::sort::on_requested(&grid, &copied, spec.clone(), repaint.clone(), cx);
+                // ## m5-t41 (named exception): the console's catalog collations.
+                super::sort::on_requested(
+                    &grid,
+                    &copied,
+                    spec.clone(),
+                    repaint.clone(),
+                    Some(console),
+                    cx,
+                );
             }
             // ## m3c-t37: deferred, as they read this tile (it is being updated here).
             GridEvent::FindRequested => cx.defer(move |cx| super::find::open(console, cx)),
