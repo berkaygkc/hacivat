@@ -3342,3 +3342,18 @@ lines; `hacivat-sql-editor/src/{preview,service}.rs`.)
   - nothing remembered: none, in any frame;
   - subquery remembered: one keystroke (its frame and the one after the analysis) after a
     correlating paste, until the map lands.
+
+## m5-t36 — the analysis host and the band (R-DF-11, R-DF-8)
+
+- **Nothing new reaches the band.** The analysis host (ADR 0010 `## m5-t36`) reads on the parse
+  pool. Its diagnostics land in the service's own store and call only `on_diagnostics` (a
+  listener for Task 39), **never the editor's `on_update` notifier**, so a diagnostic never asks
+  the Run preview again and never repaints the editor.
+- `exec_preview`, `fast.rs`, `preview_now` and the worker's analysis are unchanged. `change` adds
+  one channel send (an O(1) rope clone) and a 150 ms timer.
+- **Tests** (all green with the host running):
+  - `m3_preview_truth_and_d011_unchanged`: the band equals a fresh analysis' at every caret, and
+    the notifier count is unchanged while diagnostics land;
+  - `preview_truth` and the frame-by-frame band tests.
+- **No surface yet.** The completion popup, the hover card and the squiggles stay with Tasks
+  38/39. Their trait methods still decline, so no frame changes here.

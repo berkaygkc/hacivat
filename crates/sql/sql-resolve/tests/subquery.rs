@@ -495,3 +495,38 @@ fn sqlite_order_and_group_by_outer_names_are_correlated() {
         );
     }
 }
+
+// ## m5-t36 (ADR 0010 `## m5-t28` carry): Run's oracle parses a statement its map lacks on the
+// app's parse pool; its answers are the tree oracle's at every caret.
+#[test]
+fn run_oracle_parses_on_the_pool_with_the_same_answers() {
+    let pool = std::sync::Arc::new(sql_parser::pool::ParsePool::new(1));
+    for text in [
+        "DELETE FROM t WHERE id IN (SELECT u.id FROM u WHERE u.x = 1)",
+        "SELECT * FROM (SELECT a FROM t) s WHERE b IN (SELECT 1)",
+    ] {
+        let doc = doc_in(pg(), text);
+        for c in (0..=text.len()).filter(|&c| text.is_char_boundary(c)) {
+            let at = [CaretOrSelection::Caret(TextSize::from(c as u32))];
+            let tree = resolve(
+                &doc,
+                &at,
+                &smallest_subquery(),
+                SplitMode::Execution,
+                Some(&TreeSubqueryOracle),
+                None,
+            );
+            let run = MapOracle::new(None, true).with_pool(pool.clone());
+            let got = resolve(
+                &doc,
+                &at,
+                &smallest_subquery(),
+                SplitMode::Execution,
+                Some(&run),
+                None,
+            );
+            assert!(!run.missed(), "Run's oracle parses, it never misses");
+            assert_eq!(got, tree, "{text:?} at {c}");
+        }
+    }
+}

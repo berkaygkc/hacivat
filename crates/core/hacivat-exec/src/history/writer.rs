@@ -42,6 +42,8 @@ use tokio::sync::{mpsc, oneshot};
 use super::redact::{redact, scrub};
 use super::schema::{is_corrupt, sql};
 use super::search::{fold, match_expr};
+// ## m5-t36-usage
+use super::usage::{self, UsageItem, UsageKind, UsageScore};
 use super::{
     HistoryConfig, HistoryError, HistoryHit, HistoryOrigin, HistoryQuery, HistoryRecord, Outcome,
 };
@@ -82,6 +84,24 @@ pub(crate) enum Cmd {
     // ## m4-t32-shots (named exception; PO R-W5-14 b)
     Clear {
         profile: ProfileId,
+        reply: oneshot::Sender<Result<u64, HistoryError>>,
+    },
+    // ## m5-t36-usage: completion usage (R-M5-15, [`super::usage`]).
+    UsageRecord {
+        profile: ProfileId,
+        item: UsageItem,
+        at_ms: i64,
+        reply: oneshot::Sender<Result<(), HistoryError>>,
+    },
+    UsageTop {
+        profile: ProfileId,
+        kind: Option<UsageKind>,
+        n: u32,
+        now_ms: i64,
+        reply: oneshot::Sender<Result<Vec<UsageScore>, HistoryError>>,
+    },
+    UsageClear {
+        profile: Option<ProfileId>,
         reply: oneshot::Sender<Result<u64, HistoryError>>,
     },
     Shutdown(oneshot::Sender<()>),
@@ -541,21 +561,87 @@ impl Db {
     // ## m4-t32-shots (named exception; PO R-W5-14 b)
     /// Deletes every entry of `profile`, pinned ones too (the full-text index follows through
     /// its delete trigger); answers how many were deleted.
-    pub(crate) fn clear(&self, profile: &ProfileId) -> Result<u64, HistoryError> {
+    // ## m5-t36-usage (R-M5-47): the profile's completion usage rows go in the same
+    // `BEGIN IMMEDIATE` transaction (both deletes or neither); the answer still counts the
+    // history entries only.
+    pub(crate) fn clear(&mut self, profile: &ProfileId) -> Result<u64, HistoryError> {
         if self.broken {
             return Err(HistoryError::Corrupt);
         }
-        let n = self
-            .conn
-            .execute(
-                "DELETE FROM history WHERE data_source_id = ?1",
-                params![profile.to_string()],
-            )
-            .map(|n| n as u64)
-            .map_err(sql)?;
+        let profile = profile.to_string();
+        let n = (|| -> rusqlite::Result<u64> {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let n = tx
+                .execute(
+                    "DELETE FROM history WHERE data_source_id = ?1",
+                    params![profile],
+                )
+                .map(|n| n as u64)?;
+            usage::delete(&tx, Some(&profile))?;
+            tx.commit()?;
+            Ok(n)
+        })()
+        .map_err(sql)?;
         // Fix round 1 (review I-1): the deleted pages were overwritten in the log
         // (`secure_delete`); copy them into the file now and empty the log, so no older copy
         // of the cleared text stays in either.
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .map_err(sql)?;
+        Ok(n)
+    }
+
+    // ## m5-t36-usage
+    /// Counts one use of `item` for `profile` ([`usage::record`]); a profile in `excluded`
+    /// ("do not record history") records nothing.
+    pub(crate) fn usage_record(
+        &mut self,
+        profile: &ProfileId,
+        item: &UsageItem,
+        at_ms: i64,
+        excluded: &HashSet<ProfileId>,
+    ) -> Result<(), HistoryError> {
+        if self.broken {
+            return Err(HistoryError::Corrupt);
+        }
+        if excluded.contains(profile) {
+            return Ok(());
+        }
+        usage::write_use(
+            &mut self.conn,
+            &profile.to_string(),
+            item.kind,
+            &item.name,
+            at_ms,
+        )
+        .map_err(sql)
+    }
+
+    // ## m5-t36-usage
+    /// [`usage::top`].
+    pub(crate) fn usage_top(
+        &self,
+        profile: &ProfileId,
+        kind: Option<UsageKind>,
+        n: u32,
+        now_ms: i64,
+    ) -> Result<Vec<UsageScore>, HistoryError> {
+        if self.broken {
+            return Err(HistoryError::Corrupt);
+        }
+        usage::best(&self.conn, &profile.to_string(), kind, n, now_ms).map_err(sql)
+    }
+
+    // ## m5-t36-usage
+    /// [`usage::clear`]: deletes the rows, then empties the log as [`Db::clear`] does.
+    pub(crate) fn usage_clear(&self, profile: Option<&ProfileId>) -> Result<u64, HistoryError> {
+        if self.broken {
+            return Err(HistoryError::Corrupt);
+        }
+        let profile = profile.map(ToString::to_string);
+        let n = usage::delete(&self.conn, profile.as_deref()).map_err(sql)?;
         self.conn
             .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
             .map_err(sql)?;
@@ -703,10 +789,12 @@ pub(crate) async fn run(
                 while let Ok(r) = records.try_recv() {
                     queued.push(r);
                 }
-                let Some((d, ())) = blocking(d, move |db| {
+                // ## m5-t36-usage: `skip` comes back for the usage commands.
+                let Some((d, skip)) = blocking(d, move |db| {
                     for chunk in queued.chunks(BATCH) {
                         db.write(chunk, &skip);
                     }
+                    skip
                 })
                 .await
                 else {
@@ -753,6 +841,39 @@ pub(crate) async fn run(
                     Some(Cmd::Clear { profile, reply }) => {
                         db = blocking(d, move |db| {
                             let _ = reply.send(db.clear(&profile));
+                        })
+                        .await
+                        .map(|(d, ())| d);
+                    }
+                    // ## m5-t36-usage
+                    Some(Cmd::UsageRecord {
+                        profile,
+                        item,
+                        at_ms,
+                        reply,
+                    }) => {
+                        db = blocking(d, move |db| {
+                            let _ = reply.send(db.usage_record(&profile, &item, at_ms, &skip));
+                        })
+                        .await
+                        .map(|(d, ())| d);
+                    }
+                    Some(Cmd::UsageTop {
+                        profile,
+                        kind,
+                        n,
+                        now_ms,
+                        reply,
+                    }) => {
+                        db = blocking(d, move |db| {
+                            let _ = reply.send(db.usage_top(&profile, kind, n, now_ms));
+                        })
+                        .await
+                        .map(|(d, ())| d);
+                    }
+                    Some(Cmd::UsageClear { profile, reply }) => {
+                        db = blocking(d, move |db| {
+                            let _ = reply.send(db.usage_clear(profile.as_ref()));
                         })
                         .await
                         .map(|(d, ())| d);

@@ -172,8 +172,13 @@ fn now_ms() -> i64 {
     .unwrap()
 }
 
+// ## m5-t36-usage (F31): this test was `usage_stub_records_nothing` (Task 1c: the stub recorded
+// nothing, `top` answered no items, `clear` answered 0). Task 36 wrote the bodies, so it now
+// checks the opposite on a new v2 file: the uses are stored, ranked and cleared. The other
+// behaviour tests (half-life, kind filter, private console, "do not record", clearing with the
+// query history, byte-exact names) are in `tests/usage.rs`.
 #[tokio::test]
-async fn usage_stub_records_nothing() {
+async fn usage_is_recorded_ranked_and_cleared_in_a_new_history_file() {
     let t = tmp();
     let store = open(&t.path).await.expect("open");
     let meta = HistoryMeta {
@@ -182,36 +187,56 @@ async fn usage_stub_records_nothing() {
         private: false,
         origin: HistoryOrigin::Console,
     };
+    let now = now_ms();
     for (kind, name) in [
         (UsageKind::Table, "public.customers"),
         (UsageKind::Column, "şehir"),
         (UsageKind::Keyword, "SELECT"),
+        (UsageKind::Column, "şehir"),
     ] {
         let item = UsageItem {
             kind,
             name: Arc::from(name),
         };
-        assert_eq!(usage::record(&store, &meta, item, now_ms()).await, Ok(()));
+        assert_eq!(usage::record(&store, &meta, item, now).await, Ok(()));
     }
+    let top = usage::top(&store, pid(1), None, 10, now)
+        .await
+        .expect("top");
+    let got: Vec<(UsageKind, &str, f64)> = top
+        .iter()
+        .map(|s| (s.item.kind, &*s.item.name, s.score))
+        .collect();
     assert_eq!(
-        usage::top(&store, pid(1), None, 10, now_ms()).await,
-        Ok(vec![])
+        got,
+        [
+            (UsageKind::Column, "şehir", 2.0),
+            (UsageKind::Keyword, "SELECT", 1.0),
+            (UsageKind::Table, "public.customers", 1.0),
+        ]
     );
-    assert_eq!(
-        usage::top(&store, pid(1), Some(UsageKind::Table), 10, now_ms()).await,
-        Ok(vec![])
-    );
-    assert_eq!(usage::clear(&store, Some(pid(1))).await, Ok(0));
-    assert_eq!(usage::clear(&store, None).await, Ok(0));
+    let tables = usage::top(&store, pid(1), Some(UsageKind::Table), 10, now)
+        .await
+        .expect("top");
+    assert_eq!(tables.len(), 1);
+    assert_eq!(&*tables[0].item.name, "public.customers");
+    assert_eq!(usage::top(&store, pid(2), None, 10, now).await, Ok(vec![]));
     store.shutdown(Duration::from_secs(5)).await;
     drop(store);
-    // The table exists in a new file and holds nothing.
-    let c = Connection::open(&t.path).unwrap();
-    assert_eq!(user_version(&c), 2);
-    let rows: i64 = c
-        .query_row("SELECT count(*) FROM completion_usage", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(rows, 0);
+    // The rows are in the new file's v2 table: profile, kind, name, score, last use.
+    {
+        let c = Connection::open(&t.path).unwrap();
+        assert_eq!(user_version(&c), 2);
+        let rows: i64 = c
+            .query_row("SELECT count(*) FROM completion_usage", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 3);
+    }
+    let store = open(&t.path).await.expect("reopen");
+    assert_eq!(usage::clear(&store, Some(pid(1))).await, Ok(3));
+    assert_eq!(usage::clear(&store, None).await, Ok(0));
+    assert_eq!(usage::top(&store, pid(1), None, 10, now).await, Ok(vec![]));
+    store.shutdown(Duration::from_secs(5)).await;
     assert_eq!(usage::HALF_LIFE_DAYS, 14);
 }
 
