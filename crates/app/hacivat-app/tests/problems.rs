@@ -193,3 +193,72 @@ fn the_problems_tab_stays_and_counts(cx: &mut TestAppContext) {
     assert_eq!(vcx.cx.update(|cx| problems::title(id, cx)), "Problems");
     stop_core_runtime_test(cx);
 }
+
+// ## m5-t39-fr1 (I5)
+/// Problems across many statements: F8 walks them and the list scrolls to each one's line,
+/// counting the group headers before it (a row index would land short of it).
+#[gpui::test]
+fn f8_scrolls_to_the_line_of_the_problem_across_many_statements(cx: &mut TestAppContext) {
+    let (vcx, id, editor) = console(cx);
+    let n = 30;
+    let text: String = (0..n)
+        .map(|i| format!("DELETE FROM orders_{i};\n"))
+        .collect();
+    vcx.cx
+        .update(|cx| editor.update(cx, |e, cx| e.set_text(&text, cx)));
+    settle(vcx, "a warning per statement", |vcx| {
+        vcx.cx.update(|cx| problems::counts(id, cx)).warnings == n
+    });
+    vcx.cx.update(|cx| Consoles::set_focused(cx, Some(id)));
+    assert!(run(vcx, problems::SHOW_PROBLEMS));
+    vcx.run_until_parked();
+    let rows = vcx.cx.update(|cx| problems::rows(id, cx));
+    assert_eq!(rows.len(), n);
+    for i in 0..n {
+        press_key(vcx, "f8");
+        assert_eq!(caret(vcx, &editor), rows[i].range.start, "row {i}");
+        // One header per statement: row i is line 2i + 1.
+        assert_eq!(
+            vcx.cx.update(|cx| problems::scrolled_line(id, cx)),
+            Some(2 * i + 1),
+            "row {i}"
+        );
+        assert_eq!(problems::line_of(&rows, i), 2 * i + 1);
+    }
+    // Wrapping back to the first.
+    press_key(vcx, "f8");
+    assert_eq!(vcx.cx.update(|cx| problems::scrolled_line(id, cx)), Some(1));
+    stop_core_runtime_test(cx);
+}
+
+/// The list's keys are keymap commands of the `Problems` context (M3): rebindable, listed, and
+/// resolved through the real dispatcher (the DataGrip preset's F2 / ⇧F2 rows replace them).
+#[gpui::test]
+fn the_list_keys_come_from_the_keymap(cx: &mut TestAppContext) {
+    let (vcx, id, editor) = console(cx);
+    let text = "DELETE FROM a;\nDELETE FROM b;\n";
+    vcx.cx
+        .update(|cx| editor.update(cx, |e, cx| e.set_text(text, cx)));
+    settle(vcx, "two warnings", |vcx| {
+        vcx.cx.update(|cx| problems::counts(id, cx)).warnings == 2
+    });
+    let km = active_keymap(vcx);
+    let chords: Vec<String> = km
+        .keymap
+        .bindings_for(problems::NEXT, &km.layout)
+        .into_iter()
+        .filter(|b| b.context == problems::PROBLEMS_CONTEXT)
+        .map(|b| hacivat_ui_core::keymap::chord_string(&b.chord))
+        .collect();
+    assert!(chords.iter().any(|c| c == "f8"), "{chords:?}");
+    vcx.cx.update(|cx| Consoles::set_focused(cx, Some(id)));
+    assert!(run(vcx, problems::SHOW_PROBLEMS));
+    vcx.run_until_parked();
+    let rows = vcx.cx.update(|cx| problems::rows(id, cx));
+    press_key(vcx, "f8");
+    press_key(vcx, "f8");
+    assert_eq!(caret(vcx, &editor), rows[1].range.start);
+    press_key(vcx, "shift-f8");
+    assert_eq!(caret(vcx, &editor), rows[0].range.start);
+    stop_core_runtime_test(cx);
+}

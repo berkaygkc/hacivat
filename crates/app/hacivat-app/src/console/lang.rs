@@ -35,7 +35,7 @@ use hacivat_sql_editor::{ExecEngine, ExecFailure, Presenter, ServerPosition, err
 use hacivat_ui_core::gpui_surface::{App, Entity, Global, SharedString};
 use hacivat_ui_editor::{
     DiagSource, DiagnosticsPush, DocId, EditorDiagnostic, EditorView, HoverContent, HoverPart,
-    HoverRow, Severity,
+    HoverRow, MAX_DRAWN, Severity,
 };
 use smallvec::SmallVec;
 use sql_dialect::{DialectCtx, DialectId};
@@ -55,6 +55,11 @@ pub(crate) fn attach(console: ConsoleId, editor: &Entity<EditorView>, cx: &mut A
     let doc = editor.read(cx).doc();
     service.set_presenter(Rc::new(AppPresenter));
     service.on_diagnostics(doc, Rc::new(move |cx: &mut App| feed(console, cx)));
+    // ## m5-t39-fr1 (M2): the Problems tab follows the editor's field.
+    cx.observe(editor, move |_, cx| {
+        crate::results::problems::editor_changed(console, cx);
+    })
+    .detach();
 }
 
 /// Pushes console `console`'s diagnostics at its editor's version (module docs).
@@ -77,7 +82,20 @@ pub(crate) fn feed(console: ConsoleId, cx: &mut App) {
         snap.buffer.slice(start..end).into_owned()
     };
     let mut pushes: [Vec<EditorDiagnostic>; 3] = Default::default();
-    for d in diags.iter() {
+    // ## m5-t39-fr1 (M6): the editor draws at most `MAX_DRAWN`, the most severe first, then
+    // in text order; only those are rendered (Fluent runs per item).
+    let mut ranked: Vec<&Diag> = diags.iter().collect();
+    if ranked.len() > MAX_DRAWN {
+        ranked.sort_by_key(|d| {
+            (
+                std::cmp::Reverse(d.severity),
+                d.range.start(),
+                d.range.end(),
+            )
+        });
+        ranked.truncate(MAX_DRAWN);
+    }
+    for d in ranked {
         let (slot, item) = render(d, dialect.as_ref(), &text, cx);
         pushes[slot].push(item);
     }
@@ -185,12 +203,15 @@ fn render(
     };
     // C-M5-10 (SQLite DQS): a double-quoted word that names no column is read by SQLite as a
     // string constant, so it is not certainly an error.
+    // ## m5-t39-fr1 (I1): only a one-part name written as one quoted identifier (`"nope"`); a
+    // qualified one (`"t".nope`, `"t"."nope"`) is a column reference whatever its quotes.
+    let before = range
+        .start
+        .checked_sub(1)
+        .map(|b| text(b..range.start))
+        .and_then(|t| t.chars().last());
     let dqs = dialect.is_some_and(|c| c.id == DialectId::Sqlite)
-        && matches!(
-            &*d.code,
-            "resolve.missing-column" | "lint.correctness.unknown-column"
-        )
-        && text(range.clone()).starts_with('"');
+        && is_sqlite_dqs(&d.code, &text(range.clone()), before);
     let message = if dqs {
         severity = severity.min(Severity::Warning);
         let name = d
@@ -227,6 +248,31 @@ fn render(
             stale: false,
         },
     )
+}
+
+// ## m5-t39-fr1 (I1)
+/// Whether a SQLite missing-column item over `written` (the item's text; `before`, the
+/// character before it) is a double-quoted word SQLite would read as a string (C-M5-10): one
+/// name part, written as one quoted identifier, not after a `.`.
+pub fn is_sqlite_dqs(code: &str, written: &str, before: Option<char>) -> bool {
+    if !matches!(
+        code,
+        "resolve.missing-column" | "lint.correctness.unknown-column"
+    ) || before == Some('.')
+    {
+        return false;
+    }
+    let Some(inner) = written.strip_prefix('"').and_then(|w| w.strip_suffix('"')) else {
+        return false;
+    };
+    // Inside, a quote only as a doubled `""`: otherwise the text is several parts.
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '"' && chars.next() != Some('"') {
+            return false;
+        }
+    }
+    true
 }
 
 /// `s` with every bidirectional control character (embeddings, overrides, isolates, marks)
@@ -365,11 +411,16 @@ pub(crate) fn unit_ended(console: ConsoleId, entry: &UnitStatusEntry, cx: &mut A
     else {
         return;
     };
+    // ## m5-t39-fr1: a PostgreSQL `P` is read in the server's encoding (`SQL_ASCII`: bytes).
+    let bytes = server_bytes(console, cx);
     let items = match &entry.status {
         UnitStatus::Failed(view) => {
-            let Some(item) = execution_item(console, entry, view, cx) else {
+            let Some(item) = execution_item(console, entry, view, bytes == Some(true), cx) else {
                 return;
             };
+            if bytes.is_none() && view.doc_offset.is_some() && is_pg(console, cx) {
+                ask_server_encoding(console, version, entry.clone(), view.clone(), cx);
+            }
             vec![item]
         }
         UnitStatus::Succeeded(_) | UnitStatus::Cancelled | UnitStatus::Suspended { .. } => {
@@ -395,12 +446,90 @@ pub(crate) fn unit_ended(console: ConsoleId, entry: &UnitStatusEntry, cx: &mut A
     crate::results::problems::changed(console, problems, cx);
 }
 
+// ## m5-t39-fr1 (the `## m5-t37-fr1` I3 carry)
+/// Each console's PostgreSQL `server_encoding` as far as positions go: `true` when its `P`
+/// counts bytes (`SQL_ASCII`), `false` for characters; absent until asked.
+#[derive(Default)]
+struct Encodings(HashMap<ConsoleId, bool>);
+
+impl Global for Encodings {}
+
+fn server_bytes(console: ConsoleId, cx: &App) -> Option<bool> {
+    cx.try_global::<Encodings>()?.0.get(&console).copied()
+}
+
+fn is_pg(console: ConsoleId, cx: &App) -> bool {
+    crate::exec_ui::orchestrator::profile_of(cx, console)
+        .is_some_and(|p| engine_of(p.engine) == ExecEngine::Postgres)
+}
+
+/// The console's session is asked `SHOW server_encoding` once, after the first PostgreSQL
+/// error with a position (an internal statement, never at connect: most consoles never need
+/// it). Under `SQL_ASCII` the error just pushed is placed again with `P` as bytes. No answer
+/// keeps characters (UTF8, every other encoding a server shows as characters too).
+fn ask_server_encoding(
+    console: ConsoleId,
+    version: u64,
+    entry: UnitStatusEntry,
+    view: hacivat_exec::ErrorView,
+    cx: &mut App,
+) {
+    use hacivat_session::session::{ExecOrigin, Request};
+    let Some(session) = crate::exec_ui::orchestrator::live_session(cx, console) else {
+        return;
+    };
+    // Asked once: later errors wait for this answer's value.
+    cx.default_global::<Encodings>().0.insert(console, false);
+    let ticket = session.submit(Request::Exec {
+        sql: "SHOW server_encoding".to_string(),
+        opts: hacivat_driver::ExecOpts::values(1),
+        origin: ExecOrigin::Internal { idempotent: true },
+    });
+    cx.spawn(async move |cx| {
+        let value = match ticket.reply.await {
+            Ok(Ok(summary)) => summary
+                .rows
+                .first()
+                .and_then(|r| r.first())
+                .cloned()
+                .flatten(),
+            _ => None,
+        };
+        let bytes = value.is_some_and(|v| v.eq_ignore_ascii_case("SQL_ASCII"));
+        if !bytes {
+            return;
+        }
+        cx.update(|cx| {
+            cx.default_global::<Encodings>().0.insert(console, true);
+            let Some(item) = execution_item(console, &entry, &view, true, cx) else {
+                return;
+            };
+            let Some(editor) = Consoles::get(cx, console).and_then(|s| s.editor.clone()) else {
+                return;
+            };
+            editor.update(cx, |e, cx| {
+                e.push_diagnostics(
+                    DiagnosticsPush {
+                        source: DiagSource::Execution,
+                        version,
+                        scope: Some(entry.doc_range.clone()),
+                        items: vec![item],
+                    },
+                    cx,
+                );
+            });
+        });
+    })
+    .detach();
+}
+
 /// The execution error of a failed unit (`None` for a refusal that never reached a server:
 /// the gutter's mark says those).
 fn execution_item(
     console: ConsoleId,
     entry: &UnitStatusEntry,
     view: &hacivat_exec::ErrorView,
+    bytes: bool,
     cx: &App,
 ) -> Option<EditorDiagnostic> {
     let server = view.server_text.as_deref()?;
@@ -422,11 +551,18 @@ fn execution_item(
         }
     };
     // `ErrorView::doc_offset` is the server's `P` read as characters and mapped through the
-    // unit's offsets (`hacivat_exec::doc_offset_of`). The session does not report
-    // `server_encoding` (ADR 0010 `## m5-t39`: a `SQL_ASCII` server's `P` counts bytes).
-    let position = view
-        .doc_offset
-        .map_or(ServerPosition::None, ServerPosition::Doc);
+    // unit's offsets (`hacivat_exec::doc_offset_of`). ## m5-t39-fr1: under `SQL_ASCII` the same
+    // `P` counts bytes: it is recovered from the sent text (the characters before the mapped
+    // byte, plus one) and read as bytes there.
+    let position = match view.doc_offset {
+        None => ServerPosition::None,
+        Some(at) if bytes && engine == ExecEngine::Postgres => (0..=sent.len())
+            .filter(|&b| sent.is_char_boundary(b))
+            .find(|&b| map(b) == at)
+            .and_then(|b| u32::try_from(sent[..b].chars().count() + 1).ok())
+            .map_or(ServerPosition::Doc(at), ServerPosition::Bytes),
+        Some(at) => ServerPosition::Doc(at),
+    };
     let range = error_range(&ExecFailure {
         engine,
         unit,
@@ -437,11 +573,12 @@ fn execution_item(
     });
     let text = visible_bidi(server).into_owned();
     let message = match view.code.as_deref() {
+        // ## m5-t39-fr1 (M5): the code is server text too.
         Some(state) => self::message(
             cx,
             "hv-diag-server-error",
             vec![
-                ("sqlstate", ArgValue::Text(state.to_string())),
+                ("sqlstate", ArgValue::Text(visible_bidi(state).into_owned())),
                 ("message", ArgValue::Text(text)),
             ],
         ),
@@ -459,7 +596,7 @@ fn execution_item(
         code: view
             .code
             .as_deref()
-            .map(|c| SharedString::from(c.to_string())),
+            .map(|c| SharedString::from(visible_bidi(c).into_owned())),
         fixes: SmallVec::new(),
         stale: false,
     })
@@ -478,8 +615,48 @@ mod tests {
         );
         assert_eq!(visible_bidi("\u{2067}x\u{2069}"), "<U+2067>x<U+2069>");
         assert_eq!(visible_bidi("\u{200F}"), "<U+200F>");
+        // ## m5-t39-fr1 (M5): the whole set.
+        for c in ['\u{061C}', '\u{200E}', '\u{200F}']
+            .into_iter()
+            .chain('\u{202A}'..='\u{202E}')
+            .chain('\u{2066}'..='\u{2069}')
+        {
+            assert_eq!(
+                visible_bidi(&format!("a{c}b")),
+                format!("a<U+{:04X}>b", u32::from(c)),
+                "U+{:04X}",
+                u32::from(c)
+            );
+        }
+        // Neighbours that are no controls stay.
+        for c in ['\u{200D}', '\u{2028}', '\u{202F}', '\u{206A}'] {
+            let t = format!("a{c}b");
+            assert_eq!(visible_bidi(&t), t);
+        }
         // Letters of right-to-left scripts stay as they are.
         assert_eq!(visible_bidi("שלום"), Cow::Borrowed("שלום"));
+    }
+
+    // ## m5-t39-fr1 (I1; C-M5-10)
+    #[test]
+    fn sqlite_dqs_is_only_a_one_part_quoted_name() {
+        let code = "resolve.missing-column";
+        assert!(is_sqlite_dqs(code, "\"nope\"", Some(' ')));
+        assert!(is_sqlite_dqs(
+            "lint.correctness.unknown-column",
+            "\"a\"\"b\"",
+            Some(' ')
+        ));
+        assert!(!is_sqlite_dqs(code, "\"t\".nope", Some(' ')));
+        assert!(!is_sqlite_dqs(code, "\"t\".\"nope\"", Some(' ')));
+        // A last part alone (a range on the column part of a qualified name).
+        assert!(!is_sqlite_dqs(code, "\"nope\"", Some('.')));
+        assert!(!is_sqlite_dqs(code, "nope", Some(' ')));
+        assert!(!is_sqlite_dqs(
+            "resolve.missing-relation",
+            "\"nope\"",
+            Some(' ')
+        ));
     }
 
     #[test]

@@ -65,6 +65,8 @@ mod usage;
 pub use origin::DocOrigin;
 // ## m5-t39: the hover presenter the app implements, and the execution-error mapping.
 pub use diagnostics::Presenter;
+#[doc(hidden)]
+pub use diagnostics::{PgOracleHold, hold_pg_oracle};
 pub use exec_diagnostics::{ExecEngine, ExecFailure, ServerPosition, error_range};
 // ## m5-t42 (named exception): the Settings › Formatting preview and the `[format]` mapping.
 pub mod format_preview;

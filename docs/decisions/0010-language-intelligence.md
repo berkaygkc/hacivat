@@ -9502,3 +9502,82 @@ effects, reasons and gate class, on an unknown version and on 10.6.28.
   and `ANALYZE FORMAT=JSON <dml>` stay `Unknown` (denied on read-only) in both classifiers, the
   interim path and Task 26's switch (the review's finding). Reading them as reads is a
   classifier decision (Task 26 or later), not this grammar's.
+
+## m5-t39-fr1 — review fix round 1 (supersedes the m5-t39 points named below)
+
+(Strict review of `70b47c39`: REQUEST CHANGES, five Important findings and minors. `m5` at
+`a46bd377` was merged first, both appended ADR sections kept. The reviewer's probes are tests:
+P1 `sql-ide/tests/t39_dqs.rs`, P2 `two_readers_at_one_version_share_the_verdict`, P3/P4 the
+mutation check of the rewritten refinement test.)
+
+- **I1: SQLite DQS only on a one-part quoted name** (supersedes `## m5-t39` C-M5-10). The
+  wording applied to any item whose text began with `"`, so `"t".nope` (a range starting at the
+  quoted qualifier) read as a string constant. `console::lang::is_sqlite_dqs(code, written,
+  before)`: the item's text must be exactly one quoted identifier (inner quotes only doubled)
+  and not follow a `.`. Tests: `sqlite_dqs_is_only_a_one_part_quoted_name` (`"nope"` DQS;
+  `"t".nope`, `"t"."nope"`, a last part after `.` errors) and P1, which pins the ranges sema
+  reports for the three forms.
+- **I2: the PG refinement no longer holds a pool thread** (supersedes `## m5-t39` "Boundary
+  refinement", first point). Every refinement runs on one process-wide big-stack thread
+  (`worker::submit_refinement`, `hacivat-refine`): a PG check waits there on libpg_query's
+  thread, an own-Strict check parses there inline. The pool keeps its threads for completion,
+  hover and the counted Background lane. A stale job answers at once (its version gate), so the
+  queue does not grow behind a busy oracle for long. Hovers read **cached verdicts only**
+  (`PgShared::cached_at`): a hover never waits on libpg_query; without a verdict the statement's
+  own errors stand (`Unavailable`), which the squiggles show too until the stage's verdict
+  lands. Test: `refine_fr1.rs` `completion_and_hover_answer_while_a_refinement_waits_on_a_busy_oracle`
+  (2-thread pool, oracle held busy). The `hold_pg_oracle` test hook (doc-hidden) keeps
+  libpg_query's thread busy.
+- **I3: readers of one version share one job** (supersedes the `## m5-t39` verdict mapping
+  for `Superseded`). `submit_coalesced` keeps one queued job per key, so two readers of the
+  same statement at the same version (the two stages, a chunk and a hover) superseded each
+  other and the loser's read became `PendingWrite`. `PgShared::ask` keeps one `Asked` per
+  `(statement index, version)`: the first reader submits, the others wait for its answer; the
+  leader stores the verdict before it answers. `Superseded` now only reaches a reader of an
+  older version (stale). Test: `two_readers_at_one_version_share_the_verdict` (the review's P2).
+- **I4: the refinement version test pins the guards.** `refinement_applies_only_to_an_unchanged_version`
+  now holds the oracle busy, edits twice while a refinement is queued or running (each edit
+  moves the cut), releases it, and asserts: nothing served at the new versions while busy, the
+  old cut never served, only the newest version's refinement published
+  (`SqlLanguageService::refinements_landed`, doc-hidden), and only its hint drawn. Mutation
+  checks (each fails the test): the `refinement_hints` version filter removed (P3); the worker's
+  `if_current`, both `has_changed` checks and the poll loop's `NewJob` return removed (P4 with
+  the third guard the worker has: the stale refinement is then awaited and published, and the
+  newest version's never lands).
+- **I5: the Problems list scrolls by line, not row.** `problems::line_of(rows, ix)` counts the
+  group headers before a row; F8, ⇧F8, ↑ and ↓ scroll to that line. Test:
+  `f8_scrolls_to_the_line_of_the_problem_across_many_statements` (30 statements).
+- **Minors.**
+  - M1: the verdict cache is bounded by its texts' bytes (`VERDICT_CACHE_BYTES` = 8 MiB per
+    document), least recently used out (half the bytes at once). Test
+    `the_cache_is_bounded_by_bytes_least_recently_used_out`.
+  - M2: the Problems tab follows the editor entity (an observer compares the field's
+    `DiagnosticsSummary` and the text version; a caret blink changes neither), the timers are
+    gone. The tab still joins the strip from the push (quietly: the results model is never
+    notified by typing).
+  - M3: the list's keys are keymap commands of the `Problems` context: `problems.next` /
+    `problems.prev` (F8 / ⇧F8; macOS also ⌃⌥⌘↓ / ⌃⌥⌘↑; the DataGrip preset F2 / ⇧F2) and
+    `problems.open` (Enter); ↑/↓ stay the list's own keys. Named exception: the keymap files
+    (Task 1b's) gain the rows (`default-{macos,linux,windows}.toml`, `presets/datagrip.toml`,
+    block `## m5-t39-fr1`); FTL `## m5-t39-fr1-commands`. Test `the_list_keys_come_from_the_keymap`.
+  - M4: the filter toggles are tab stops (Space or Enter toggles); each row declares its
+    position, and the selected row is the list's active descendant.
+  - M5: the SQLSTATE goes through `visible_bidi`; the unit test covers U+061C, U+200E/F,
+    U+202A–202E and U+2066–2069 and leaves their neighbours alone.
+  - M6: `feed` ranks (most severe, then text order) and keeps `MAX_DRAWN` before Fluent runs.
+  - M7: **carry (T43/T44):** a version's refined spans land after its unrefined analysis, so
+    a merged run shows the splitter's cut for one landing after each keystroke (gutter bars, the
+    hold region). Measure it in T43; T44's shots decide whether the previous refinement's merges
+    should be carried forward through the edit.
+  - M8: stray `\'` in test comments.
+- **The `## m5-t37-fr1` I3 carry (server encoding) is done** (supersedes `## m5-t39`'s
+  deviation). After the first PostgreSQL error with a position, the console's session is asked
+  `SHOW server_encoding` once (an internal statement; never at connect, which most consoles
+  would not need). Under `SQL_ASCII` the error is placed again with `P` as bytes (recovered from
+  `ErrorView::doc_offset` through the sent text). Tests: `sql_ascii_server_position_is_in_bytes`,
+  `utf8_server_position_stays_in_characters`.
+- **Reveal in explorer from the hover card (M4-9, the T41 carry): carried to Task 44.** It
+  needs an object identity in `sql_ide::HoverInfo` (the resolved catalog object's key, absent
+  today), a `HoverTarget::Service` id the presenter maps per document, and the host's
+  `EditorEvent::HoverAction` routed to `explorer::live::reveal`: three crates and a new
+  `HoverInfo` field the other W6 tasks read, not a small change.

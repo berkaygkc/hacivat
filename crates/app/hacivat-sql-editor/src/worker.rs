@@ -915,6 +915,37 @@ impl Passes {
     }
 }
 
+// ## m5-t39-fr1 (I2)
+/// A refinement job (run on the refinement thread).
+type RefineJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// The process's refinement thread: one big-stack thread that runs the editor-boundary
+/// refinements in order (`Passes::refine`). A PostgreSQL check waits there on libpg_query's
+/// thread and an own-Strict check parses there (inline: it is a big stack), so no parse-pool
+/// thread is ever held by a refinement, and completion, hover and the counted diagnostics lane
+/// keep the pool. A stale job answers at once (its version gate), so the queue does not grow
+/// behind a busy oracle for long.
+fn submit_refinement(job: RefineJob) -> Result<(), ()> {
+    type Queue = std::sync::Mutex<std::sync::mpsc::Sender<RefineJob>>;
+    static QUEUE: std::sync::OnceLock<Queue> = std::sync::OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<RefineJob>();
+        // Without the thread every send fails and nothing is refined (fail closed: the
+        // provisional split stands).
+        let _ = sql_text::stack::spawn_big_stack("hacivat-refine".into(), move || {
+            while let Ok(job) = rx.recv() {
+                job();
+            }
+        });
+        std::sync::Mutex::new(tx)
+    });
+    queue
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .send(job)
+        .map_err(|_| ())
+}
+
 // ## m5-t39 (Task 46's wiring; SPLIT-03 steps 4-5, R-M5-30)
 impl Passes {
     /// Refines the editor items' heuristic boundaries of `doc` (the analysis of `job`) when its
@@ -970,7 +1001,9 @@ impl Passes {
         let (snap, pool, version, generation) =
             (doc.clone(), self.pool.clone(), job.version, job.generation);
         let parsing = self.parsing.clone();
-        let spawned = self.pool.spawn(Box::new(move || {
+        // ## m5-t39-fr1 (I2): on the refinement thread, never a pool thread (a PG check waits on
+        // libpg_query's thread, outside the host's counted Background lane).
+        let spawned = submit_refinement(Box::new(move || {
             debug_assert!(on_big_stack(), "a refinement off the big stack (R-M5-25)");
             let at = sql_split::refine::DocVersion {
                 current: current.clone(),

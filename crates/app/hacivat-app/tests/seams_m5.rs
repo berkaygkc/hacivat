@@ -826,11 +826,14 @@ fn problems_have_a_second_mac_pair_that_needs_no_fn() {
             for b in km.bindings() {
                 let first = chord_string(&b.chord[..1]);
                 if matches!(first.as_str(), "ctrl-alt-cmd-down" | "ctrl-alt-cmd-up") {
+                    // ## m5-t39-fr1 (named exception, M3): the Problems list's pair too.
                     assert!(
-                        matches!(
+                        (matches!(
                             b.command.as_str(),
                             "editor.next_problem" | "editor.prev_problem"
                         ) && b.context == "Editor"
+                            || matches!(b.command.as_str(), "problems.next" | "problems.prev")
+                                && b.context == "Problems")
                             && platform == KeymapPlatform::MacOs,
                         "{platform:?} {preset}: {} ({}) on {first}",
                         b.command,

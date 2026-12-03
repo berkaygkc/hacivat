@@ -1022,3 +1022,21 @@ context = "CompletionOpen"
 chord = "up"
 command = "editor.complete_select_prev"
 context = "CompletionOpen"
+
+# ## m5-t39-fr1 (M3; R-M5-23): the Problems list's keys (context `Problems`, the list while it
+# has the focus): the next / previous problem, as the editor's F8 / ⇧F8, and Enter to reveal it.
+
+[[binding]]
+chord = "f8"
+command = "problems.next"
+context = "Problems"
+
+[[binding]]
+chord = "shift-f8"
+command = "problems.prev"
+context = "Problems"
+
+[[binding]]
+chord = "enter"
+command = "problems.open"
+context = "Problems"

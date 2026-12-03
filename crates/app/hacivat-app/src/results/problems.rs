@@ -17,19 +17,25 @@
 //!   the strip never shifts while typing. Its title carries the count of errors and warnings.
 //!   A console that never ran shows it only when Show problems opened it.
 //! - **Filters.** Errors, warnings and notes each have a toggle with their count.
-//! - **Keys** (element-level, as the log's; the keymap is Task 1b's): ↑/↓ select, Enter reveals
-//!   the problem in the editor (caret at its start) and focuses the editor, F8 / ⇧F8 select the
-//!   next / previous problem and move the editor's caret there while the list keeps the focus.
-//!   F8 / ⇧F8 also work in the editor without the tab (`editor.next_problem`).
+//! - **Keys.** ## m5-t39-fr1 (M3): keymap commands of the `Problems` context, rebindable and in
+//!   the palette: `problems.next` / `problems.prev` (F8 / ⇧F8; the DataGrip preset's F2 / ⇧F2;
+//!   on macOS also ⌃⌥⌘↓ / ⌃⌥⌘↑) select the next / previous problem and move the editor's caret
+//!   there while the list keeps the focus; `problems.open` (Enter) reveals the problem and
+//!   focuses the editor. ↑/↓ move the selection (the list's own keys, as the log's). F8 / ⇧F8
+//!   also work in the editor without the tab (`editor.next_problem`). (I5) The list scrolls to
+//!   the selected row's line: group headers and the "N more" line count.
+//! - **Filters** are tab stops; Space or Enter toggles one (M4).
 //! - **Stillness.** The selection is kept by the problem's place and message across updates;
 //!   nothing scrolls unless the selection moves (the Still Focus Rule).
 //! - **Accessibility.** A `List` named "Problems in this console's SQL"; each row a `ListItem`
-//!   named "Warning: …, line 12, column 8", the selected one `selected`.
+//!   named "Warning: …, line 12, column 8", with its position in the list; the selected one is
+//!   `selected` and the list's active descendant (M4).
+//! - **Redraws** (M2): the tile follows the editor entity (an observer compares the field's
+//!   counts and the text version), not timers.
 
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::Duration;
 
 use hacivat_l10n::{ArgValue, ids};
 use hacivat_ui::actions::{ActionDef, ActionRegistry};
@@ -43,7 +49,7 @@ use hacivat_ui_core::gpui_surface::{
     uniform_list,
 };
 use hacivat_ui_core::theme::Theme;
-use hacivat_ui_editor::{EditorDiagnostic, Severity, StatementSpan};
+use hacivat_ui_editor::{DiagnosticsSummary, EditorDiagnostic, Severity, StatementSpan};
 
 use crate::console::{ConsoleId, Consoles};
 use crate::results::tabs::ActiveResult;
@@ -61,6 +67,14 @@ pub const TOGGLE_RESOLVE_MODE: &str = "console.toggle_resolve_mode";
 /// removes it here (and lowers the count in `tests/seams_m5.rs`, a named exception).
 /// ## m5-t39: Show problems is filled.
 pub const STUB_COMMANDS: [&str; 1] = [TOGGLE_RESOLVE_MODE];
+
+// ## m5-t39-fr1 (M3)
+/// Selects the next problem and moves the editor's caret there (F8; DataGrip F2).
+pub const NEXT: &str = "problems.next";
+/// Selects the previous problem (⇧F8; DataGrip ⇧F2).
+pub const PREV: &str = "problems.prev";
+/// Reveals the selected problem in the editor and focuses it (Enter).
+pub const OPEN: &str = "problems.open";
 
 /// A list row's height.
 const ROW_PX: f32 = 22.0;
@@ -85,6 +99,32 @@ pub(crate) fn register(cx: &mut App) {
         }),
         enabled: |cx| Consoles::focused(cx).is_some(),
     });
+    // ## m5-t39-fr1 (M3): the list's commands (context `Problems`).
+    for (id, title_id, step) in [
+        (NEXT, "hv-cmd-problems-next", Some(true)),
+        (PREV, "hv-cmd-problems-prev", Some(false)),
+        (OPEN, "hv-cmd-problems-open", None),
+    ] {
+        let _ = reg.register(ActionDef {
+            id,
+            title_id,
+            context: PROBLEMS_CONTEXT,
+            run: Rc::new(move |window, cx| {
+                let Some(console) = Consoles::focused(cx) else {
+                    return;
+                };
+                match step {
+                    Some(forward) => navigate(console, forward, cx),
+                    None => {
+                        if let Some(row) = selected(console, cx) {
+                            activate(console, &row, window, cx);
+                        }
+                    }
+                }
+            }),
+            enabled: |cx| Consoles::focused(cx).is_some(),
+        });
+    }
     // A duplicate keeps the first definition (the filling task registers first).
     let _ = reg.register(ActionDef {
         id: TOGGLE_RESOLVE_MODE,
@@ -143,6 +183,13 @@ struct Panel {
     selected: Option<(usize, SharedString)>,
     /// The statements at a version (asked once per version).
     statements: Option<(u64, Rc<[StatementSpan]>)>,
+    // ## m5-t39-fr1
+    /// The filter toggles' focus (tab stops, M4).
+    filters: [FocusHandle; 3],
+    /// The line the list last scrolled to (I5; tests read it).
+    scrolled: Option<usize>,
+    /// What the editor's field held when the observer last looked (M2).
+    seen: Option<(DiagnosticsSummary, u64)>,
 }
 
 #[derive(Default)]
@@ -151,17 +198,37 @@ struct Panels(HashMap<ConsoleId, Panel>);
 impl Global for Panels {}
 
 fn panel(console: ConsoleId, cx: &mut App) -> &mut Panel {
-    let focus = cx.focus_handle();
+    let known = cx
+        .try_global::<Panels>()
+        .is_some_and(|p| p.0.contains_key(&console));
+    if !known {
+        let focus = cx.focus_handle();
+        // ## m5-t39-fr1 (M3): the list's keymap context (its commands resolve while it has
+        // the focus).
+        crate::shell::register_focus_context(cx, focus.clone(), PROBLEMS_CONTEXT);
+        let filters = [
+            cx.focus_handle().tab_stop(true),
+            cx.focus_handle().tab_stop(true),
+            cx.focus_handle().tab_stop(true),
+        ];
+        cx.default_global::<Panels>().0.insert(
+            console,
+            Panel {
+                focus,
+                scroll: UniformListScrollHandle::new(),
+                show: [true; 3],
+                selected: None,
+                statements: None,
+                filters,
+                scrolled: None,
+                seen: None,
+            },
+        );
+    }
     cx.default_global::<Panels>()
         .0
-        .entry(console)
-        .or_insert_with(|| Panel {
-            focus,
-            scroll: UniformListScrollHandle::new(),
-            show: [true; 3],
-            selected: None,
-            statements: None,
-        })
+        .get_mut(&console)
+        .expect("made above")
 }
 
 /// The focus of console `console`'s Problems list, once the list was made.
@@ -283,30 +350,41 @@ pub(crate) fn tab_title(console: ConsoleId, cx: &mut App) -> SharedString {
 }
 
 /// Console `console`'s diagnostics changed (`console::lang`): `problems` errors and warnings
-/// were pushed. The tab joins the strip at the first one, and the tile draws again now and once
-/// the editor applied the push (its semantic and lint debounce, R-M5-13's idle release).
+/// were pushed. The tab joins the strip at the first one (quietly: typing never notifies the
+/// results model); the tiles draw what the editor applies through [`editor_changed`].
 pub(crate) fn changed(console: ConsoleId, problems: usize, cx: &mut App) {
     let Some(results) = Consoles::get(cx, console).and_then(|s| s.results.clone()) else {
         return;
     };
-    // The results model is not notified (typing never reaches the grid's model): the flag is
-    // set quietly and the results tiles draw again.
     if problems > 0 && !results.read(cx).has_problems() {
         results.update(cx, |r, _| r.note_problems());
+        redraw_tiles(cx);
     }
-    if !results.read(cx).has_problems() {
+}
+
+// ## m5-t39-fr1 (M2)
+/// Console `console`'s editor notified (`console::lang` observes it): when its diagnostics field
+/// or its text changed since the last look and the strip holds the Problems tab, the tiles
+/// draw again (the title's count, the list). A caret blink changes neither and draws nothing.
+pub(crate) fn editor_changed(console: ConsoleId, cx: &mut App) {
+    let Some(state) = Consoles::get(cx, console) else {
+        return;
+    };
+    let (Some(editor), Some(results)) = (state.editor.clone(), state.results.clone()) else {
+        return;
+    };
+    let now = {
+        let e = editor.read(cx);
+        (e.diagnostics_summary(), e.snapshot().version)
+    };
+    let p = panel(console, cx);
+    if p.seen == Some(now) {
         return;
     }
-    redraw_tiles(cx);
-    let ex = cx.background_executor().clone();
-    let task = cx.spawn(async move |cx| {
-        for wait in [AFTER_DEBOUNCE, AFTER_IDLE] {
-            ex.timer(wait).await;
-            cx.update(redraw_tiles);
-        }
-    });
-    // A newer change replaces the older follow-up.
-    cx.default_global::<Followups>().0.insert(console, task);
+    p.seen = Some(now);
+    if results.read(cx).has_problems() {
+        redraw_tiles(cx);
+    }
 }
 
 /// Every results tile draws again (the Problems tab's title and list read the editor).
@@ -315,18 +393,6 @@ fn redraw_tiles(cx: &mut App) {
         host.update(cx, |_, cx| cx.notify());
     }
 }
-
-/// The editor applies semantic and lint pushes this long after they arrive (`DEBOUNCE`, with
-/// slack) …
-const AFTER_DEBOUNCE: Duration = Duration::from_millis(200);
-/// … and shows a held syntax error after a second of idle (`PARSE_IDLE`, with slack).
-const AFTER_IDLE: Duration = Duration::from_millis(900);
-
-/// The pending redraw of each console's list after a change.
-#[derive(Default)]
-struct Followups(HashMap<ConsoleId, hacivat_ui_core::gpui_surface::Task<()>>);
-
-impl Global for Followups {}
 
 /// Shows console `console`'s Problems tab and focuses its list (Show problems).
 pub fn open(console: ConsoleId, window: &mut Window, cx: &mut App) {
@@ -359,6 +425,33 @@ fn selected_in(console: ConsoleId, rows: &[ProblemRow], cx: &mut App) -> Option<
         .or_else(|| rows.iter().position(|r| r.range.start >= at))
 }
 
+// ## m5-t39-fr1 (I5)
+/// The list line of row `ix` of `rows`: each statement's group header comes before its rows.
+pub fn line_of(rows: &[ProblemRow], ix: usize) -> usize {
+    let mut headers = 0;
+    let mut group = None;
+    for r in &rows[..=ix.min(rows.len().saturating_sub(1))] {
+        if group != Some(r.statement) {
+            group = Some(r.statement);
+            headers += 1;
+        }
+    }
+    ix + headers
+}
+
+/// The list line console `console`'s list last scrolled to (tests).
+pub fn scrolled_line(console: ConsoleId, cx: &mut App) -> Option<usize> {
+    panel(console, cx).scrolled
+}
+
+/// Scrolls console `console`'s list to row `ix` of `rows`.
+fn scroll_to_row(console: ConsoleId, rows: &[ProblemRow], ix: usize, cx: &mut App) {
+    let line = line_of(rows, ix);
+    let p = panel(console, cx);
+    p.scrolled = Some(line);
+    p.scroll.scroll_to_item(line, ScrollStrategy::Nearest);
+}
+
 /// The selected problem of console `console`'s list.
 pub fn selected(console: ConsoleId, cx: &mut App) -> Option<ProblemRow> {
     let rows = rows(console, cx);
@@ -386,8 +479,7 @@ pub fn navigate(console: ConsoleId, forward: bool, cx: &mut App) {
     let row = rows[next].clone();
     select(console, &row, cx);
     reveal(console, &row, cx);
-    let p = panel(console, cx);
-    p.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+    scroll_to_row(console, &rows, next, cx);
     notify_results(console, cx);
 }
 
@@ -413,9 +505,7 @@ fn step(console: ConsoleId, down: bool, cx: &mut App) {
     };
     let row = rows[next].clone();
     select(console, &row, cx);
-    panel(console, cx)
-        .scroll
-        .scroll_to_item(next, ScrollStrategy::Nearest);
+    scroll_to_row(console, &rows, next, cx);
     notify_results(console, cx);
 }
 
@@ -429,20 +519,14 @@ fn activate(console: ConsoleId, row: &ProblemRow, window: &mut Window, cx: &mut 
     }
 }
 
-fn on_key(console: ConsoleId, event: &KeyDownEvent, window: &mut Window, cx: &mut App) -> bool {
+/// The list's own keys: ↑/↓ (F8, ⇧F8 and Enter are keymap commands, M3).
+fn on_key(console: ConsoleId, event: &KeyDownEvent, cx: &mut App) -> bool {
     let k = &event.keystroke;
     let m = &k.modifiers;
-    let plain = !m.control && !m.alt && !m.platform && !m.function;
+    let plain = !m.control && !m.alt && !m.platform && !m.function && !m.shift;
     match k.key.as_str() {
-        "f8" if plain => navigate(console, !m.shift, cx),
-        "down" if plain && !m.shift => step(console, true, cx),
-        "up" if plain && !m.shift => step(console, false, cx),
-        "enter" if plain && !m.shift => {
-            let Some(row) = selected(console, cx) else {
-                return false;
-            };
-            activate(console, &row, window, cx);
-        }
+        "down" if plain => step(console, true, cx),
+        "up" if plain => step(console, false, cx),
         _ => return false,
     }
     true
@@ -490,6 +574,7 @@ pub(crate) fn render(
     let show = panel(console, cx).show;
     let rows = rows(console, cx);
     let selected = selected_in(console, &rows, cx);
+    let filter_focus = panel(console, cx).filters.clone();
     // The filter toggles.
     let mut bar = div()
         .id("problems-filters")
@@ -512,10 +597,23 @@ pub(crate) fn render(
     {
         let label = crate::console::lang::message(cx, id, vec![("n", ArgValue::Count(n as u64))]);
         let on = show[i];
+        // ## m5-t39-fr1 (M4): a tab stop; Space or Enter toggles it.
+        let own = filter_focus[i].clone();
         bar = bar.child(
             div()
                 .id(("problems-filter", i))
                 .debug_selector(move || format!("problems-filter-{i}"))
+                .track_focus(&filter_focus[i])
+                .on_key_down(move |event, window, cx| {
+                    let k = &event.keystroke;
+                    if own.is_focused(window)
+                        && matches!(k.key.as_str(), "space" | "enter")
+                        && !k.modifiers.modified()
+                    {
+                        set_filter(console, sev, !on, cx);
+                        cx.stop_propagation();
+                    }
+                })
                 .declare_full(A11yDecl::new(Role::CheckBox, label.clone()).toggled(on))
                 .flex()
                 .flex_row()
@@ -636,6 +734,7 @@ pub(crate) fn render(
     let at = Rc::new(at);
     let scroll = panel(console, cx).scroll.clone();
     let count = lines.len();
+    let total = rows.len();
     let list = uniform_list("problems-rows", count, {
         let lines = lines.clone();
         move |range, _window, _cx| {
@@ -663,13 +762,18 @@ pub(crate) fn render(
                         row_ix += 1;
                         let glyph = glyphs.borrow_mut()[ix].take();
                         let row = r.clone();
+                        // ## m5-t39-fr1 (M4): its place in the list; the selected row is the
+                        // list's active descendant.
+                        let mut decl =
+                            A11yDecl::new(Role::ListItem, name.clone()).selected(Some(*selected));
+                        decl.position = Some((row_ix, total));
+                        if *selected {
+                            decl = decl.active_descendant();
+                        }
                         div()
                             .id(("problems-line", ix))
                             .debug_selector(move || format!("problems-row-{ix}"))
-                            .declare_full(
-                                A11yDecl::new(Role::ListItem, name.clone())
-                                    .selected(Some(*selected)),
-                            )
+                            .declare_full(decl)
                             .h(px(ROW_PX))
                             .px(px(8.0))
                             .pl(px(20.0))
@@ -725,7 +829,7 @@ pub(crate) fn render(
         .track_focus(&focus)
         .declare(Role::List, name, None)
         .on_key_down(move |event, window, cx| {
-            if keys.is_focused(window) && on_key(console, event, window, cx) {
+            if keys.is_focused(window) && on_key(console, event, cx) {
                 cx.stop_propagation();
             }
         })

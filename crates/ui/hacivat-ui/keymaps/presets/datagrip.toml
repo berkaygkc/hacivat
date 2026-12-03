@@ -180,3 +180,28 @@ platforms = ["windows"]
 chord = "ctrl-alt-l"
 layout = "pl"
 produces = "ł"
+
+# ## m5-t39-fr1 (M3; R-M5-23): the Problems list's next / previous problem on DataGrip's F2 /
+# ⇧F2 (its rows replace the defaults'), with the Mac's second pair as for the editor.
+
+[[binding]]
+chord = "f2"
+command = "problems.next"
+context = "Problems"
+
+[[binding]]
+chord = "shift-f2"
+command = "problems.prev"
+context = "Problems"
+
+[[binding]]
+chord = "ctrl-alt-cmd-down"
+command = "problems.next"
+context = "Problems"
+platforms = ["macos"]
+
+[[binding]]
+chord = "ctrl-alt-cmd-up"
+command = "problems.prev"
+context = "Problems"
+platforms = ["macos"]

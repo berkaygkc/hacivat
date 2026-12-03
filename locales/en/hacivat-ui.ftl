@@ -6210,3 +6210,11 @@ hv-problems-at = { $line }:{ $column }
 #   $line (Number) - its line, from 1.
 #   $column (Number) - its column, from 1.
 hv-problems-row-a11y = { $text }, line { $line }, column { $column }
+
+## m5-t39-fr1-commands
+# Problems list (the console's Problems tab, while it has the focus): selects the next problem and moves the SQL editor's caret to it.
+hv-cmd-problems-next = Next problem in the list
+# Problems list: selects the previous problem and moves the SQL editor's caret to it.
+hv-cmd-problems-prev = Previous problem in the list
+# Problems list: shows the selected problem in the SQL editor and moves the keyboard there.
+hv-cmd-problems-open = Go to the problem

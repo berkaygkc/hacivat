@@ -64,6 +64,24 @@ fn pg(queries: Vec<FakeQuery>) -> FakeDriver {
         .queries(queries)
 }
 
+// ## m5-t39-fr1
+/// [`pg`] on a server whose `server_encoding` is `encoding`.
+fn pg_encoded(queries: Vec<FakeQuery>, encoding: &str) -> FakeDriver {
+    FakeDriver::new(DbmsKind::Postgres)
+        .tracks_transactions()
+        .exec(
+            probes("SHOW standard_conforming_strings", &["on"])
+                .into_iter()
+                .chain(probes(
+                    "SELECT pg_catalog.current_setting('standard_conforming_strings')",
+                    &["on", "\"$user\", public"],
+                ))
+                .chain(probes("SHOW server_encoding", &[encoding]))
+                .collect(),
+        )
+        .queries(queries)
+}
+
 fn mysql(queries: Vec<FakeQuery>) -> FakeDriver {
     FakeDriver::new(DbmsKind::MySql)
         .tracks_transactions()
@@ -350,6 +368,58 @@ fn rerun_success_removes_the_execution_error(cx: &mut TestAppContext) {
     stop_core_runtime_test(cx);
 }
 
+// ## m5-t39-fr1 (the `## m5-t37-fr1` I3 carry)
+/// A `SQL_ASCII` server counts `P` in bytes: the error lands on the 30th byte (the space before
+/// `=`; the `ü` takes two bytes), once the session said its encoding.
+#[gpui::test]
+fn sql_ascii_server_position_is_in_bytes(cx: &mut TestAppContext) {
+    let text = "SELECT 'ü', * FROM t WHERE x = 'a' + 1";
+    let fake = pg_encoded(
+        vec![failing(
+            "SELECT 'ü'",
+            server("22P02", None, "invalid input syntax", Some(30)),
+        )],
+        "SQL_ASCII",
+    );
+    let c = console(cx, profile("orders-dev", DbmsKind::Postgres), fake);
+    c.set_text(text);
+    c.run_at(0);
+    c.wait_run();
+    c.wait("the error placed by bytes", |c| {
+        c.of(DiagSource::Execution)
+            .iter()
+            .any(|d| d.range == (29..30))
+    });
+    assert_eq!(c.of(DiagSource::Execution).len(), 1);
+    stop_core_runtime_test(cx);
+}
+
+/// A UTF8 server: characters, as before (the session is asked once, and nothing moves).
+#[gpui::test]
+fn utf8_server_position_stays_in_characters(cx: &mut TestAppContext) {
+    let text = "SELECT 'ü', * FROM t WHERE x = 'a' + 1";
+    let fake = pg_encoded(
+        vec![failing(
+            "SELECT 'ü'",
+            server("22P02", None, "invalid input syntax", Some(30)),
+        )],
+        "UTF8",
+    );
+    let c = console(cx, profile("orders-dev", DbmsKind::Postgres), fake);
+    c.set_text(text);
+    c.run_at(0);
+    c.wait_run();
+    c.wait("the error", |c| !c.of(DiagSource::Execution).is_empty());
+    for _ in 0..40 {
+        c.vcx.executor().advance_clock(Duration::from_millis(5));
+        c.vcx.run_until_parked();
+    }
+    let errors = c.of(DiagSource::Execution);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].range, 30..31);
+    stop_core_runtime_test(cx);
+}
+
 // ---- server text is verbatim ---------------------------------------------------------------------
 
 #[gpui::test]
@@ -382,7 +452,11 @@ fn turkish_server_message_is_shown_verbatim(cx: &mut TestAppContext) {
 // ---- Task 46's wiring ---------------------------------------------------------------------------
 
 /// The PG refinement of "SELECT 1↵SELECT 2" confirms the cut at the second `SELECT` (Task 46's
-/// `split_pg_10` golden): the hint shows only for the version it was computed at.
+/// `split_pg_10` golden). ## m5-t39-fr1 (I4): a refinement is served and published only for the
+/// version it was computed at. With libpg_query's thread held busy, edits move the cut while
+/// a refinement is queued or running; once released, only the newest version's refinement lands
+/// and no hint of an older one is ever served (each edit moves the cut, so an older answer would
+/// show at its own, wrong place).
 #[gpui::test]
 fn refinement_applies_only_to_an_unchanged_version(cx: &mut TestAppContext) {
     let mut c = console(
@@ -393,40 +467,61 @@ fn refinement_applies_only_to_an_unchanged_version(cx: &mut TestAppContext) {
     let svc = c.service();
     let doc = c.vcx.cx.read(|cx| c.editor.read(cx).doc());
     c.set_text("SELECT 1\nSELECT 2");
-    c.wait("the refinement", |c| {
-        is_only(&svc.refinement_hints(doc, c.version()), 9..15)
+    let v1 = c.version();
+    c.wait("the refinement", |_| {
+        is_only(&svc.refinement_hints(doc, v1), 9..15)
     });
     c.wait("the hint in the editor", |c| {
         c.drawn()
             .iter()
             .any(|d| d.severity == Severity::Hint && d.range == (9..15))
     });
-    let v1 = c.version();
-    // Refinement off: the next version gets none. The older version's refinement is never
-    // served for it, though the new version's analysis and syntax land.
-    svc.set_refinement(false);
-    c.edit(17..17, " FROM t");
+    let landed = svc.refinements_landed(doc).len();
+    // libpg_query busy: the next refinements wait.
+    let hold = hacivat_sql_editor::hold_pg_oracle();
+    c.edit(0..0, "/*c*/ ");
     let v2 = c.version();
-    assert_ne!(v1, v2);
-    c.wait("the new analysis", |_| svc.doc_snapshot(doc, v2).is_some());
+    // At once (the stored refinement is still v1's): nothing at v2, the old cut never.
+    assert!(
+        svc.refinement_hints(doc, v2).is_empty(),
+        "v1's answer at v2"
+    );
+    c.wait("v2's analysis", |_| svc.doc_snapshot(doc, v2).is_some());
     for _ in 0..40 {
         c.vcx.executor().advance_clock(Duration::from_millis(5));
         c.vcx.run_until_parked();
         assert!(
             svc.refinement_hints(doc, v2).is_empty(),
-            "nothing from {v1}"
-        );
-        assert!(
-            svc.refinement_hints(doc, v1).is_empty(),
-            "{v1} is not current"
+            "nothing while busy"
         );
     }
-    // On again: the next version's own refinement lands.
-    svc.set_refinement(true);
-    c.edit(24..24, " ");
-    c.wait("the new version's refinement", |c| {
-        is_only(&svc.refinement_hints(doc, c.version()), 9..15)
+    // Another edit while v2's refinement waits on the oracle; then the oracle answers.
+    c.edit(0..0, "/*d*/ ");
+    let v3 = c.version();
+    assert!(svc.refinement_hints(doc, v3).is_empty());
+    drop(hold);
+    c.wait("v3's refinement", |_| {
+        is_only(&svc.refinement_hints(doc, v3), 21..27)
     });
+    for _ in 0..40 {
+        c.vcx.executor().advance_clock(Duration::from_millis(5));
+        c.vcx.run_until_parked();
+    }
+    assert_eq!(
+        svc.refinements_landed(doc)[landed..],
+        [v3],
+        "only the current version's refinement is published (v2 = {v2})"
+    );
+    let hints: Vec<_> = c
+        .drawn()
+        .into_iter()
+        .filter(|d| d.severity == Severity::Hint)
+        .map(|d| d.range)
+        .collect();
+    assert!(
+        is_only(&hints, 21..27),
+        "the editor shows v3's hint only: {hints:?}"
+    );
     stop_core_runtime_test(cx);
 }
 

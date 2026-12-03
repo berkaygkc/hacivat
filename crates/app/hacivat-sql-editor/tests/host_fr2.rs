@@ -6,7 +6,7 @@
 mod support;
 
 use std::sync::Arc;
-// ## m5-t39 (named exception): the readers take the document\'s libpg_query oracle.
+// ## m5-t39 (named exception): the readers take the document's libpg_query oracle.
 use sql_ide::diagnostics::PgFirstError;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};

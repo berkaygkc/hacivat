@@ -3553,3 +3553,18 @@ lines; `hacivat-sql-editor/src/{preview,service}.rs`.)
   squiggle reads on top; the underline is the tree's view (drawn under the same R-M5-13 hold)
   and the squiggle the aggregated verdict. Residual for Task 44's review: under libpg_query's
   `Accepts` a grammar gap of ours keeps its quiet underline without a squiggle.
+
+## m5-t39-fr1 — the Problems tab, review fix round 1 (supersedes the m5-t39 points named below)
+
+(ADR 0010 `## m5-t39-fr1` holds the service side.)
+
+- **Keys (supersedes "Keys are element-level").** `problems.next` / `problems.prev` (F8 / ⇧F8;
+  macOS also ⌃⌥⌘↓ / ⌃⌥⌘↑; DataGrip preset F2 / ⇧F2, R-M5-23) and `problems.open` (Enter) are
+  keymap commands of the `Problems` context, rebindable and in the palette. ↑/↓ stay the
+  list's own keys. Named exception: the keymap files gain the rows.
+- **Scrolling** goes to the selected row's line in the list (group headers and "N more" are
+  lines), never to its row index.
+- **Accessibility.** The filter toggles are tab stops (Space or Enter toggles); each row
+  declares its position in the list; the selected row is the list's active descendant.
+- **Redraws** follow the editor entity (its diagnostics field's counts and text version), not
+  timers; a caret blink draws nothing.

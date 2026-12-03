@@ -6003,3 +6003,11 @@ hv-problems-statement = { $n }. ifade · satır { $line }
 hv-problems-at = { $line }:{ $column }
 # Review: PO
 hv-problems-row-a11y = { $text }, satır { $line }, sütun { $column }
+
+## m5-t39-fr1-commands
+# Review: PO
+hv-cmd-problems-next = Listedeki sonraki sorun
+# Review: PO
+hv-cmd-problems-prev = Listedeki önceki sorun
+# Review: PO
+hv-cmd-problems-open = Soruna git

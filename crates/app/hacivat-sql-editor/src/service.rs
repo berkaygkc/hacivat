@@ -161,6 +161,9 @@ pub(crate) struct DocShared {
     pg: Arc<crate::diagnostics::PgShared>,
     /// A boundary refinement landed since the diagnostics listener was last told.
     refine_landed: Cell<bool>,
+    // ## m5-t39-fr1 (I4, test hook)
+    /// The versions of the refinements that landed, in order (at most the last 64).
+    refine_log: RefCell<VecDeque<u64>>,
 }
 
 // ## m5-t36
@@ -301,6 +304,7 @@ impl DocShared {
             // ## m5-t39
             pg: crate::diagnostics::PgShared::new(),
             refine_landed: Cell::new(false),
+            refine_log: RefCell::new(VecDeque::new()),
         }
     }
 
@@ -388,6 +392,14 @@ impl DocShared {
         if refined {
             *self.statements.borrow_mut() = None;
             self.refine_landed.set(true);
+            // ## m5-t39-fr1 (I4)
+            if let Some(r) = &s.refined {
+                let mut log = self.refine_log.borrow_mut();
+                if log.len() >= 64 {
+                    log.pop_front();
+                }
+                log.push_back(r.version);
+            }
         }
         let changed = refined
             || slot.as_ref().is_none_or(|old| {
@@ -1424,6 +1436,15 @@ impl SqlLanguageService {
         }
     }
 
+    // ## m5-t39-fr1 (I4, test hook)
+    /// The versions of `doc`'s boundary refinements that landed, in order (the last 64).
+    #[doc(hidden)]
+    pub fn refinements_landed(&self, doc: DocId) -> Vec<u64> {
+        self.shared_of(doc)
+            .map(|sh| sh.refine_log.borrow().iter().copied().collect())
+            .unwrap_or_default()
+    }
+
     /// The SQL context `doc` is read under (`None` before the console's context is set).
     pub fn dialect_of(&self, doc: DocId) -> Option<DialectCtx> {
         let sh = self.shared_of(doc)?;
@@ -1560,7 +1581,7 @@ impl SqlLanguageService {
             // ## m5-t39: the card's problems with the document's libpg_query verdicts
             // (`hover_with`, ADR 0010 `## m5-t35-fr1` I4).
             read: Box::new(move |a, f| {
-                let oracle = pg.at(version);
+                let oracle = pg.cached_at(version);
                 (readers.hover)(a, f, at, Some(&oracle))
             }),
             slot: slot.clone(),

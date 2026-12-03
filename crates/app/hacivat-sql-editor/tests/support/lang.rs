@@ -5,7 +5,7 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
-// ## m5-t39 (named exception): the readers take the document\'s libpg_query oracle.
+// ## m5-t39 (named exception): the readers take the document's libpg_query oracle.
 use sql_ide::diagnostics::PgFirstError;
 use std::ops::Range;
 use std::rc::Rc;
