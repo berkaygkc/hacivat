@@ -178,6 +178,9 @@ probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE t DROP CHECK 
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE t ENGINE = InnoDB, ALGORITHM = INPLACE, LOCK = NONE
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE t EXCHANGE PARTITION p WITH TABLE u
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE t ORDER BY a
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE t ORDER BY full
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE t ORDER BY offset
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE t ORDER BY returning
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER TABLE t TRUNCATE PARTITION p0
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER USER IF EXISTS u ACCOUNT UNLOCK
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK	ALTER USER u DISCARD OLD PASSWORD
