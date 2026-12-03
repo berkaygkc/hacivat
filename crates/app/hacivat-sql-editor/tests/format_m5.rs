@@ -14,7 +14,6 @@ use gpui::TestAppContext;
 use hacivat_ui_editor::{
     FixId, FixOutcome, FormatOutcome, FormatScope, LanguageService, Refusal, RequestId, SkipKind,
 };
-use smallvec::SmallVec;
 use sql_syntax::Diag;
 use support::lang::{LDoc, private_host, replies, wait_until};
 use support::{pg, sqlite};
@@ -45,8 +44,7 @@ fn format(
     });
     assert_ne!(id, RequestId::NONE);
     wait_until(cx, "a format answer", || !got.borrow().is_empty());
-    let o = got.borrow()[0].clone();
-    o
+    got.borrow()[0].clone()
 }
 
 #[gpui::test]
@@ -101,7 +99,7 @@ fn keyword_case_upper_cases_the_selection_statements(cx: &mut TestAppContext) {
     let o = format(
         cx,
         &d,
-        FormatScope::Selections(SmallVec::from_buf([12..14])),
+        FormatScope::Selections(std::iter::once(12..14).collect()),
         true,
     );
     assert!(o.keyword_case_only);
@@ -156,8 +154,7 @@ fn fix(cx: &mut TestAppContext, d: &LDoc, id: FixId) -> FixOutcome {
         )
     });
     wait_until(cx, "a fix answer", || !got.borrow().is_empty());
-    let o = got.borrow()[0].clone();
-    o
+    got.borrow()[0].clone()
 }
 
 const NULL_CMP: &str = "lint.correctness.null-comparison";

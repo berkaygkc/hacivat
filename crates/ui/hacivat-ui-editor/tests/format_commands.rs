@@ -272,9 +272,9 @@ fn the_selection_and_the_file_are_the_asked_scopes(cx: &mut TestAppContext) {
     assert_eq!(
         *o.fake.asked.borrow(),
         vec![
-            Asked::Format(0, FormatScope::Selections(SmallVec::from_buf([2..12]))),
+            Asked::Format(0, FormatScope::Selections(std::iter::once(2..12).collect())),
             Asked::Format(0, FormatScope::Document),
-            Asked::KeywordCase(0, FormatScope::Selections(SmallVec::from_buf([2..12]))),
+            Asked::KeywordCase(0, FormatScope::Selections(std::iter::once(2..12).collect())),
         ]
     );
 }
