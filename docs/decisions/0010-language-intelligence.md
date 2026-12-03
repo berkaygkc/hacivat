@@ -7777,3 +7777,57 @@ and `a_hover_stream_never_postpones_the_sweep`, in `tests/host_fr2.rs`.)
   - **10: a second `open` of an open document** also clears the mapped cache, the retry counts,
     the viewport read last and its watcher.
 - **Tests:** the host, host fix-round 1 and 2, bridge and service suites ran 10 times each.
+
+## m5-t36-fr3 — review fix round 3 (supersedes the m5-t36-fr2 points named below)
+
+(Re-review of `be3af854`: items 1–5 and 8–10 verified. One Important finding and minors. The
+reviewer's probe is now `a_switch_to_a_younger_catalog_keeps_refreshing` (with its control
+`a_publish_refreshes_a_fresh_binding`) in `tests/host_fr3.rs`.)
+
+- **Important: the watcher stopped after a connection switch.** This supersedes
+  `## m5-t36-fr2` minor 6.
+  - Catalog generations are per catalog, but `asked_generation` only grew. After a switch from
+    a catalog at generation ~41 to one at generation 1, the new catalog's publishes were
+    skipped.
+  - `set_connection` now resets it to 0 for the new binding.
+  - The probe fails without the reset (60 s timeout) and passes with it.
+- **Minor 1: an `Open` that always panics.**
+  - The host runs `Open` under its own `catch_unwind`. On a panic it drops the file,
+    remembers `(file, editor version)` in `failed_opens`, and makes the database again.
+  - Reads of such a file answer `OpenFailed(version)` (not `NotOpen`).
+  - The service opens a file again (`reopen_for`) at most once per editor version, and only
+    for a version newer than the failed one. Otherwise the outcome is final until the next
+    edit: no re-ask, no more resets.
+  - **Test:** `an_open_that_always_panics_resets_once_per_version`. At most one reset per
+    version, none while idle; the other console stays open and its new diagnostics land. A
+    test hook, `AnalysisHost::panic_on_open(marker)`, provides the panic.
+- **Minor 2: no reset for a panic before the write; every rebuild step is safe.**
+  - The bridge now reads its view (`prepare`: generation, rules) before it touches the
+    database (`write`). A bind that panics in `prepare` only fails the binding; one that panics
+    inside the write fails it and makes the database again.
+  - `reset` now rebuilds from a fresh database each time and drops the first item that panics
+    (a bridge is failed, a session is dropped, a file goes to `failed_opens`), then starts
+    again. Each round drops one item, so it ends.
+  - This replaces `rebuild_db_if_poisoned`: a panicking session or file write can leave the
+    database half written too, so every item now takes the bridge path's care.
+- **Minor 3 (accepted trade-off of R-M5-89, carried to Task 43):** while a large file's chunked
+  passes run, a completion or hover read waits for the reads in flight before each sweep (at
+  most one chunk read). Task 43 measures completion p95 against the B3 budget while a
+  16,000-statement file's passes run. If it misses, sweep only between passes, not between
+  chunks.
+- **Minor 4: the viewport watch parks when idle.**
+  - Without a `statements()` call for 2 s (`VIEWPORT_IDLE`: the editor is hidden or idle), the
+    watch parks on a oneshot.
+  - The next `statements()` call wakes it. That wake comes from the UI thread, which the
+    test scheduler drives, so it is allowed.
+  - So there are no 20 Hz wakeups while idle.
+- **Minor 5: new tests.**
+  - `a_lost_file_is_opened_again_and_its_read_lands`: the host forgets a file (test hook
+    `AnalysisHost::forget_file`); after an edit, the next read answers `NotOpen`, the file is
+    opened again with the newest text, and the read lands.
+  - `the_viewport_tier_follows_the_viewport`: in the reduced tier each viewport move asks
+    again, its diagnostics cover only the new viewport, and the listener is called. After
+    2.2 s with no call the watch is parked, and the next call wakes it (test hook
+    `SqlLanguageService::viewport_watch`).
+- **Tests:** the host suites (host, host_fr1, host_fr2, host_fr3, bridge, service_m5) ran 10
+  times each.

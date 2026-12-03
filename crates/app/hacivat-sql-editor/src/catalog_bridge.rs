@@ -154,9 +154,22 @@ impl Bridge {
 
     /// Writes the catalog's current snapshot (HIGH; an unchanged generation writes nothing).
     pub(crate) fn write_current(&mut self, db: &mut SqlDb) {
+        let prepared = self.prepare();
+        self.write(db, prepared);
+    }
+
+    // ## m5-t36-fr3 (minor 2): the view is read before the database is touched.
+    /// The view to write and its generation (reads the catalog only).
+    pub(crate) fn prepare(&mut self) -> (Arc<dyn CatalogView>, u64) {
         let view = self.source.view_of(self.source.current());
         let generation = view.generation();
         self.ident = Some(view.ident_ctx().clone());
+        (view, generation)
+    }
+
+    /// Writes a prepared view (HIGH; an unchanged generation writes nothing).
+    pub(crate) fn write(&mut self, db: &mut SqlDb, prepared: (Arc<dyn CatalogView>, u64)) {
+        let (view, generation) = prepared;
         db.set_catalog(self.conn, view);
         self.state.wrote(generation);
     }

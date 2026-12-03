@@ -101,6 +101,10 @@ pub(crate) trait ReadJob: Send + 'static {
     /// The host does not hold the file (it was lost in a reset, or closed): the service opens
     /// it again.
     fn not_open(self: Box<Self>);
+    // ## m5-t36-fr3 (minor 1)
+    /// The file's `Open` for editor version `version` panicked: the service opens it again
+    /// only for a newer version.
+    fn open_failed(self: Box<Self>, version: u64);
 }
 
 /// What the host is told.
@@ -145,6 +149,10 @@ pub(crate) enum Cmd {
     },
     /// Drain the bridges now (the app saw a catalog change).
     Poll,
+    /// A test hook: the host forgets `file` as a lost reset would (its reads answer `NotOpen`).
+    Forget {
+        file: FileId,
+    },
     Read(Box<dyn ReadJob>),
     /// A pool job ended: its lane's slot is free; what it asks next.
     Finished {
@@ -197,9 +205,18 @@ pub(crate) struct HostStats {
     // ## m5-t36-fr2
     /// The catalog bindings the host holds.
     pub bridges: AtomicUsize,
+    // ## m5-t36-fr3: the test hook `AnalysisHost::panic_on_open`.
+    pub open_marker: Mutex<Option<String>>,
 }
 
 impl HostStats {
+    fn open_marker(&self) -> Option<String> {
+        self.open_marker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// Records where `entry` runs (when probing).
     pub(crate) fn probe(&self, entry: &'static str) {
         if !self.probing.load(Ordering::Relaxed) {
@@ -371,6 +388,22 @@ impl AnalysisHost {
         self.stats.gave_up.load(Ordering::Relaxed)
     }
 
+    /// Test hook: an `Open` (or a rebuild) of a text holding `marker` panics.
+    #[doc(hidden)]
+    pub fn panic_on_open(&self, marker: Option<&str>) {
+        *self
+            .stats
+            .open_marker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = marker.map(str::to_owned);
+    }
+
+    /// Test hook: the host forgets `file` as a lost reset would (its reads answer `NotOpen`).
+    #[doc(hidden)]
+    pub fn forget_file(&self, file: FileId) {
+        self.send(Cmd::Forget { file });
+    }
+
     /// How many catalog bindings the host holds (a test hook).
     #[doc(hidden)]
     pub fn open_bridges(&self) -> usize {
@@ -479,6 +512,10 @@ struct HostState {
     bridges: HashMap<ConnId, Bridge>,
     /// The sessions written, for a reset.
     sessions: HashMap<ConnId, PinnedSession>,
+    // ## m5-t36-fr3 (minor 1)
+    /// Files whose `Open` panicked, with the editor version it carried: their reads answer
+    /// `OpenFailed`, and the service opens them again only for a newer version.
+    failed_opens: HashMap<FileId, u64>,
     /// Reads waiting for a pool slot (background lane) or for the next turn.
     queue: VecDeque<Box<dyn ReadJob>>,
     background: usize,
@@ -513,6 +550,7 @@ impl HostThread {
             files: HashMap::new(),
             bridges: HashMap::new(),
             sessions: HashMap::new(),
+            failed_opens: HashMap::new(),
             queue: VecDeque::new(),
             background: 0,
             background_limit: pool.threads().saturating_sub(1).max(1),
@@ -586,45 +624,32 @@ impl HostState {
     fn reset(&mut self) {
         self.stats.panicked("an analysis host write");
         self.stats.resets.fetch_add(1, Ordering::Relaxed);
-        // The old database goes here, on this big stack; readers still holding a snapshot of it
-        // read on and are answered as usual.
-        self.db = SqlDb::with_green_cache(self.green.clone());
         self.sweep_pending = false;
         let queued: Vec<_> = self.after_sweep.drain(..).collect();
         self.queue.extend(queued);
-        let conns: Vec<ConnId> = self.bridges.keys().copied().collect();
-        for conn in conns {
-            let Some(mut b) = self.bridges.remove(&conn) else {
-                continue;
-            };
-            let db = &mut self.db;
-            if catch_unwind(AssertUnwindSafe(|| b.write_current(db))).is_ok() {
-                self.bridges.insert(conn, b);
-            } else {
-                b.fail();
-                self.sessions.remove(&conn);
-                self.rebuild_db_if_poisoned();
-            }
-        }
-        let sessions: Vec<(ConnId, PinnedSession)> =
-            self.sessions.iter().map(|(c, s)| (*c, s.clone())).collect();
-        for (conn, session) in sessions {
-            let db = &mut self.db;
-            if catch_unwind(AssertUnwindSafe(|| db.set_session(conn, session))).is_err() {
-                self.sessions.remove(&conn);
-            }
-        }
-        let files: Vec<FileId> = self.files.keys().copied().collect();
-        for file in files {
-            let Some(f) = self.files.get(&file) else {
-                continue;
-            };
-            let db = &mut self.db;
-            let opened = catch_unwind(AssertUnwindSafe(|| {
-                db.open(file, text_of(&f.buffer), f.ctx, f.flavor, &f.config);
-            }));
-            if opened.is_err() {
-                self.files.remove(&file);
+        // ## m5-t36-fr3 (minor 2): a pass from a fresh database each time; the item that
+        // panicked is dropped and the pass starts again (a panic can leave the database half
+        // written, whatever wrote it). Each round drops one item, so it ends.
+        loop {
+            // The old database goes here, on this big stack; readers still holding a snapshot
+            // of it read on and are answered as usual.
+            self.db = SqlDb::with_green_cache(self.green.clone());
+            match self.rebuild() {
+                None => break,
+                Some(Lost::Bridge(conn)) => {
+                    if let Some(mut b) = self.bridges.remove(&conn) {
+                        b.fail();
+                    }
+                    self.sessions.remove(&conn);
+                }
+                Some(Lost::Session(conn)) => {
+                    self.sessions.remove(&conn);
+                }
+                Some(Lost::File(file)) => {
+                    if let Some(f) = self.files.remove(&file) {
+                        self.failed_opens.insert(file, f.version);
+                    }
+                }
             }
         }
         self.stats
@@ -635,15 +660,32 @@ impl HostState {
             .store(self.files.len(), Ordering::Relaxed);
     }
 
-    /// After a panic inside a rebuild step nothing is known about the half-made database:
-    /// nothing written so far is lost by starting it again (the steps before are re-run by
-    /// the caller's loop only for what is still held).
-    fn rebuild_db_if_poisoned(&mut self) {
-        self.db = SqlDb::with_green_cache(self.green.clone());
-        for b in self.bridges.values_mut() {
-            let db = &mut self.db;
-            let _ = catch_unwind(AssertUnwindSafe(|| b.write_current(db)));
+    /// Writes every bound catalog, session and open file into the (fresh) database; the first
+    /// item that panics is answered.
+    fn rebuild(&mut self) -> Option<Lost> {
+        let db = &mut self.db;
+        for (conn, b) in &mut self.bridges {
+            if catch_unwind(AssertUnwindSafe(|| b.write_current(db))).is_err() {
+                return Some(Lost::Bridge(*conn));
+            }
         }
+        for (conn, session) in &self.sessions {
+            if catch_unwind(AssertUnwindSafe(|| db.set_session(*conn, session.clone()))).is_err() {
+                return Some(Lost::Session(*conn));
+            }
+        }
+        let marker = self.stats.open_marker();
+        for (file, f) in &self.files {
+            let opened = catch_unwind(AssertUnwindSafe(|| {
+                let text = text_of(&f.buffer);
+                panic_on_marker(marker.as_deref(), &text);
+                db.open(*file, text, f.ctx, f.flavor, &f.config);
+            }));
+            if opened.is_err() {
+                return Some(Lost::File(*file));
+            }
+        }
+        None
     }
 
     /// Applies a batch in order; a text superseded by a later text of the same file (with no
@@ -687,6 +729,21 @@ impl HostState {
                 config,
             } => {
                 let text = text_of(&buffer);
+                let marker = self.stats.open_marker();
+                let db = &mut self.db;
+                let opened = catch_unwind(AssertUnwindSafe(|| {
+                    panic_on_marker(marker.as_deref(), &text);
+                    db.open(file, text, ctx, flavor, &config);
+                }));
+                if opened.is_err() {
+                    // ## m5-t36-fr3 (minor 1): remembered, so this version is not opened
+                    // again; the database is made again without it.
+                    self.files.remove(&file);
+                    self.failed_opens.insert(file, version);
+                    self.reset();
+                    return;
+                }
+                self.failed_opens.remove(&file);
                 self.files.insert(
                     file,
                     FileState {
@@ -700,7 +757,6 @@ impl HostState {
                 self.stats
                     .open_files
                     .store(self.files.len(), Ordering::Relaxed);
-                self.db.open(file, text, ctx, flavor, &config);
             }
             Cmd::Text {
                 file,
@@ -729,6 +785,7 @@ impl HostState {
                 self.db.set_config(file, &config);
             }
             Cmd::Close { file } => {
+                self.failed_opens.remove(&file);
                 self.files.remove(&file);
                 self.stats
                     .open_files
@@ -742,9 +799,16 @@ impl HostState {
             } => {
                 let mut b = Bridge::new(conn, source, state);
                 // ## m5-t36-fr2 (1): a catalog that panics when written is a failed binding
-                // (its status says `Failed`), never a lost host; the database is made again.
+                // (its status says `Failed`), never a lost host. ## m5-t36-fr3 (minor 2): a
+                // panic while the view is read (its generation, its rules), before the
+                // database is touched, only fails the binding; one inside the write makes the
+                // database again.
+                let Ok(prepared) = catch_unwind(AssertUnwindSafe(|| b.prepare())) else {
+                    b.fail();
+                    return;
+                };
                 let db = &mut self.db;
-                if catch_unwind(AssertUnwindSafe(|| b.write_current(db))).is_ok() {
+                if catch_unwind(AssertUnwindSafe(|| b.write(db, prepared))).is_ok() {
                     self.bridges.insert(conn, b);
                     self.stats
                         .bridges
@@ -769,6 +833,14 @@ impl HostState {
                 self.db.set_session(conn, session);
             }
             Cmd::Poll => {}
+            Cmd::Forget { file } => {
+                if self.files.remove(&file).is_some() {
+                    self.db.close(file);
+                }
+                self.stats
+                    .open_files
+                    .store(self.files.len(), Ordering::Relaxed);
+            }
             Cmd::Read(job) => self.queue.push_back(job),
             Cmd::Finished { lane, next } => {
                 self.inflight = self.inflight.saturating_sub(1);
@@ -841,7 +913,10 @@ impl HostState {
             }
             let Some(version) = self.files.get(&job.file()).map(|f| f.version) else {
                 changed = true;
-                job.not_open();
+                match self.failed_opens.get(&job.file()) {
+                    Some(v) => job.open_failed(*v),
+                    None => job.not_open(),
+                }
                 continue;
             };
             let lane = job.lane();
@@ -906,6 +981,24 @@ impl Drop for Report {
                 next,
             });
         }
+    }
+}
+
+// ## m5-t36-fr3
+/// What a rebuild pass dropped.
+enum Lost {
+    Bridge(ConnId),
+    Session(ConnId),
+    File(FileId),
+}
+
+/// The test hook of `AnalysisHost::panic_on_open`: an `Open` (or a rebuild) of a text holding
+/// the marker panics.
+fn panic_on_marker(marker: Option<&str>, text: &str) {
+    if let Some(m) = marker
+        && text.contains(m)
+    {
+        panic!("an injected open panic");
     }
 }
 
@@ -990,6 +1083,9 @@ pub(crate) enum Outcome<T> {
     // ## m5-t36-fr2 (1)
     /// The host does not hold the file (a reset lost it): the service sends `Open` again.
     NotOpen,
+    // ## m5-t36-fr3 (minor 1)
+    /// The file's `Open` for this editor version panicked: opened again only for a newer one.
+    OpenFailed(u64),
 }
 
 /// Where a pool job puts its outcome for the UI thread's poller (which looks every
@@ -1120,6 +1216,10 @@ impl<T: Send + 'static> ReadJob for PointRead<T> {
 
     fn not_open(self: Box<Self>) {
         self.slot.put(Outcome::NotOpen);
+    }
+
+    fn open_failed(self: Box<Self>, version: u64) {
+        self.slot.put(Outcome::OpenFailed(version));
     }
 }
 
@@ -1293,5 +1393,9 @@ impl ReadJob for DiagPass {
 
     fn not_open(self: Box<Self>) {
         self.slot.put(Outcome::NotOpen);
+    }
+
+    fn open_failed(self: Box<Self>, version: u64) {
+        self.slot.put(Outcome::OpenFailed(version));
     }
 }

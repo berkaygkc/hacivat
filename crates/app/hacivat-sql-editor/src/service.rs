@@ -205,6 +205,13 @@ struct Lang {
     viewport_watch: Option<Task<()>>,
     /// What the host was told of the file (sent again when the host lost it, 1).
     opened: Option<Opened>,
+    // ## m5-t36-fr3
+    /// The editor version the file was last opened again for (at most once per version).
+    reopened_at: Option<u64>,
+    /// `statements()` was called since the viewport watch last looked.
+    viewport_touched: bool,
+    /// The parked viewport watch's wake (it parks after 2 s without `statements()`).
+    viewport_wake: Option<futures::channel::oneshot::Sender<()>>,
 }
 
 // ## m5-t36-fr2 (1)
@@ -691,6 +698,9 @@ pub(crate) const DIAG_RETRIES: u8 = 3;
 // ## m5-t36-fr2 (7)
 /// How often the viewport-only tier looks whether the viewport moved.
 pub(crate) const VIEWPORT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+// ## m5-t36-fr3 (minor 4)
+/// The viewport watch parks after this long without `statements()`.
+pub(crate) const VIEWPORT_IDLE: std::time::Duration = std::time::Duration::from_secs(2);
 
 // ## m5-t36
 /// A completion answer of the analysis host (`sql-ide`'s list, offsets in `version`'s text).
@@ -1175,7 +1185,12 @@ impl SqlLanguageService {
             docs.entry(doc).or_insert_with(DocEntry::new).shared.clone()
         };
         let host = self.host().clone();
-        let old = sh.lang.borrow_mut().binding.take();
+        let old = {
+            let mut lang = sh.lang.borrow_mut();
+            // ## m5-t36-fr3: generations are per catalog; a new binding starts from none.
+            lang.asked_generation = 0;
+            lang.binding.take()
+        };
         if let Some(b) = old {
             host.unbind(b.conn);
         }
@@ -1380,11 +1395,17 @@ impl SqlLanguageService {
                 }),
                 // ## m5-t36-fr2 (5): an explicit invoke gets the timeout's answer ("No suggestions
                 // (timed out)"); typing stays silent (the next keystroke asks again).
-                Some(o @ (Outcome::GaveUp | Outcome::NotOpen)) => {
-                    if matches!(o, Outcome::NotOpen)
-                        && let Some(sh) = weak.upgrade()
-                    {
-                        reopen(&sh, &reopen_host);
+                Some(o @ (Outcome::GaveUp | Outcome::NotOpen | Outcome::OpenFailed(_))) => {
+                    if let Some(sh) = weak.upgrade() {
+                        match o {
+                            Outcome::NotOpen => {
+                                reopen_for(&sh, &reopen_host, None);
+                            }
+                            Outcome::OpenFailed(v) => {
+                                reopen_for(&sh, &reopen_host, Some(v));
+                            }
+                            _ => {}
+                        }
                     }
                     (trigger == Trigger::Invoked).then(|| CompletionAnswer {
                         version,
@@ -1450,11 +1471,17 @@ impl SqlLanguageService {
                 t.cancel();
                 return;
             };
-            if matches!(outcome, Outcome::NotOpen)
-                && let Some(sh) = weak.upgrade()
-            {
-                // ## m5-t36-fr2 (1)
-                reopen(&sh, &reopen_host);
+            if let Some(sh) = weak.upgrade() {
+                // ## m5-t36-fr2 (1), fr3 (minor 1)
+                match outcome {
+                    Outcome::NotOpen => {
+                        reopen_for(&sh, &reopen_host, None);
+                    }
+                    Outcome::OpenFailed(v) => {
+                        reopen_for(&sh, &reopen_host, Some(v));
+                    }
+                    _ => {}
+                }
             }
             let Outcome::Ready {
                 version: v,
@@ -1576,6 +1603,17 @@ impl SqlLanguageService {
         let lang = sh.lang.borrow();
         let b = lang.binding.as_ref()?;
         Some(b.state.writes.load(Ordering::Relaxed))
+    }
+
+    /// Test hook: whether `doc`'s viewport watch runs and whether it is parked (feature
+    /// `test-support`).
+    #[cfg(feature = "test-support")]
+    pub fn viewport_watch(&self, doc: DocId) -> (bool, bool) {
+        let Some(sh) = self.shared_of(doc) else {
+            return (false, false);
+        };
+        let lang = sh.lang.borrow();
+        (lang.viewport_watch.is_some(), lang.viewport_wake.is_some())
     }
 
     /// Test hook: the host's file of `doc` (feature `test-support`).
@@ -1723,10 +1761,17 @@ fn request_diagnostics(
             // ## m5-t36-fr1 (I1): timed out (5 s, UI-EDIT-15 step 6) or gave up: what is shown
             // stays, and the pass is asked again on the next idle (a few times in a row).
             // ## m5-t36-fr2 (1): the host lost the file: it is opened again first.
-            None | Some(Outcome::GaveUp | Outcome::NotOpen) => {
+            None | Some(Outcome::GaveUp | Outcome::NotOpen | Outcome::OpenFailed(_)) => {
                 t.cancel();
-                if matches!(outcome, Some(Outcome::NotOpen)) {
-                    reopen(&sh, &again_host);
+                // ## m5-t36-fr3 (minor 1): an open that failed for this version is final until
+                // the next edit (no re-ask, no more resets).
+                let opened = match outcome {
+                    Some(Outcome::NotOpen) => Some(reopen_for(&sh, &again_host, None)),
+                    Some(Outcome::OpenFailed(v)) => Some(reopen_for(&sh, &again_host, Some(v))),
+                    _ => None,
+                };
+                if opened == Some(false) {
+                    return;
                 }
                 if !sh.note_retry(stage) {
                     return;
@@ -1749,6 +1794,20 @@ fn request_diagnostics(
         },
     );
     drop(old);
+}
+
+// ## m5-t36-fr3 (minor 1)
+/// Opens the document again on the host for a `NotOpen` (lost in a reset) or an
+/// `OpenFailed(v)` older than the editor's version, at most once per editor version; `true`
+/// when it did (the read may be asked again).
+fn reopen_for(sh: &DocShared, host: &AnalysisHost, failed_at: Option<u64>) -> bool {
+    let now = sh.editor_version.get();
+    if failed_at.is_some_and(|v| v >= now) || sh.lang.borrow().reopened_at == Some(now) {
+        return false;
+    }
+    sh.lang.borrow_mut().reopened_at = Some(now);
+    reopen(sh, host);
+    true
 }
 
 // ## m5-t36-fr2 (1)
@@ -1784,11 +1843,30 @@ fn watch_viewport(
     let host = host.clone();
     let ex = cx.background_executor().clone();
     cx.spawn(async move |cx| {
+        let mut idle = std::time::Duration::ZERO;
         loop {
             ex.timer(VIEWPORT_POLL).await;
             let Some(sh) = weak.upgrade() else {
                 return;
             };
+            // ## m5-t36-fr3 (minor 4): no `statements()` for 2 s (hidden or idle): park until
+            // the next call wakes it, so an idle editor has no 20 Hz wakeups.
+            let touched = std::mem::take(&mut sh.lang.borrow_mut().viewport_touched);
+            idle = if touched {
+                std::time::Duration::ZERO
+            } else {
+                idle + VIEWPORT_POLL
+            };
+            if idle >= VIEWPORT_IDLE {
+                let (tx, rx) = futures::channel::oneshot::channel();
+                sh.lang.borrow_mut().viewport_wake = Some(tx);
+                drop(sh);
+                if rx.await.is_err() {
+                    return;
+                }
+                idle = std::time::Duration::ZERO;
+                continue;
+            }
             let moved = {
                 let lang = sh.lang.borrow();
                 lang.large && *sh.viewport.borrow() != lang.read_viewport
@@ -1896,7 +1974,9 @@ impl DocShared {
             // A panic: an empty result (UI-EDIT-15 step 7).
             Outcome::Empty => (asked, DiagAnswer::default()),
             // ## m5-t36-fr1 (I1): never stored (what is shown stays).
-            Outcome::Stale | Outcome::GaveUp | Outcome::NotOpen => return None,
+            Outcome::Stale | Outcome::GaveUp | Outcome::NotOpen | Outcome::OpenFailed(_) => {
+                return None;
+            }
         };
         let mut lang = self.lang.borrow_mut();
         if lang.diags.get(&stage).is_some_and(|(v, _)| *v > version) {
@@ -2263,6 +2343,15 @@ impl LanguageService for SqlLanguageService {
             Some(e) => {
                 // ## m5-t18: the viewport the syntax is parsed around.
                 e.note_viewport(&range);
+                // ## m5-t36-fr3 (minor 4): the viewport watch is told (woken when parked).
+                let wake = {
+                    let mut lang = e.shared.lang.borrow_mut();
+                    lang.viewport_touched = true;
+                    lang.viewport_wake.take()
+                };
+                if let Some(wake) = wake {
+                    let _ = wake.send(());
+                }
                 e.shared.clone()
             }
             None => return Arc::from(Vec::new()),
