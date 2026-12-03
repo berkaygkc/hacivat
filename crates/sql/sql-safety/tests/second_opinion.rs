@@ -1,8 +1,9 @@
 //! M5 Task 23: the interim golden and the sqlparser second opinion (R-M5-7, R-M5-26).
 //!
-//! - `interim_verdicts_unchanged_after_the_move`: the live `classify` path (MySQL, MariaDB and
-//!   SQLite still on the interim plan, PostgreSQL on libpg_query) gives the golden frozen before
-//!   the code move (`tests/data/interim_verdicts.tsv`), byte for byte.
+//! - `interim_verdicts_unchanged_after_the_move`: the interim path (## m5-t26: the reference,
+//!   `classify_interim_reference`; MySQL, MariaDB and SQLite on the interim plan, PostgreSQL
+//!   on libpg_query) gives the golden frozen before the code move
+//!   (`tests/data/interim_verdicts.tsv`), byte for byte.
 //! - The second opinion (`second_opinion::opinion`, the moved interim reading) and the own
 //!   backend's combiner (R-M5-7): a second-opinion failure, a kind disagreement and a token
 //!   disagreement each deny; the second opinion's effects reach the union.
@@ -21,7 +22,7 @@ use sql_safety::own_backend_hooks::{OwnWalkStub, classify_own_stubbed};
 use sql_safety::second_opinion::{self, SecondOpinion};
 use sql_safety::{
     ClassifyCtx, CoarseClass, EffectSet, Expect, ReasonCode, SafetyReport, StmtKind, Verdict,
-    classify, decide, own_backend_classify,
+    decide, own_backend_classify,
 };
 
 fn ctx(d: DialectId, modes: Option<LexModes>) -> ClassifyCtx {
@@ -60,10 +61,13 @@ fn denied_everywhere(r: &SafetyReport) -> bool {
     })
 }
 
+// ## m5-t26 (named exception): since the switch `classify` is not the interim path; the
+// golden is the interim reference's (`classify_interim_reference`, the pre-switch
+// orchestration), so a regeneration can never write a post-switch verdict.
 #[test]
 fn interim_verdicts_unchanged_after_the_move() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(golden::GOLDEN);
-    let live = golden::render(classify);
+    let live = golden::render(sql_safety::classify_interim_reference);
     if std::env::var_os("HACIVAT_GOLDEN_WRITE").is_some() {
         std::fs::write(&path, &live).unwrap();
     }

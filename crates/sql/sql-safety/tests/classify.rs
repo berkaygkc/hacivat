@@ -333,9 +333,15 @@ fn reports_record_dialect_backends_and_the_exact_bytes() {
     let s = "  SELECT 1 ;  ";
     let r = classify(s, &pg_single());
     assert_eq!(r.dialect, Some(DialectId::Postgres));
+    // ## m5-t26 (named exception): the switch adds our parser to each plan's record, at the
+    // revision the build names (`HACIVAT_GIT_SHA`, else `unversioned`).
+    let own = option_env!("HACIVAT_GIT_SHA").unwrap_or("unversioned");
     assert_eq!(
-        r.backends.iter().map(|b| b.name).collect::<Vec<_>>(),
-        ["libpg_query"]
+        r.backends
+            .iter()
+            .map(|b| (b.name, b.version))
+            .collect::<Vec<_>>(),
+        [("libpg_query", "18.1.0"), ("sql-parser", own)]
     );
     assert!(r.matches_text(s) && !r.matches_text("SELECT 1"));
     assert_eq!(r.classified_len, 14);
@@ -345,7 +351,11 @@ fn reports_record_dialect_backends_and_the_exact_bytes() {
             .iter()
             .map(|b| (b.name, b.version))
             .collect::<Vec<_>>(),
-        [("sqlparser", "0.64.0"), ("lexer-prescan", "1")]
+        [
+            ("sql-parser", own),
+            ("sqlparser", "0.64.0"),
+            ("lexer-prescan", "1")
+        ]
     );
 }
 
@@ -1058,6 +1068,21 @@ const PG_RULED_DENIALS: [&str; 5] = [
     "SELECT x FROM jsonb_to_recordset('[{\"x\":1}]'::jsonb) AS t(x int)",
 ];
 
+// ## m5-t26: the read-corpus entries the servers themselves reject (R-M5-75 errata: SQLite has
+// no quantified comparison; MariaDB's `SHOW LOCALES` needs its plugin, Task 20's server
+// evidence). The interim path read them (sqlparser over-accepts); the switched path refuses them.
+const SERVER_REJECTED: [(DialectId, &str); 3] = [
+    (
+        DialectId::Sqlite,
+        "SELECT id FROM customers WHERE id > ALL (SELECT customer_id FROM orders WHERE customer_id IS NOT NULL)",
+    ),
+    (
+        DialectId::Sqlite,
+        "SELECT id FROM customers WHERE id = ANY (SELECT customer_id FROM visits)",
+    ),
+    (DialectId::MariaDb, "SHOW LOCALES"),
+];
+
 #[test]
 fn read_corpora_have_no_false_denial_through_classify() {
     let mut failures = Vec::new();
@@ -1071,7 +1096,12 @@ fn read_corpora_have_no_false_denial_through_classify() {
         for q in corpus(file) {
             total += 1;
             let r = classify(&q, &single(d));
-            let ruled = d == DialectId::Postgres && PG_RULED_DENIALS.contains(&q.as_str());
+            // ## m5-t26 (named exception): the corpus entries the servers reject (R-M5-75
+            // errata, Task 23's `OWN_READ_GAPS`) are denied since the switch.
+            let ruled = (d == DialectId::Postgres && PG_RULED_DENIALS.contains(&q.as_str()))
+                || SERVER_REJECTED
+                    .iter()
+                    .any(|(e, s)| *e == d && *s == q.as_str());
             if read_only_allows(&r) == ruled {
                 failures.push(format!("{d:?}: {q}: {:?}", codes(&r)));
             }
@@ -1832,6 +1862,62 @@ fn classify_10kb_unit_under_1ms() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+// ## m5-t26 (R-M5-21): the switched classifier per 10 KB unit, per dialect, next to the interim
+// reference on the same unit: best and p95 printed (`HV-FACT t26 classify_10kb …`) against the
+// spec's 1 ms; the assertion stays the interim 2 ms on the best run (R-M5-21's default while
+// 1 ms is missed: classification runs on the pool, never on the UI thread).
+#[test]
+#[ignore = "perf"]
+fn classify_10kb_per_dialect() {
+    if std::env::var("HACIVAT_PERF").as_deref() != Ok("1") {
+        return;
+    }
+    sql_safety::spawn_classifier_thread("classify-budget-t26".to_string(), || {
+        const RUNS: usize = 200;
+        let unit = ten_kb_unit();
+        // Every dialect is measured before any assertion (the report needs all four).
+        let mut over = Vec::new();
+        for d in [
+            DialectId::Postgres,
+            DialectId::MySql,
+            DialectId::MariaDb,
+            DialectId::Sqlite,
+        ] {
+            let ctx = single(d);
+            let r = classify(&unit, &ctx);
+            assert_eq!(r.request_class, CoarseClass::Read, "{d:?}");
+            assert!(
+                r.backends.iter().any(|b| b.name == "sql-parser"),
+                "{d:?}: the switched plan"
+            );
+            let (best, _, p95, _) = measure(&unit, &ctx, RUNS, 2.0);
+            let (ibest, ip95) = {
+                let per = |t: f64| t / (unit.len() as f64 / 10_240.0) * 1e3;
+                let mut times: Vec<f64> = (0..RUNS)
+                    .map(|_| {
+                        let t = Instant::now();
+                        std::hint::black_box(sql_safety::classify_interim_reference(&unit, &ctx));
+                        t.elapsed().as_secs_f64()
+                    })
+                    .collect();
+                times.sort_by(f64::total_cmp);
+                (per(times[0]), per(times[RUNS * 95 / 100]))
+            };
+            println!(
+                "HV-FACT t26 classify_10kb dialect={d:?} best_ms={best:.3} p95_ms={p95:.3} \
+                 interim_best_ms={ibest:.3} interim_p95_ms={ip95:.3} budget_ms=1"
+            );
+            if best >= 2.0 {
+                over.push(format!("{d:?}: {best:.3} ms per 10 KB"));
+            }
+        }
+        assert!(over.is_empty(), "over the interim 2 ms: {over:?}");
+    })
+    .unwrap()
+    .join()
+    .unwrap();
 }
 
 fn budget() {

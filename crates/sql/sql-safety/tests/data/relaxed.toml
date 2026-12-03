@@ -1,0 +1,42 @@
+# owner: M5 Task 26 (R-M5-26; ADR 0005 `## m5-t26`). The classifier switch's admitted
+# relaxations: the cases where the switched `classify` is less strict than the interim path
+# (`tests/switch_props.rs` `switch_is_monotone_on_the_full_report`, against the live
+# `classify_interim_reference` and the frozen `interim_verdicts.tsv`). A case not listed here
+# that got weaker fails the property; a row no case needs any more fails it too.
+#
+# Admission (R-M5-26; `relaxed_rows_have_a_kind_evidence_and_an_approval`):
+# - never a SAFE-06 (`safe06:`, `safe06i:`) or mutation-seed (`seed:`) case
+#   (`relaxed_never_lists_a_safe06_or_mutation_row`);
+# - `id` and `fnv1a64`: the golden case and its text's hash (a row never outlives its text);
+# - `dialect` (`mysql`, `mariadb`, `sqlite`, `pg`) and `sql`: the case's dialect and its text
+#   exactly (the Docker leg runs it from here; `fnv1a64` is its hash);
+# - `kind`: `false_denial` (the interim path denied a statement the server runs read-only and
+#   unchanged; `proof` names `docker_m5_bypass.rs::relaxed_rows_execute_read_only_on_the_server`,
+#   which runs the row in a read-only transaction on every server of its dialect) or
+#   `reason_refined` (a SAFE-07 reason removed by resolution, Task 27: `proof` names the
+#   fresh-catalog test and Task 27's stale-catalog probe);
+# - `evidence`: what the relaxation is and why it is right;
+# - `relaxes`: exactly the weakenings the property names for the case (`live: …`, `golden: …`);
+# - `second_review`: `pending` until Task 26's second independent reviewer approves the row
+#   (`approved <who> <date>`);
+# - `po_list = true`: every row is on the gate's PO list (Task 45).
+#
+# Why the switch alone admits nothing: R-M5-7 keeps the sqlparser second opinion and the
+# pre-scan in the union with `deny_if_any_fails`, so whatever the interim path denied the switched
+# path still denies (a false denial of the interim path stays one until sqlparser reads it too:
+# `known_gaps.toml`, the gate's PO list). Our parser becoming more complete only takes away the
+# switch's own extra denials (Task 23's 53 stricter cases); it never needs a row here. Rows come
+# from Task 27 (`reason_refined`) and from a later ruling that lets our parser outvote sqlparser.
+#
+# [[row]]
+# id = "read:mysql:12"
+# fnv1a64 = "0123456789abcdef"
+# dialect = "mysql"
+# sql = "SELECT …"
+# kind = "false_denial"
+# evidence = "…"
+# proof = ["docker_m5_bypass.rs::relaxed_rows_execute_read_only_on_the_server"]
+# relaxes = ["live: class Unknown → Read", "golden: class Unknown → Read"]
+# second_review = "pending"
+# po_list = true
+version = 1

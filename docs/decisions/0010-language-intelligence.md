@@ -8130,3 +8130,35 @@ dangerous rows each, MariaDB 1 on every line, all from Task 16b's forms. Named e
   4177) entered them; MariaDB's two 1221 rows of `m5-t20-fr3` are we-rejects. Neither fix above
   moves a listed row (both statements were dangerous rows only), so the confirming run's listings
   equal these.
+
+## m5-t26 — the classifier switch (parser-facing notes; the decision is ADR 0005 `## m5-t26`)
+
+- **What reads our parser now.** `sql_safety::classify` runs our Strict parser on every MySQL,
+  MariaDB and SQLite statement view (with the `sqlparser` second opinion and the pre-scan,
+  `deny_if_any_fails`) and on every PostgreSQL/PG-wire statement libpg_query read (the kind
+  cross-check). `sql_dialect::purpose::parse_plan(_, Purpose::SafetyClassify)` records it (named
+  exception in Task 1a's table). The classifier runs on its 16 MiB pool threads, so every own
+  parse there is on a big stack (R-M5-25).
+- **A grammar gap is a denial on MySQL, MariaDB and SQLite.** Where Task 20's servers accept what
+  Strict refuses, the switch adds a false denial; `sql-safety/tests/data/switch_false_denials.tsv`
+  pins them exactly (191: MySQL 88, MariaDB 76, SQLite 27). Per R-M5-75 the switch merges after
+  Task 16c closes the MySQL-family rows; each fixed form removes its row (the test fails until it
+  is removed), none is ever added. The SQLite rows (and SQLite `CREATE [UNIQUE] INDEX IF NOT EXISTS
+  <schema>.<name>`, refused at the dot: `ddl_effects.rs` `OWN_GAPS_OPAQUE`) are the SQLite grammar's.
+- **PostgreSQL: a gap is recorded, not denied** (R-M5-6): `SafetyReport.own_parser_gap`. 67 of the
+  golden's 1,115 PostgreSQL cases record one (`SELECT … INTO`, `SET SESSION CHARACTERISTICS`,
+  `CHECKPOINT`, `COMMIT PREPARED`, role/database DDL, `CREATE RULE`, `BEGIN ATOMIC` bodies, …): the
+  PG grammar's worklist for the audit record. The PG-wire flavours take the same rule (whether
+  PARSE-01's PG-wire row, "either fails", should deny there is a controller question).
+- **Kinds the cross-check compares** (Task 23's `data/pg/own_kinds.toml` met the PG backend's
+  refinements here): a top-level `VALUES` list is the backend's `Values`, `VALUES … UNION …` its
+  `Select` (compared as one query kind); `SELECT … INTO t` is `CreateTable` (refined from our
+  `INTO_TABLE` child); `ROLLBACK TO` is `Savepoint` (Task 23). A new refinement in the PG backend's
+  `Classifier::statement` needs the same in `own::pg_cross_check`, or every such statement denies:
+  `pg_cross_check_agrees_on_the_t14b_carries` and the read corpus catch the common forms.
+- **The walk's new rule:** `Rule::ColumnRef` (MySQL/MariaDB: a qualified `….nextval` advances a
+  sequence). `own_kinds.toml` gains `GrantRole` on MySQL and MariaDB.
+- **Carries:** Task 16c (the pinned rows above; `ANALYZE <dml>` and `RETURNING` on MariaDB, still
+  classifier-unsupported, so denied; after merging, regenerate the interim golden's `t20:` rows with
+  `HACIVAT_GOLDEN_WRITE=1` if corpus statements changed: the writer is the interim reference); the
+  SQLite grammar owner (its rows); Task 45 (the reference's deletion, ADR 0005).

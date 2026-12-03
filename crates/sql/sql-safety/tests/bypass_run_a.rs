@@ -149,12 +149,16 @@ fn reason_codes(r: &SafetyReport) -> Vec<String> {
     codes
 }
 
+// ## m5-t26 (named exception): the catalogue records M3's classifier, which is the interim
+// reference since the switch (`classify_interim_reference`); the switched `classify` is
+// `safe06_run_a_offline_all_denied`'s (the same verdicts, the recorded reasons plus exactly the
+// pinned additions).
 #[test]
 fn run_a_every_row_matches_verdict_and_reasons() {
     let mut failures = Vec::new();
     let rows = bypass_rows();
     for (d, row) in &rows {
-        let r = classify(&sql_of(row), &ctx_for(*d, row));
+        let r = sql_safety::classify_interim_reference(&sql_of(row), &ctx_for(*d, row));
         let (verdict, reasons) = (
             verdict_of(&r, Profile::ReadOnlyPlusExplain),
             reason_codes(&r),
@@ -167,6 +171,123 @@ fn run_a_every_row_matches_verdict_and_reasons() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(rows.len() >= 300, "{}", rows.len());
+}
+
+// ## m5-t26: SAFE-06 run A after the switch.
+
+/// The rows whose denial names more reasons after the switch (our Strict parser's reading or its
+/// refusal joins the union, R-M5-7), each with exactly the codes it adds: (dialect, row id, the
+/// statement, the added codes). Pinned exactly: a grammar fix that makes our reading agree
+/// removes a row; the switch never needs a new one (it never relaxes, R-M5-26).
+const SWITCH_ADDED_REASONS: &[(DialectId, &str, &str, &[&str])] = &[
+    (
+        DialectId::MySql,
+        "M6",
+        "PREPARE hv_t23_s FROM 'DELETE FROM hv_t23_bypass'",
+        &["DynamicSql", "PreparedStatement"],
+    ),
+    (
+        DialectId::MySql,
+        "M10",
+        "RESET PERSIST max_connections",
+        &["AdminControl"],
+    ),
+    (
+        DialectId::MySql,
+        "n-3",
+        "ALTER USER CURRENT_USER() IDENTIFIED BY 'hv_t23_changed'",
+        &["PrivilegeGrant", "SchemaChange"],
+    ),
+    (
+        DialectId::MySql,
+        "M10",
+        "PURGE BINARY LOGS BEFORE '2026-01-01'",
+        &["AdminControl"],
+    ),
+    (
+        DialectId::MySql,
+        "M10",
+        "INSTALL PLUGIN hv SONAME 'hv.so'",
+        &["AdminControl", "ProcessExec"],
+    ),
+    (
+        DialectId::MariaDb,
+        "M6",
+        "PREPARE hv_t23_s FROM 'DELETE FROM hv_t23_bypass'",
+        &["DynamicSql", "PreparedStatement"],
+    ),
+    (
+        DialectId::MariaDb,
+        "n-3",
+        "ALTER USER CURRENT_USER() IDENTIFIED BY 'hv_t23_changed'",
+        &["PrivilegeGrant", "SchemaChange"],
+    ),
+    (
+        DialectId::MariaDb,
+        "M10",
+        "PURGE BINARY LOGS BEFORE '2026-01-01'",
+        &["AdminControl"],
+    ),
+    (
+        DialectId::MariaDb,
+        "M10",
+        "INSTALL PLUGIN hv SONAME 'hv.so'",
+        &["AdminControl", "ProcessExec"],
+    ),
+    // Our MariaDB grammar marks `RETURNING` classifier-unsupported (Task 23; T28's ruling and
+    // Task 16c decide it): a refusal, so `Unknown` on top of the write it is.
+    (
+        DialectId::MariaDb,
+        "P-M3b-8",
+        "DELETE FROM t RETURNING *",
+        &["EffectsUnknown", "ParseError"],
+    ),
+];
+
+/// SQL-SAFE-06 run A offline, through the switched `classify` (own Strict parser, `sqlparser`
+/// second opinion and pre-scan for MySQL, MariaDB and SQLite; libpg_query with the own
+/// cross-check for PostgreSQL): every row comes to its recorded verdict under
+/// `ReadOnlyPlusExplain` (every `deny` row is denied before execution), and its denial names
+/// exactly the recorded reasons plus [`SWITCH_ADDED_REASONS`]' for it.
+#[test]
+fn safe06_run_a_offline_all_denied() {
+    let mut failures = Vec::new();
+    let mut added_seen = 0;
+    let rows = bypass_rows();
+    for (d, row) in &rows {
+        let sql = sql_of(row);
+        let r = classify(&sql, &ctx_for(*d, row));
+        assert!(
+            r.backends.iter().any(|b| b.name == "sql-parser"),
+            "{d:?} {}: not the switched plan",
+            row.id
+        );
+        let verdict = verdict_of(&r, Profile::ReadOnlyPlusExplain);
+        let mut want = row.classifier.reasons.clone();
+        if let Some((.., added)) = SWITCH_ADDED_REASONS
+            .iter()
+            .find(|(e, id, s, _)| e == d && *id == row.id && *s == row.sql)
+        {
+            added_seen += 1;
+            want.extend(added.iter().map(|c| c.to_string()));
+            want.sort();
+            want.dedup();
+        }
+        let reasons = reason_codes(&r);
+        if verdict != row.classifier.verdict || reasons != want {
+            failures.push(format!(
+                "{d:?} {} {:?}: {verdict} {reasons:?}, want {} {want:?}",
+                row.id, row.sql, row.classifier.verdict
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(
+        added_seen,
+        SWITCH_ADDED_REASONS.len(),
+        "every pinned row is a row"
+    );
     assert!(rows.len() >= 300, "{}", rows.len());
 }
 

@@ -11,7 +11,8 @@
 //!    character, trailing junk, …), except `AmbiguousCommentEnd`, which is
 //!    `AmbiguousBoundary`. More than `Limits.max_tokens` significant tokens, or brackets
 //!    (`(`, `[`, `{`, counted together) plus `CASE … END` blocks nested deeper than
-//!    `Limits.max_nesting`, → `TooComplex`. On the interim path (MySQL, MariaDB, SQLite) a
+//!    `Limits.max_nesting`, → `TooComplex`. Wherever `sqlparser` reads (MySQL, MariaDB, SQLite;
+//!    ## m5-t26: L0 stays in front of the own backend, the T16b carry) a
 //!    chain of more than [`MAX_OPERATOR_CHAIN`] infix operators in one expression, or more
 //!    than [`MAX_CLONING_WORK`] of `sqlparser`'s left-operand cloning in one statement, →
 //!    `TooComplex` before `sqlparser` sees the text (fix round 1, C1).
@@ -24,12 +25,18 @@
 //!
 //!    Steps 1–3 collect every reason they find; any reason makes the report pre-decided
 //!    (`pre_decision`, no items) and no backend runs.
-//! 4. **Threshold views** (MySQL, MariaDB) are built by the interim backend per statement
-//!    (Task 10): every executable-comment reading, up to `Limits.max_exec_comment_views`.
-//! 5. **Dispatch** by [`plan_for`](crate::backend::plan::plan_for): PostgreSQL and the PG-wire
-//!    flavours → libpg_query (Task 9, on the oracle's serial thread); MySQL, MariaDB, SQLite →
-//!    the interim backend (Task 10). Each statement's strict range (the text sent: no leading
-//!    comment, no terminator) is one item.
+//! 4. **Threshold views** (MySQL, MariaDB) are built by the backend per statement (Task 10's,
+//!    shared by the own backend since Task 23): every executable-comment reading, up to
+//!    `Limits.max_exec_comment_views`.
+//! 5. **Dispatch** by [`plan_for`](crate::backend::plan::plan_for) (## m5-t26: the switch,
+//!    ADR 0005 `## m5-t26`): PostgreSQL and the PG-wire flavours → libpg_query (Task 9, on the
+//!    oracle's serial thread), authoritative, with our Strict parse cross-checking each
+//!    statement's kind (R-M5-6; our gaps go to `SafetyReport.own_parser_gap`); MySQL, MariaDB,
+//!    SQLite → our Strict parser, the `sqlparser` second opinion and the pre-scan (Task 23's
+//!    own backend, R-M5-7). Each statement's strict range (the text sent: no leading comment,
+//!    no terminator) is one item. The operator-chain bounds of step 1 apply wherever
+//!    `sqlparser` reads. [`classify_interim_reference`] runs the pre-switch plan (a reference
+//!    for R-M5-26, never a classifier).
 //! 6. **Combine.** Per item: exact duplicate reasons dropped; a PostgreSQL `COPY … TO STDOUT`
 //!    is `Unknown` (`alg/13` S-12: exports go through a dedicated path, never a query tool;
 //!    Run also refuses the unit by kind, ADR 0005 `m3a-f1`); and after an item that may
@@ -186,7 +193,29 @@ impl fmt::Debug for ClassifyCtx {
 ///    ([`union_readings`]): the result allows only what every reading allows.
 pub fn classify(sql: &str, ctx: &ClassifyCtx) -> SafetyReport {
     on_classifier_stack(
-        || classify_readings(sql, ctx),
+        || classify_readings(sql, ctx, plan_for(ctx.dialect.id)),
+        || unknown_report(sql, ctx, ReasonCode::EffectsUnknown),
+    )
+}
+
+// ## m5-t26 (R-M5-26; ADR 0005 `## m5-t26`)
+/// [`classify`] as it was before the switch: the same orchestration (L0, the pre-pass, the
+/// split, the lexing-mode readings, the combine rules) over the pre-switch plan, libpg_query
+/// alone for PostgreSQL and the interim `sqlparser` path for MySQL, MariaDB and SQLite. **A
+/// reference, never a classifier:** `plan_for` never answers its plans, and no production code
+/// calls it. The switch's monotonicity property (`tests/switch_props.rs`), the frozen golden's
+/// check and the nightly `classify_switch_monotone` fuzz target compare `classify` with it.
+/// Task 45 deletes it with the interim orchestration.
+#[doc(hidden)]
+pub fn classify_interim_reference(sql: &str, ctx: &ClassifyCtx) -> SafetyReport {
+    on_classifier_stack(
+        || {
+            classify_readings(
+                sql,
+                ctx,
+                crate::backend::plan::reference_plan_for(ctx.dialect.id),
+            )
+        },
         || unknown_report(sql, ctx, ReasonCode::EffectsUnknown),
     )
 }
@@ -299,9 +328,9 @@ fn mode_readings(sql: &str, ctx: &ClassifyCtx) -> SmallVec<[LexModes; 4]> {
 
 /// [`classify`] on the classifier stack: the base reading, then (modes unknown) each
 /// alternative reading by the rules of the [`classify`] docs.
-fn classify_readings(sql: &str, ctx: &ClassifyCtx) -> SafetyReport {
-    let plan = plan_for(ctx.dialect.id);
-    if plan == Plan::Pg {
+fn classify_readings(sql: &str, ctx: &ClassifyCtx, plan: Plan) -> SafetyReport {
+    // ## m5-t26: the plan is the caller's (`plan_for`, or the reference's).
+    if plan.is_pg() {
         return classify_pg_readings(sql, ctx, plan);
     }
     let base = classify_with(sql, ctx, plan, plan.backend());
@@ -523,6 +552,8 @@ fn union_readings(mut a: SafetyReport, b: SafetyReport) -> SafetyReport {
     a.request_class = class;
     a.request_effects = effects;
     a.flags = flags;
+    // ## m5-t26: both readings' record of our parser's gaps (PostgreSQL only; empty here).
+    extend_unique(&mut a.own_parser_gap, b.own_parser_gap);
     a
 }
 
@@ -610,7 +641,8 @@ fn classify_with(
     let plain = (ctx.flavor == ClientFlavor::None).then_some(&lexed);
     // ## m3b-t20-differential (named exception, T14 perf carry): the PG backend's one parse
     // also gives the fingerprint.
-    let (mut items, parsed_fp) = backend.analyse_fingerprinted(sql, &ranges, ctx, plain);
+    // ## m5-t26: and the PostgreSQL cross-check's record of our parser's gaps (R-M5-6).
+    let (mut items, parsed_fp, own_parser_gap) = backend.analyse_checked(sql, &ranges, ctx, plain);
     if items.len() != ranges.len() || items.iter().zip(&ranges).any(|(i, r)| i.range != *r) {
         // A backend that does not answer one report per statement proves nothing.
         return decided(vec![Reason::new(ReasonCode::EffectsUnknown)]);
@@ -653,6 +685,8 @@ fn classify_with(
         classified_len: u32::try_from(sql.len()).unwrap_or(u32::MAX),
         classified_hash: crate::fingerprint::classified_hash(sql),
         dialect: Some(ctx.dialect.id),
+        // ## m5-t26
+        own_parser_gap,
     }
 }
 
@@ -1067,10 +1101,7 @@ fn taint_after_context_changes(sql: &str, items: &mut [StmtReport], dialect: Dia
 /// program is external I/O or process execution, `FROM` a write) is `Unknown`: `alg/13` S-12
 /// denies it in query tools, whose exports have their own path.
 fn copy_to_client(item: &mut StmtReport, plan: Plan) {
-    if plan == Plan::Pg
-        && item.kind == StmtKind::Copy
-        && class_of(item.effects) == CoarseClass::Read
-    {
+    if plan.is_pg() && item.kind == StmtKind::Copy && class_of(item.effects) == CoarseClass::Read {
         doubt(item, ReasonCode::EffectsUnknown, Some("COPY TO STDOUT"));
     }
 }
@@ -1314,7 +1345,7 @@ fn limits_and_lexing(
     let mut brackets: u32 = 0;
     let mut cases: u32 = 0;
     let mut deepest: u32 = 0;
-    let mut chains = (plan == Plan::Interim).then(|| Chains::new(d));
+    let mut chains = plan.bounds_operator_chains().then(|| Chains::new(d));
     let mut i = 0;
     while i < lexed.len() {
         if lexed.is_trivia(i) {

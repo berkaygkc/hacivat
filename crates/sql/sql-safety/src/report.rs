@@ -226,6 +226,13 @@ pub struct SafetyReport {
     // (`set_allowed`, P-M3b-6); `None` (a pre-decided report, or a producer that did not say)
     // allowlists nothing. Task 14's `classify` sets it from `ClassifyCtx.dialect`.
     pub dialect: Option<DialectId>,
+    // ## m5-t26: R-M5-6 (ADR 0005 `## m5-t26`).
+    /// PostgreSQL and the PG-wire flavours: the statements libpg_query (the authority) read
+    /// whose kind our Strict cross-check could not read (`UNKNOWN_STMT`, a Strict refusal, a
+    /// kind without an own-kinds row), by range: what the audit record keeps of our parser's
+    /// gaps. Never a denial on its own (R-M5-6). Empty on every other dialect (there our
+    /// failure denies, R-M5-7).
+    pub own_parser_gap: Vec<TextRange>,
 }
 
 impl SafetyReport {
@@ -243,6 +250,8 @@ impl SafetyReport {
             classified_len: u32::try_from(sql.len()).unwrap_or(u32::MAX),
             classified_hash: classified_hash(sql),
             dialect: None,
+            // ## m5-t26
+            own_parser_gap: Vec::new(),
         }
     }
 

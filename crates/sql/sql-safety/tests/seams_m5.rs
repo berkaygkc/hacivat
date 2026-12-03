@@ -8,8 +8,7 @@ use sql_dialect::{ClientFlavor, DialectCtx, DialectId, LexModes, PgWireFlavor, l
 use sql_lexer::{LexState, Lexed, lex};
 use sql_safety::second_opinion;
 use sql_safety::{
-    ClassifyCtx, CoarseClass, EffectSet, Expect, ReasonCode, RiskFlags, classify,
-    own_backend_classify,
+    ClassifyCtx, CoarseClass, EffectSet, Expect, ReasonCode, RiskFlags, own_backend_classify,
 };
 
 fn ctx(d: DialectId) -> ClassifyCtx {
@@ -96,8 +95,12 @@ fn second_opinion_fails_closed_on_what_it_cannot_read() {
 
 /// `plan_for` is crate-private; its plan is observable as the backends a report records. The
 /// switch to the own parser is Task 26 only.
+// ## m5-t26 (named exception): since the switch, the plan the seams left is the reference's
+// (`classify_interim_reference`, the pre-switch orchestration); `switch_props.rs`
+// `plan_for_after_the_switch` pins `classify`'s.
 #[test]
 fn plan_for_is_unchanged_by_the_seams() {
+    use sql_safety::classify_interim_reference as classify;
     let names = |d| {
         classify("SELECT 1", &ctx(d))
             .backends

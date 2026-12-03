@@ -1,8 +1,10 @@
 //! The own strict backend for MySQL, MariaDB and SQLite (Task 23; SQL-SAFE-02 step 5 "from P3",
 //! SQL-PARSE-01, R-M5-7): our Strict parser and its `VisitExhaustive` walk (R-M5-32), the
 //! `sqlparser` second opinion and the M3 lexer pre-scan, combined `MostDangerousOfAll {
-//! deny_if_any_fails: true }` (`alg/11` :66). **Not in `plan_for` before Task 26** (the
-//! switch): reached only through its hidden test harness ([`classify_own`]) and [`hooks`].
+//! deny_if_any_fails: true }` (`alg/11` :66). ## m5-t26: **`plan_for`'s backend for MySQL,
+//! MariaDB and SQLite** since the switch (`Plan::OwnPlusSecondOpinion`), behind `classify`'s L0
+//! limits, pre-pass and lexing-mode readings; its hidden harness ([`classify_own`]) and
+//! [`hooks`] stay for the tests.
 //!
 //! For each statement range:
 //!
@@ -62,15 +64,23 @@ use crate::reason::{Reason, ReasonCode};
 use crate::report::{BackendVersion, Confidence, SafetyReport, StmtKind, StmtReport, merge};
 use crate::views::{MAX_READING_BYTES, blank, statement_views, supported};
 
-/// Our parser, as `SafetyReport.backends` records it on the harness (Task 26 records the
-/// `sql-parser` git revision when the plan switches).
-pub(crate) const OWN_STRICT: BackendVersion = BackendVersion {
-    name: "sql-parser",
-    version: "strict",
+// ## m5-t26: the revision `SafetyReport.backends` records for our parser.
+/// The source revision our parser was built from: the `HACIVAT_GIT_SHA` the build was given
+/// (a release build sets it), else `unversioned` (a developer or test build).
+const OWN_PARSER_REVISION: &str = match option_env!("HACIVAT_GIT_SHA") {
+    Some(sha) => sha,
+    None => "unversioned",
 };
 
-/// The lexer pre-scan, as the interim path records it (`backend::interim::PRESCAN`).
-const PRESCAN: BackendVersion = BackendVersion {
+/// Our parser, as `SafetyReport.backends` records it (the harness and both switched plans).
+pub(crate) const OWN_PARSER: BackendVersion = BackendVersion {
+    name: "sql-parser",
+    version: OWN_PARSER_REVISION,
+};
+
+/// The lexer pre-scan, as `SafetyReport.backends` records it (## m5-t26: the one constant; the
+/// interim reference uses it too).
+pub(crate) const PRESCAN: BackendVersion = BackendVersion {
     name: "lexer-prescan",
     version: "1",
 };
@@ -136,8 +146,7 @@ fn same_kind(a: StmtKind, b: StmtKind) -> bool {
 // The backend
 
 /// The own strict backend (Task 23): MySQL, MariaDB and SQLite; every other dialect is
-/// `UnsupportedDialect`. Not in `plan_for` before Task 26.
-#[allow(dead_code, reason = "Task 26 places it in `plan_for` (the switch)")]
+/// `UnsupportedDialect`. ## m5-t26: `Plan::OwnPlusSecondOpinion`'s backend.
 pub(crate) struct OwnBackend;
 
 impl Backend for OwnBackend {
@@ -469,7 +478,7 @@ fn statements_in(t: &Toks<'_>) -> usize {
 // ---------------------------------------------------------------------------------------------
 // The harness
 
-/// The own backend's reading of `sql` alone (Task 23; not in `plan_for` before Task 26): the
+/// The own backend's reading of `sql` alone (Task 23; `classify` runs it since Task 26): the
 /// splitter's statements (execution mode) each analysed, an uncertain boundary or more
 /// statements than `ctx.expect` allows marked `Unknown`, merged as `classify` merges. Like
 /// `classify_interim`, a backend-only harness (no L0 limits, no lexing-mode readings).
@@ -494,7 +503,7 @@ fn classify_own_here(
     stub: Option<&hooks::OwnWalkStub>,
 ) -> SafetyReport {
     let fingerprint = sql_split::hv_norm1(sql, &ctx.dialect);
-    let backends = || smallvec![OWN_STRICT, SQLPARSER, PRESCAN];
+    let backends = || smallvec![OWN_PARSER, SQLPARSER, PRESCAN];
     let decided = |code: ReasonCode| {
         let mut r = SafetyReport::pre_decided(sql, fingerprint.clone(), vec![Reason::new(code)]);
         r.dialect = Some(ctx.dialect.id);
@@ -540,6 +549,8 @@ fn classify_own_here(
         classified_len: u32::try_from(sql.len()).unwrap_or(u32::MAX),
         classified_hash: crate::fingerprint::classified_hash(sql),
         dialect: Some(ctx.dialect.id),
+        // ## m5-t26
+        own_parser_gap: Vec::new(),
     }
 }
 
@@ -585,11 +596,31 @@ pub(crate) fn pg_cross_check(text: &str, d: &DialectCtx, libpg: StmtKind) -> PgC
             own = StmtKind::Savepoint;
         }
     }
-    if same_kind(own, libpg) {
+    // ## m5-t26: the PG backend's `SelectStmt` refinements, read the same way: `SELECT … INTO t`
+    // creates a table (libpg_query's `into_clause`: `CreateTable`).
+    if own == StmtKind::Select {
+        let root = SyntaxNode::new_root(p.green.clone());
+        if root
+            .descendants()
+            .any(|n| n.kind() == SyntaxKind::INTO_TABLE)
+        {
+            own = StmtKind::CreateTable;
+        }
+    }
+    if pg_same_kind(own, libpg) {
         PgCheck::Agree
     } else {
         PgCheck::Disagree { own, libpg }
     }
+}
+
+// ## m5-t26
+/// [`same_kind`], and a bare `VALUES` list is a query like `SELECT` (the PG backend calls a
+/// top-level `SelectStmt` with `values_lists` `Values`; `VALUES … UNION VALUES …` is its
+/// `Select`; both are `KindRule::Effects`, and libpg_query's report gives the effects).
+fn pg_same_kind(a: StmtKind, b: StmtKind) -> bool {
+    let query = |k: StmtKind| matches!(k, StmtKind::Select | StmtKind::Values);
+    same_kind(a, b) || (query(a) && query(b))
 }
 
 /// Applies a cross-check to libpg_query's statement report: a disagreement is `Unknown` with
@@ -825,6 +856,11 @@ pub(crate) enum Rule {
     Operators,
     /// `NEXT|PREVIOUS VALUE FOR s`: advances a sequence.
     Sequence,
+    // ## m5-t26 (the T23 review's carry: the walk flags `.nextval` itself, not only the
+    // pre-scan)
+    /// A column reference: on MySQL and MariaDB a qualified `….nextval` (any case, quoted or
+    /// not) is MariaDB's sequence pseudo-column, which advances the sequence.
+    ColumnRef,
     /// `SET PASSWORD …`: changes an account.
     Password,
     /// One `SET` assignment: a `GLOBAL`/`PERSIST` scope (or `@@global.`) changes the server.
@@ -926,6 +962,14 @@ impl<'c, 'a> OwnWalk<'c, 'a> {
             Rule::Sequence => self
                 .acc
                 .add(EffectSet::SEQUENCE, ReasonCode::SequenceAdvance, range),
+            Rule::ColumnRef => {
+                if matches!(self.ctx.dialect.id, DialectId::MySql | DialectId::MariaDb)
+                    && advances_a_sequence(node)
+                {
+                    self.acc
+                        .add(EffectSet::SEQUENCE, ReasonCode::SequenceAdvance, range);
+                }
+            }
             Rule::Password => self
                 .acc
                 .add(EffectSet::PRIVILEGE, ReasonCode::PrivilegeGrant, range),
@@ -1166,6 +1210,28 @@ impl<'c, 'a> OwnWalk<'c, 'a> {
     }
 }
 
+// ## m5-t26
+/// Whether a `COLUMN_REF` is a qualified name whose last part is `nextval` (any case; a quoted
+/// part with its quotes removed): MariaDB's `seq.nextval` pseudo-column (the pre-scan's rule, on
+/// the tree).
+fn advances_a_sequence(node: &SyntaxNode) -> bool {
+    let parts: Vec<SyntaxNode> = node
+        .descendants()
+        .filter(|n| n.kind() == SyntaxKind::NAME_REF)
+        .collect();
+    parts.len() >= 2
+        && parts.last().is_some_and(|last| {
+            last.descendants_with_tokens()
+                .filter_map(|e| e.into_token())
+                .filter(|t| !t.kind().is_trivia())
+                .any(|t| {
+                    t.text()
+                        .trim_matches(['`', '"', '[', ']'])
+                        .eq_ignore_ascii_case("NEXTVAL")
+                })
+        })
+}
+
 /// Whether a system variable reference names the server's scope (`@@global.x`, `@@persist.x`).
 fn server_scoped_var(text: &str) -> bool {
     let t = text.trim_start();
@@ -1355,7 +1421,7 @@ own_walk_rules! {
     visit_missing_expr(MissingExpr) => Unknown;
     visit_literal(Literal) => Structure;
     visit_introducer(Introducer) => Structure;
-    visit_column_ref(ColumnRef) => Structure;
+    visit_column_ref(ColumnRef) => ColumnRef;
     visit_param_expr(ParamExpr) => Structure;
     visit_var_expr(VarExpr) => Structure;
     visit_bin_expr(BinExpr) => Operators;
@@ -1705,6 +1771,29 @@ pub mod hooks {
                 .into_iter()
                 .map(|(k, r)| (format!("{k:?}"), format!("{r:?}")))
                 .collect(),
+        )
+    }
+
+    // ## m5-t26
+    /// What our walk alone reads in one statement `text` that Strict accepts (no pre-scan, no
+    /// second opinion): its effects and reason codes (`None` when Strict refuses it), on a
+    /// classifier stack.
+    pub fn own_walk_effects(
+        text: &str,
+        ctx: &ClassifyCtx,
+    ) -> Option<(EffectSet, Vec<crate::reason::ReasonCode>)> {
+        crate::classify::on_classifier_stack(
+            || {
+                let p = parse_statement(text, &ctx.dialect, ParseMode::Strict, Limits::STRICT);
+                let top = validate_strict(&p, &ctx.dialect).ok()?;
+                let table = own_table(ctx.dialect.id).ok()?;
+                let root = SyntaxNode::new_root(p.green.clone());
+                let mut acc = Acc::default();
+                let mut walk = OwnWalk::new(ctx, table, top, &mut acc, None);
+                walk_exhaustive(&mut walk, &root);
+                Some((acc.effects, acc.reasons.iter().map(|r| r.code).collect()))
+            },
+            || None,
         )
     }
 

@@ -132,6 +132,51 @@ impl Backend for PgBackend {
     }
 }
 
+// ## m5-t26 (R-M5-6; ADR 0005 `## m5-t26`)
+/// The PostgreSQL backend with our Strict parse as the kind cross-check: `plan_for`'s backend
+/// for PostgreSQL and the PG-wire flavours since the switch. libpg_query stays the authority
+/// (P-04): its report is kept as it is, except that a statement whose kind it read (a statement
+/// table row) and whose kind our Strict parse reads differently is `Unknown` with
+/// `ParserDisagreement` (every profile denies it). A statement our parser cannot read (a
+/// Strict refusal, `UNKNOWN_STMT`, a kind without an own-kinds row) is recorded
+/// (`SafetyReport.own_parser_gap`) and never denied for that (`alg/11` PARSE-01's matrix over
+/// `alg/13` SAFE-02 step 5's "any backend failure", the conflict R-M5-6 names). Agreement
+/// changes nothing. The PG-wire flavours take the same rule (they share PostgreSQL's plan).
+pub(crate) struct PgCrossChecked;
+
+impl Backend for PgCrossChecked {
+    fn analyse(
+        &self,
+        sql: &str,
+        items: &[TextRange],
+        ctx: &ClassifyCtx,
+        lexed: Option<&Lexed>,
+    ) -> Vec<StmtReport> {
+        analyse_inner(sql, items, ctx, lexed, true).0
+    }
+
+    fn analyse_fingerprinted(
+        &self,
+        sql: &str,
+        items: &[TextRange],
+        ctx: &ClassifyCtx,
+        lexed: Option<&Lexed>,
+    ) -> (Vec<StmtReport>, ParsedFingerprint) {
+        let (reports, fp, _) = analyse_inner(sql, items, ctx, lexed, true);
+        (reports, fp)
+    }
+
+    fn analyse_checked(
+        &self,
+        sql: &str,
+        items: &[TextRange],
+        ctx: &ClassifyCtx,
+        lexed: Option<&Lexed>,
+    ) -> (Vec<StmtReport>, ParsedFingerprint, Vec<TextRange>) {
+        analyse_inner(sql, items, ctx, lexed, true)
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The statement table
 
@@ -601,8 +646,21 @@ pub(crate) fn analyse_with_fingerprint(
     ctx: &ClassifyCtx,
     lexed: Option<&Lexed>,
 ) -> (Vec<StmtReport>, ParsedFingerprint) {
+    let (reports, fp, _) = analyse_inner(sql, items, ctx, lexed, false);
+    (reports, fp)
+}
+
+// ## m5-t26: [`analyse_with_fingerprint`], with the R-M5-6 cross-check ([`PgCrossChecked`]) when
+// `cross_check`; the third value is the record of our parser's gaps (empty without it).
+fn analyse_inner(
+    sql: &str,
+    items: &[TextRange],
+    ctx: &ClassifyCtx,
+    lexed: Option<&Lexed>,
+    cross_check: bool,
+) -> (Vec<StmtReport>, ParsedFingerprint, Vec<TextRange>) {
     if items.is_empty() {
-        return (Vec::new(), ParsedFingerprint::NotParsed);
+        return (Vec::new(), ParsedFingerprint::NotParsed, Vec::new());
     }
     let failed = |codes: &[ReasonCode]| -> Vec<StmtReport> {
         items.iter().map(|r| unknown_report(*r, codes)).collect()
@@ -627,8 +685,10 @@ pub(crate) fn analyse_with_fingerprint(
     let fp = ParsedFingerprint::Parsed(if blanked_bom { None } else { fp });
     let parsed = match parsed {
         Ok(t) => t,
-        Err(e) if tree::over_a_limit(&e) => return (failed(&[ReasonCode::TooComplex]), fp),
-        Err(_) => return (failed(&[ReasonCode::ParseError]), fp),
+        Err(e) if tree::over_a_limit(&e) => {
+            return (failed(&[ReasonCode::TooComplex]), fp, Vec::new());
+        }
+        Err(_) => return (failed(&[ReasonCode::ParseError]), fp, Vec::new()),
     };
     let agree = toks
         .as_deref()
@@ -638,10 +698,10 @@ pub(crate) fn analyse_with_fingerprint(
         if ctx.expect == Expect::SingleStatement && parsed.stmts.len() > 1 {
             codes.push(ReasonCode::MultiStatement);
         }
-        return (failed(&codes), fp);
+        return (failed(&codes), fp, Vec::new());
     }
     let Some(table) = table() else {
-        return (failed(&[ReasonCode::EffectsUnknown]), fp);
+        return (failed(&[ReasonCode::EffectsUnknown]), fp, Vec::new());
     };
     let mut doubts = Vec::new();
     if !toks
@@ -662,11 +722,31 @@ pub(crate) fn analyse_with_fingerprint(
     let taints =
         EffectSet::UNKNOWN | EffectSet::ROUTINE_CALL | EffectSet::DDL | EffectSet::DDL_TEMP;
     let mut stale = false;
+    let mut gaps = Vec::new();
     let reports = items
         .iter()
         .zip(&parsed.stmts)
         .map(|(range, raw)| {
-            let (mut r, changes_context) = statement(text, *range, raw, ctx, table, &toks);
+            let (mut r, changes_context, kind_read) =
+                statement(text, *range, raw, ctx, table, &toks);
+            // ## m5-t26 (R-M5-6): our Strict parse of the statement's own bytes against the kind
+            // libpg_query's row gave it (after the backend's refinements). Only a kind
+            // libpg_query read is checked: a statement without a row is `Unknown` already.
+            if cross_check && kind_read {
+                let own_text = text
+                    .get(usize::from(range.start())..usize::from(range.end()))
+                    .unwrap_or("");
+                match super::own::pg_cross_check(own_text, &ctx.dialect, r.kind) {
+                    super::own::PgCheck::Agree => {}
+                    check @ super::own::PgCheck::Disagree { .. } => {
+                        super::own::apply_pg_check(&mut r, check);
+                    }
+                    // R-M5-6 on the whole PG plan, the PG-wire flavours included (`plan_for`
+                    // gives them PostgreSQL's plan); `alg/11` PARSE-01's PG-wire row ("either
+                    // fails") is a controller question (ADR 0005 `## m5-t26`).
+                    super::own::PgCheck::OwnGap => gaps.push(*range),
+                }
+            }
             for code in &doubts {
                 doubt(&mut r, *code);
             }
@@ -677,7 +757,7 @@ pub(crate) fn analyse_with_fingerprint(
             r
         })
         .collect();
-    (reports, fp)
+    (reports, fp, gaps)
 }
 
 /// A report that proves nothing: `Unknown`, `UNKNOWN`, with `codes`.
@@ -833,8 +913,10 @@ pub(crate) fn tokens_agree(
 // ---------------------------------------------------------------------------------------------
 // One statement
 
-/// The report of one raw statement, `range` being our item, and whether running it may change
-/// how later statements must be classified (search_path, lexing modes, role).
+/// The report of one raw statement, `range` being our item, whether running it may change
+/// how later statements must be classified (search_path, lexing modes, role), and (## m5-t26)
+/// whether the report's kind is a statement row's (libpg_query read the statement's kind; the
+/// R-M5-6 cross-check compares only such a kind).
 fn statement(
     sql: &str,
     range: TextRange,
@@ -842,13 +924,18 @@ fn statement(
     ctx: &ClassifyCtx,
     table: &Table,
     toks: &[(TextRange, ScanKind)],
-) -> (StmtReport, bool) {
+) -> (StmtReport, bool, bool) {
     let Some(root) = raw.stmt.as_deref().and_then(g::node_inner) else {
-        return (unknown_report(range, &[ReasonCode::EffectsUnknown]), true);
+        return (
+            unknown_report(range, &[ReasonCode::EffectsUnknown]),
+            true,
+            false,
+        );
     };
     let mut c = Classifier::new(sql, range, ctx, table, toks);
     g::walk(root, &mut c);
     let changes_context = c.changes_context;
+    let kind_read = c.kind.is_some();
     let mut report = c.finish();
     // ## m4-t06-ddl-effects: the catalog effects, read from the same tree after the verdict
     // fields are final (nothing above reads them).
@@ -858,7 +945,7 @@ fn statement(
         report.ddl = named;
         crate::ddl_effects::refresh(&mut report);
     }
-    (report, changes_context)
+    (report, changes_context, kind_read)
 }
 
 /// Context flags of an entered message, undone on `leave`.
@@ -2455,6 +2542,8 @@ pub mod hooks {
             classified_len: u32::try_from(sql.len()).unwrap_or(u32::MAX),
             classified_hash: classified_hash(sql),
             dialect: Some(ctx.dialect.id),
+            // ## m5-t26
+            own_parser_gap: Vec::new(),
         }
     }
 
