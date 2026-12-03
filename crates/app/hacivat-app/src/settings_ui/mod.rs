@@ -1039,7 +1039,9 @@ impl Render for SettingsPage {
         }
         if preview_shown {
             rows_col = rows_col.child(self.more_button(&theme, cx));
-            let preview = self.format.preview_panel(&settings.format, &theme, cx);
+            let preview = self
+                .format
+                .preview_panel(&settings.format, &theme, window, cx);
             // ## m5-t42 fix round 1 (R-M5-91): one row that wraps. The options take at least
             // `OPTIONS_MIN_PX` and grow; the preview keeps its width. When the page holds both,
             // the preview is beside the options (1,440 px with the explorer); else the layout
@@ -1282,6 +1284,13 @@ pub mod fixtures {
     /// Makes every preview asked from now on fail as a panicking job does (`false`: as usual).
     pub fn fail_previews(on: bool, cx: &mut App) {
         cx.set_global(super::formatting::PreviewFault(on));
+    }
+
+    // ## m5-t42 fix round 2 (I3)
+    /// The preview's rows drawn last and the box's width in characters.
+    pub fn format_preview_rows(cx: &App) -> Option<(usize, usize)> {
+        let page = open_page(cx)?;
+        page.read(cx).format.drawn_rows()
     }
 
     /// Whether the preview for the options in effect failed.

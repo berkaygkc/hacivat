@@ -7825,3 +7825,13 @@ The UI is ADR 0007 `## m5-t42`. The engine-facing parts:
   review's P2/P3 as `m5_t42_alias_tables_round_trip_over_a_standard_table_and_odd_keys`.
 - **The preview's runner** gained `PreviewRunner::run(job)` (the test hook's panicking job goes
   through it; a panic cancels the answer: `the_runner_answers_off_the_calling_thread`).
+
+## m5-t42-fr2 — review fix round 2 (supersedes the m5-t42-fr1 points named below)
+
+- **M9.** `is_format_char` is pinned at Unicode 15.1's 170 `Cf` code points
+  (`m5_t42_the_format_character_table_is_unicode_15_1`: a Unicode bump that adds some fails
+  there). `AliasTable::new` and `AliasWord::new` also refuse the default-ignorable characters
+  outside `Cf` that draw nothing (`is_invisible_char`: U+034F, U+FE00–FE0F, U+115F, U+1160,
+  U+3164, U+FFA0, U+2800; 22 code points); `AliasWord` needed it because the Hangul fillers are
+  letters to Unicode. Test `m5_t42_invisible_characters_are_refused_in_table_names_and_aliases`.
+- The preview's wrapping is ADR 0007 `## m5-t42-fr2` (I3).

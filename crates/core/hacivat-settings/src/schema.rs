@@ -528,9 +528,9 @@ impl AliasTable {
         let ok = !text.is_empty()
             && text.len() <= Self::MAX_BYTES
             && text.trim() == text
-            && !text
-                .chars()
-                .any(|c| c.is_control() || is_format_char(c) || c == '=' || c == ',')
+            && !text.chars().any(|c| {
+                c.is_control() || is_format_char(c) || is_invisible_char(c) || c == '=' || c == ','
+            })
             && text.split('.').all(|part| !part.is_empty());
         ok.then(|| Self(text.to_owned()))
     }
@@ -571,6 +571,18 @@ pub fn is_format_char(c: char) -> bool {
     )
 }
 
+// ## m5-t42 fix round 2 (M9)
+/// Whether `c` is one of the default-ignorable characters outside `Cf` that draw nothing
+/// (U+034F combining grapheme joiner, the variation selectors U+FE00–FE0F, the Hangul fillers
+/// U+115F, U+1160, U+3164, U+FFA0, and U+2800 braille blank): a name holding one reads like
+/// one without it.
+pub fn is_invisible_char(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x034F | 0xFE00..=0xFE0F | 0x115F | 0x1160 | 0x3164 | 0xFFA0 | 0x2800
+    )
+}
+
 /// A `completion.custom_aliases` value: one bare word, 1 to [`AliasWord::MAX_BYTES`] bytes, a
 /// letter or `_` first, then letters, digits, `_` or `$`. Whether the dialect reads it as one
 /// word (and whether it is a keyword or taken) is checked again where it is inserted
@@ -581,13 +593,15 @@ pub struct AliasWord(String);
 impl AliasWord {
     pub const MAX_BYTES: usize = 64;
 
-    /// `text` when it is a valid alias.
+    /// `text` when it is a valid alias. ## m5-t42 fix round 2 (M9): never an invisible letter
+    /// (the Hangul fillers are letters to Unicode).
     pub fn new(text: &str) -> Option<Self> {
         let mut chars = text.chars();
         let first = chars.next()?;
         let ok = text.len() <= Self::MAX_BYTES
             && (first.is_alphabetic() || first == '_')
-            && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$');
+            && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+            && !text.chars().any(is_invisible_char);
         ok.then(|| Self(text.to_owned()))
     }
 

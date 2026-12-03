@@ -24,8 +24,8 @@ use super::rows::{self, Choice, ChoiceLabel};
 use crate::l10n_global::text_fn;
 
 /// A Select row's width: its longest label (Turkish "Anahtar sözcükler gibi") without
-/// truncation, inside the 960 px control column.
-const SELECT_PX: f32 = 200.0;
+/// truncation, inside the 960 px control column (## m5-t42 fix round 2: 200 px ellipsized it).
+const SELECT_PX: f32 = 236.0;
 
 /// Whether row `key`'s choices are a Select.
 pub fn is_select(key: &str) -> bool {

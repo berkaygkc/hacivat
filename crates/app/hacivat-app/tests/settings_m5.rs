@@ -476,6 +476,11 @@ fn formatter_preview_updates_on_option_change(cx: &mut TestAppContext) {
         drawn(vcx).iter().any(|t| t == "SELECT"),
         "the preview is drawn"
     );
+    // Fix round 2 (I3): the gutter numbers the formatter's lines, each once, in order.
+    assert_eq!(
+        preview_numbers(vcx),
+        (1..=upper.lines().count()).collect::<Vec<_>>()
+    );
     assert_eq!(
         label_with_id(vcx, "settings-fmt-preview-title").as_deref(),
         Some("Preview")
@@ -564,6 +569,49 @@ fn formatter_preview_updates_on_option_change(cx: &mut TestAppContext) {
     });
     // The rows kept their places in the list (the list may have scrolled to reach a row).
     assert_eq!(rows_layout(vcx), layout_before, "no option moved");
+}
+
+/// The line numbers the preview's gutter draws, in order (continuation rows draw none).
+fn preview_numbers(vcx: &VisualTestContext) -> Vec<usize> {
+    full_frame(vcx)
+        .into_iter()
+        .filter(|r| r.path.contains("settings-fmt-preview-number"))
+        .filter_map(|r| strip(&r.text).parse().ok())
+        .collect()
+}
+
+/// Fix round 2 (I3, R-M5-91 amended): at the 960 px minimum the preview's long lines go on in
+/// unnumbered continuation rows: there are more rows than numbers, and the numbers are still
+/// exactly the formatter's lines.
+#[gpui::test]
+fn the_preview_numbers_only_the_formatters_lines(cx: &mut TestAppContext) {
+    let (vcx, _) = settings_tab(cx, "en");
+    vcx.simulate_resize(gpui::size(gpui::px(960.0), gpui::px(600.0)));
+    vcx.run_until_parked();
+    vcx.cx
+        .update(|cx| settings_fixtures::show_section(Section::Formatting, cx));
+    wait_until(vcx, "the preview", |vcx| {
+        vcx.cx.read(settings_fixtures::format_preview).is_some()
+    });
+    let text = vcx.cx.read(settings_fixtures::format_preview).unwrap();
+    redraw_full(vcx);
+    let lines = text.lines().count();
+    assert_eq!(preview_numbers(vcx), (1..=lines).collect::<Vec<_>>());
+    // The rows drawn and the box's budget in characters (the test platform's font metrics are
+    // not the real ones, so the budget is read, not assumed).
+    let (rows, budget) = vcx
+        .cx
+        .read(settings_fixtures::format_preview_rows)
+        .expect("the rows");
+    let longest = text.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+    if longest > budget {
+        assert!(
+            rows > lines,
+            "{rows} rows for {lines} lines, budget {budget}"
+        );
+    } else {
+        assert_eq!(rows, lines, "budget {budget}");
+    }
 }
 
 /// Where the Formatting rows sit relative to the first one (scrolling moves them all alike).
@@ -886,13 +934,68 @@ fn check_m5_pages_fit_960(cx: &mut TestAppContext, lang: &str) {
                 over.push(format!("{section:?} {name} ends at {:?}", b.right()));
             }
         }
-        for (path, text) in cut_texts(vcx) {
-            if !baseline.iter().any(|(p, t)| *p == path && *t == text) {
-                over.push(format!("{section:?} cut text {text:?} at {path}"));
+        // Fix round 2 (M8): a text scrolled out of view is never "cut", so the page is scrolled
+        // through from its top, and every text it draws must have been in view once.
+        let page_text = |r: &hacivat_ui::text::RenderedText| {
+            r.path.contains("settings_ui")
+                || r.path.contains("hacivat-ui/src/segmented.rs")
+                || r.path.contains("hacivat-ui/src/select.rs")
+        };
+        let key = |r: &hacivat_ui::text::RenderedText| (r.path.to_string(), strip(&r.text));
+        let mut all = std::collections::BTreeSet::new();
+        let mut shown = std::collections::BTreeSet::new();
+        scroll_page(vcx, gpui::px(100_000.0));
+        let probe = format!("settings-row-{}", keys_of(section)[0]);
+        for _ in 0..60 {
+            for r in full_frame(vcx) {
+                if page_text(&r) {
+                    all.insert(key(&r));
+                    if r.visible {
+                        shown.insert(key(&r));
+                    }
+                }
+                let cut = r.visible && (r.clipped || r.truncated || r.outside_card);
+                if cut && !baseline.contains(&key(&r)) {
+                    over.push(format!("{section:?} cut text {:?} at {}", r.text, r.path));
+                }
+            }
+            let before = bounds(vcx, &probe).map(|b| b.top());
+            let page = bounds(vcx, "settings-page").expect("the page");
+            let step = ((page.size.height - gpui::px(64.0)) / 2.0).max(gpui::px(16.0));
+            scroll_page(vcx, -step);
+            if bounds(vcx, &probe).map(|b| b.top()) == before {
+                break;
             }
         }
+        let missed: Vec<_> = all.difference(&shown).collect();
+        assert!(
+            missed.is_empty(),
+            "{lang} {section:?}: never in view: {missed:#?}"
+        );
+        assert!(all.len() > 10, "{lang} {section:?}: {} texts", all.len());
+        over.dedup();
     }
     assert!(over.is_empty(), "{lang}: {over:#?}");
+}
+
+/// The keys of `section`'s rows, in page order.
+fn keys_of(section: Section) -> Vec<&'static str> {
+    settings_rows()
+        .iter()
+        .filter(|r| rows::row_section(r.key) == Some(section))
+        .map(|r| r.key)
+        .collect()
+}
+
+/// A wheel of `dy` over the settings rows (positive: towards the top).
+fn scroll_page(vcx: &mut VisualTestContext, dy: gpui::Pixels) {
+    let page = bounds(vcx, "settings-page").expect("the page");
+    vcx.simulate_event(gpui::ScrollEvent {
+        position: gpui::point(page.center().x, page.bottom() - gpui::px(8.0)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.0), dy)),
+        ..Default::default()
+    });
+    redraw_full(vcx);
 }
 
 /// At the 960 × 600 minimum in Turkish (the longest shipped language) every M5 control and

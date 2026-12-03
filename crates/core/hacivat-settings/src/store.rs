@@ -1854,4 +1854,39 @@ mod tests {
         assert_eq!(o.settings, new, "{t}");
         assert_eq!(CustomAliases::parse(&a.to_text()), Ok(a));
     }
+
+    // ## m5-t42 fix round 2 (M9)
+    /// The hand-listed `Cf` table holds Unicode 15.1's 170 format characters: a Unicode bump that
+    /// adds some fails here, so the list is looked at again.
+    #[test]
+    fn m5_t42_the_format_character_table_is_unicode_15_1() {
+        let n = (0..=0x10FFFFu32)
+            .filter_map(char::from_u32)
+            .filter(|c| crate::schema::is_format_char(*c))
+            .count();
+        assert_eq!(n, 170);
+    }
+
+    // ## m5-t42 fix round 2 (M9)
+    #[test]
+    fn m5_t42_invisible_characters_are_refused_in_table_names_and_aliases() {
+        use crate::schema::{AliasTable, AliasWord, is_invisible_char};
+        let invisible = [
+            '\u{034f}', '\u{fe00}', '\u{fe0f}', '\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}',
+            '\u{2800}',
+        ];
+        let n = (0..=0x10FFFFu32)
+            .filter_map(char::from_u32)
+            .filter(|c| is_invisible_char(*c))
+            .count();
+        assert_eq!(n, 22);
+        for c in invisible {
+            assert!(is_invisible_char(c), "{c:?}");
+            assert_eq!(AliasTable::new(&format!("a{c}b")), None, "{c:?}");
+            assert_eq!(AliasWord::new(&format!("a{c}")), None, "{c:?}");
+        }
+        // A Hangul filler is a letter to Unicode: refused even first.
+        assert_eq!(AliasWord::new("\u{3164}"), None);
+        assert!(AliasWord::new("ab").is_some());
+    }
 }

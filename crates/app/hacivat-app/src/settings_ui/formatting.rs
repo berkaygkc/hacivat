@@ -32,7 +32,7 @@ use hacivat_ui::text::{Label, TextSource, paragraph};
 use hacivat_ui_core::gpui_surface::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
-    Subscription, Task, Window, div, px,
+    Subscription, Task, TextRun, Window, div, px,
 };
 use hacivat_ui_core::theme::Theme;
 use sql_fmt::{FormatOptions, Indent, KeywordCase};
@@ -375,6 +375,10 @@ pub struct FormatControls {
     /// preview is unavailable.
     failed: Option<FormatSettings>,
     pending: Option<Task<()>>,
+    /// ## m5-t42 fix round 2 (I3): the preview font's advance, by font size.
+    advance: std::cell::Cell<Option<(u32, f32)>>,
+    /// The rows the preview drew last and its budget in characters (tests read them).
+    drawn: std::cell::Cell<Option<(usize, usize)>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -406,6 +410,8 @@ impl FormatControls {
             asked: None,
             failed: None,
             pending: None,
+            advance: std::cell::Cell::new(None),
+            drawn: std::cell::Cell::new(None),
             _subscriptions: vec![events, blur],
         }
     }
@@ -418,6 +424,38 @@ impl FormatControls {
     /// Whether the preview for the options in effect failed.
     pub fn preview_failed(&self) -> bool {
         self.failed.is_some()
+    }
+
+    // ## m5-t42 fix round 2 (I3)
+    /// The rows the preview drew last and the box's width in characters.
+    pub fn drawn_rows(&self) -> Option<(usize, usize)> {
+        self.drawn.get()
+    }
+
+    /// The preview font's advance (one `0` of 64), measured once per size, as the editor does.
+    fn advance(&self, window: &Window, style: &hacivat_ui_core::theme::TypeStyle) -> f32 {
+        let bits = style.size_px.to_bits();
+        if let Some((at, adv)) = self.advance.get()
+            && at == bits
+        {
+            return adv;
+        }
+        let probe = "0".repeat(64);
+        let run = TextRun {
+            len: probe.len(),
+            font: hacivat_ui_core::fonts::font_for(style),
+            color: Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let width = window
+            .text_system()
+            .shape_line(probe.into(), px(style.size_px), &[run], None)
+            .width();
+        let adv = (f32::from(width) / 64.0).max(1.0);
+        self.advance.set(Some((bits, adv)));
+        adv
     }
 
     fn saved_width(cx: &App) -> u16 {
@@ -601,6 +639,7 @@ impl FormatControls {
         &self,
         format: &FormatSettings,
         theme: &Theme,
+        window: &Window,
         cx: &App,
     ) -> AnyElement {
         let t = theme.tokens;
@@ -628,22 +667,53 @@ impl FormatControls {
                 }
                 .to_hsla()
             };
+            // ## m5-t42 fix round 2 (I3, R-M5-91 amended): rows cut at the box's character
+            // budget, measured with the real font; the formatter's own lines are numbered in a
+            // gutter, a continuation row has no number and starts one step past its line's
+            // indent (the editor's soft-wrap convention).
+            let adv = self.advance(window, &mono);
+            let lines = p.text.lines().count().max(1);
+            let gutter_cols = lines.to_string().len().max(2) as f32;
+            let gutter_px = gutter_cols * adv + t.spacing.md;
+            let inner = PREVIEW_PX - 2.0 * t.spacing.xl - 2.0 * t.spacing.md - 2.0;
+            let budget = ((inner - gutter_px) / adv).floor().max(8.0) as usize;
             let mut piece = 0usize;
-            for (n, line) in preview_lines(p).into_iter().enumerate() {
-                let mut row = div()
+            let rows = preview_rows(p, budget);
+            self.drawn.set(Some((rows.len(), budget)));
+            for (i, row) in rows.into_iter().enumerate() {
+                let gutter = div()
+                    .flex_none()
+                    .w(px(gutter_px))
+                    .pr(px(t.spacing.md))
                     .flex()
                     .flex_row()
-                    .flex_wrap()
-                    .w_full()
-                    .min_h(px(mono.line_height));
-                for (text, class) in line {
-                    row = row.child(
-                        Label::new(text, TextSource::Data, mono, ink(class))
+                    .justify_end()
+                    .children(row.number.map(|n| {
+                        Label::new(
+                            SharedString::from(n.to_string()),
+                            TextSource::Data,
+                            mono,
+                            c.text_3.to_hsla(),
+                        )
+                        .id(("settings-fmt-preview-number", n))
+                    }));
+                let mut text = div().flex().flex_row().whitespace_nowrap();
+                for (piece_text, class) in row.pieces {
+                    text = text.child(
+                        Label::new(piece_text, TextSource::Data, mono, ink(class))
                             .id(("settings-fmt-preview-piece", piece)),
                     );
                     piece += 1;
                 }
-                code = code.child(row.id(("settings-fmt-preview-line", n)));
+                code = code.child(
+                    div()
+                        .id(("settings-fmt-preview-row", i))
+                        .flex()
+                        .flex_row()
+                        .h(px(mono.line_height))
+                        .child(gutter)
+                        .child(text),
+                );
             }
         } else if self.failed.is_some() {
             code = code.child(
@@ -735,6 +805,78 @@ fn preview_lines(p: &Preview) -> Vec<Vec<(SharedString, PreviewClass)>> {
     lines
 }
 
+// ## m5-t42 fix round 2 (I3, R-M5-91 amended)
+/// How far past its line's indent a continuation row starts (columns).
+pub const CONTINUATION_STEP: usize = 4;
+
+/// One drawn row of the preview: the formatter's line number on its line's first row (`None`
+/// on a continuation row), and its pieces (a continuation's first piece is its indent).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewRow {
+    pub number: Option<usize>,
+    pub pieces: Vec<(SharedString, PreviewClass)>,
+}
+
+/// The preview's rows in a box `budget` characters wide: each of the formatter's lines is one
+/// numbered row, and where it is longer than the box it goes on in unnumbered continuation rows,
+/// cut at a word (a word longer than a row at a character), each starting `CONTINUATION_STEP`
+/// columns past the line's indent (at most half the box). Nothing is cut off.
+pub fn preview_rows(p: &Preview, budget: usize) -> Vec<PreviewRow> {
+    let budget = budget.max(8);
+    let mut out = Vec::new();
+    for (n, line) in preview_lines(p).into_iter().enumerate() {
+        let lead = leading_blanks(&line);
+        let cont = (lead + CONTINUATION_STEP).min(budget / 2);
+        let mut row = PreviewRow {
+            number: Some(n + 1),
+            pieces: Vec::new(),
+        };
+        let (mut cols, mut has_word) = (0usize, false);
+        for (text, class) in line {
+            let mut rest = text.to_string();
+            while !rest.is_empty() {
+                let shown = rest.trim_end_matches(' ').chars().count();
+                if cols + shown <= budget {
+                    cols += rest.chars().count();
+                    has_word |= shown > 0;
+                    row.pieces.push((SharedString::from(rest), class));
+                    break;
+                }
+                if has_word {
+                    let next = PreviewRow {
+                        number: None,
+                        pieces: vec![(SharedString::from(" ".repeat(cont)), PreviewClass::Plain)],
+                    };
+                    out.push(std::mem::replace(&mut row, next));
+                    (cols, has_word) = (cont, false);
+                    continue;
+                }
+                // A word wider than a whole row: cut at the row's end, the rest goes on below.
+                let room = budget.saturating_sub(cols).max(1);
+                let head: String = rest.chars().take(room).collect();
+                rest = rest.chars().skip(room).collect();
+                row.pieces.push((SharedString::from(head), class));
+                (cols, has_word) = (cols + room, true);
+            }
+        }
+        out.push(row);
+    }
+    out
+}
+
+/// The blanks a line starts with (columns).
+fn leading_blanks(line: &[(SharedString, PreviewClass)]) -> usize {
+    let mut n = 0;
+    for (text, _) in line {
+        let blanks = text.chars().take_while(|c| *c == ' ').count();
+        n += blanks;
+        if blanks < text.chars().count() {
+            break;
+        }
+    }
+    n
+}
+
 /// `text` cut after each run of blanks (a leading indent stays one piece): `"  a b  c"` →
 /// `"  "`, `"a "`, `"b  "`, `"c"`.
 fn words(text: &str) -> Vec<&str> {
@@ -765,5 +907,79 @@ pub(super) fn more_label(more: bool, cx: &App) -> SharedString {
             "hv-settings-fmt-more",
             vec![("n", ArgValue::Count(ADVANCED.len() as u64))],
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain(text: &str) -> Preview {
+        Preview {
+            text: text.to_owned(),
+            spans: vec![(0..text.len(), PreviewClass::Plain)],
+            skipped: 0,
+        }
+    }
+
+    fn row_text(r: &PreviewRow) -> String {
+        r.pieces.iter().map(|(t, _)| t.to_string()).collect()
+    }
+
+    /// I3: a line longer than the box is one numbered row and unnumbered continuations, each
+    /// one step past the line's indent; nothing is lost.
+    #[test]
+    fn a_long_line_is_one_numbered_row_and_indented_continuations() {
+        let line = "    AND o.created_at > now() - INTERVAL '30 days' AND c.city = 'Izmir'";
+        let rows = preview_rows(&plain(line), 30);
+        assert!(rows.len() >= 3, "{rows:?}");
+        assert_eq!(rows[0].number, Some(1));
+        assert!(rows[1..].iter().all(|r| r.number.is_none()), "{rows:?}");
+        for r in &rows[1..] {
+            assert!(row_text(r).starts_with(&" ".repeat(8)), "{:?}", row_text(r));
+        }
+        for r in &rows {
+            assert!(
+                row_text(r).trim_end().chars().count() <= 30,
+                "{:?}",
+                row_text(r)
+            );
+        }
+        let words: Vec<String> = rows
+            .iter()
+            .flat_map(|r| {
+                row_text(r)
+                    .split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(
+            words.join(" "),
+            line.split_whitespace().collect::<Vec<_>>().join(" ")
+        );
+    }
+
+    /// I3: the formatter's line breaks are numbered rows, never continuations.
+    #[test]
+    fn two_real_lines_are_two_numbered_rows() {
+        let rows = preview_rows(&plain("SELECT a,\n    b\nFROM t;"), 40);
+        let numbers: Vec<Option<usize>> = rows.iter().map(|r| r.number).collect();
+        assert_eq!(numbers, [Some(1), Some(2), Some(3)]);
+        assert_eq!(row_text(&rows[1]), "    b");
+    }
+
+    /// A word wider than the box is cut at a character, never dropped.
+    #[test]
+    fn a_word_wider_than_the_box_goes_on_below() {
+        let word = "x".repeat(25);
+        let rows = preview_rows(&plain(&word), 10);
+        assert_eq!(rows[0].number, Some(1));
+        let all: String = rows
+            .iter()
+            .map(row_text)
+            .collect::<String>()
+            .replace(' ', "");
+        assert_eq!(all, word);
     }
 }

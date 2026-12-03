@@ -3481,3 +3481,34 @@ lines; `hacivat-sql-editor/src/{preview,service}.rs`.)
   before the write.
 - **Test note.** The preview answers from a thread of its own, so the tests' settings shell
   allows parking (as `wait_until` does).
+
+## m5-t42-fr2 — review fix round 2 (supersedes the m5-t42-fr1 points named below)
+
+- **I3, R-M5-91 amended: continuation rows look different from the formatter's lines**
+  (supersedes `## m5-t42-fr1`'s "one word per label in a wrapping row"). The preview keeps
+  wrapping (a sideways scroller fails `cut_by_clip`), but wraps itself, as the editor's soft
+  wrap does:
+  - a gutter numbers the formatter's own lines; a continuation row has no number;
+  - a continuation row starts `CONTINUATION_STEP` (4) columns past its line's indent (at most
+    half the box);
+  - rows are cut at a word against the box's budget in characters (a word wider than a row at
+    a character); nothing is cut off (`formatting::preview_rows`, pure).
+  - **Real metrics.** The budget is measured, not assumed: the preview font's advance (64 `0`s
+    shaped once per size, as the editor's `layout_cache` does) against the box's inner width
+    (the 392 px panel less its 12 px sides, the box's 8 px padding and border) less the gutter
+    (two digits and 8 px). With Fragment Mono at 11.5 px (about 6.9 px a character) that is
+    about 47 characters, so at the Default width (100) the WHERE line of the sample (69
+    characters) is row 7 and one continuation row; widths above about 47 are previewed through
+    continuation rows, each still on its own numbered line.
+  - Tests: `preview_rows` unit tests (`a_long_line_is_one_numbered_row_and_indented_continuations`
+    at a 30-character budget, `two_real_lines_are_two_numbered_rows`,
+    `a_word_wider_than_the_box_goes_on_below`) build on a known budget; the app's
+    `the_preview_numbers_only_the_formatters_lines` (960 px) and the formatter test check that
+    the gutter numbers are exactly 1..=the formatter's lines, and, reading the budget the frame
+    used (the test platform's metrics are not real), that rows exceed lines exactly when a line
+    is longer than the budget.
+- **M8, every text checked.** `the_m5_pages_fit_960x600_in_{tr,en}` scrolls each M5 page from
+  its top to its bottom in half-page steps and checks every frame; every text the page draws
+  (the page's own, its Segmented and Select labels) must have been in view once, and none may
+  be cut, ellipsized or out of its card. It found one more: the literal case Select ellipsized
+  "Anahtar sözcükler gibi" at 200 px; the Select rows are 236 px now.
