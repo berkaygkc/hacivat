@@ -200,14 +200,19 @@ pub(crate) fn update_children(p: &mut Parser<'_>) {
     p.bump(); // UPDATE
     p.eat_kw(kw::LOW_PRIORITY);
     p.eat_kw(kw::IGNORE);
-    let single = from_items(p);
+    from_items(p);
     if p.expect_kw(kw::SET) {
         set_items(p);
     }
     if p.at_kw(kw::WHERE) {
         expr_clause(p, K::WHERE_CLAUSE);
     }
-    order_limit(p, single);
+    // ## m5-t16c: the servers read `ORDER BY` and `LIMIT` after a multi-table UPDATE and refuse
+    // them after the parse ("Incorrect usage of UPDATE and ORDER BY|LIMIT"; MySQL 8.0/8.4
+    // answered 1146 and MariaDB 10.6/10.11/11.4 1792 first in Task 20's differential, CI run
+    // 46968950308): read here as on a single-table UPDATE. A multi-table DELETE has no such
+    // place in the servers' grammar (still an error).
+    order_limit(p, true);
 }
 
 /// `ORDER BY …` and `LIMIT n` of a single-table UPDATE or DELETE (errors on a multi-table one:

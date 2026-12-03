@@ -1264,39 +1264,24 @@ fn engine_gate(runs: &[TargetRun], engine: DbmsKind) {
     assert!(fails.is_empty(), "{}", fails.join("\n\n"));
 }
 
-/// R-M5-81: the MySQL-family rate gate (≥ 980 per mille) stays; Task 16c closes the gap. Until
-/// then these two run only at the M5 gate: `--ignored` alone (every Docker run) does not reach
-/// them, they also need `HACIVAT_M5_GATE=1`. Their security half runs in every Docker run
-/// anyway: the dangerous bucket and the unexplained rows in
-/// `the_dangerous_bucket_is_empty_on_every_server`, the listings in
-/// `disagreement_listings_are_pinned`.
-fn m5_gate_only(test: &str) -> bool {
-    if std::env::var("HACIVAT_M5_GATE").as_deref() == Ok("1") {
-        return false;
-    }
-    fact!("HV-FACT m5-t20 test={test} skipped (R-M5-81: the M5 gate sets HACIVAT_M5_GATE=1)");
-    true
-}
+// ## m5-t16c (R-M5-81 closed): the MySQL-family rate gate (≥ 980 per mille) runs in every
+// Docker run again (`docker-full`), as the other Docker tests here: Task 16c's grammar brings
+// every MySQL and MariaDB line over it (ADR 0010 `## m5-t16c`). The security half stays in
+// `the_dangerous_bucket_is_empty_on_every_server` and `disagreement_listings_are_pinned`.
 
 #[tokio::test]
-#[ignore = "M5 gate: re-enabled by T16c (R-M5-81)"]
+#[ignore = "docker"]
 async fn mysql_parse_agrees_with_the_server() {
-    if m5_gate_only("mysql_parse_agrees_with_the_server")
-        || !docker_enabled()
-        || skipped("mysql_parse_agrees_with_the_server")
-    {
+    if !docker_enabled() || skipped("mysql_parse_agrees_with_the_server") {
         return;
     }
     engine_gate(mysql_runs().await, DbmsKind::MySql);
 }
 
 #[tokio::test]
-#[ignore = "M5 gate: re-enabled by T16c (R-M5-81)"]
+#[ignore = "docker"]
 async fn mariadb_parse_agrees_with_the_server() {
-    if m5_gate_only("mariadb_parse_agrees_with_the_server")
-        || !docker_enabled()
-        || skipped("mariadb_parse_agrees_with_the_server")
-    {
+    if !docker_enabled() || skipped("mariadb_parse_agrees_with_the_server") {
         return;
     }
     engine_gate(mysql_runs().await, DbmsKind::MariaDb);

@@ -324,14 +324,18 @@ fn json_table_version_gate() {
 /// ER_JSON_TABLE_ALIAS_REQUIRED), and takes no column list.
 #[test]
 fn json_table_alias_is_required() {
+    // ## m5-t16c (named exception; server evidence, Task 20's differential, CI run 46968950308):
+    // the required alias is a check after the parse (MySQL 3667, MariaDB 4177 after reading the
+    // whole statement), so the grammar reads a table function without one; a column list on the
+    // alias stays an error.
     for text in [
         "SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$'))",
         "SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$')) WHERE v = 1",
         "SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$')) JOIN t ON TRUE",
-        "SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$')) AS jt (x)",
     ] {
-        rejects(text);
+        accepts(text, S::Select);
     }
+    rejects("SELECT * FROM JSON_TABLE('[1]', '$' COLUMNS (v INT PATH '$')) AS jt (x)");
 }
 
 /// A deterministic grammar-aware fuzz over JSON_TABLE's pieces (a fixed-seed xorshift;
@@ -389,9 +393,12 @@ fn fuzzed_json_tables_keep_strict_honest() {
         (" ERROR ON ERROR", true),
         (" DEFAULT 'x' ON EMPTY", true),
         (" NULL ON EMPTY DEFAULT 'y' ON ERROR", true),
-        (" DEFAULT 1 ON ERROR", false),
+        // ## m5-t16c: either order reads on both servers, and so does a whole-number default
+        // (Task 20's differential).
+        (" NULL ON ERROR NULL ON EMPTY", true),
+        (" DEFAULT 1 ON ERROR", true),
+        (" DEFAULT -1 ON ERROR", false),
         (" DEFAULT (SELECT 1) ON EMPTY", false),
-        (" NULL ON ERROR NULL ON EMPTY", false),
         (" ON EMPTY", false),
         (" NULL ON EMPTY;", false),
         (" /*!, b INT PATH '$' */", false),
@@ -404,7 +411,8 @@ fn fuzzed_json_tables_keep_strict_honest() {
         (" jt", true),
         (" AS jt WHERE v IN (SELECT 1)", true),
         (" AS jt JOIN u ON TRUE", true),
-        ("", false),
+        // ## m5-t16c: the alias is checked after the parse (see `json_table_alias_is_required`).
+        ("", true),
         (" AS jt (a)", false),
         (" AS jt; DROP TABLE t", false),
         (" AS 'jt'", false),
@@ -450,9 +458,10 @@ fn fuzzed_json_tables_keep_strict_honest() {
                 1 => {
                     let ty = rng.pick(TYPES, &mut valid);
                     let path = rng.pick(PATHS, &mut valid);
-                    // No response after EXISTS PATH.
+                    // No response after EXISTS PATH on MariaDB; ## m5-t16c: MySQL reads one
+                    // (Task 20's differential, CI run 46968950308).
                     let resp = rng.pick(&RESPONSES[..3], &mut valid);
-                    valid &= resp.is_empty();
+                    valid &= resp.is_empty() || !mariadb_ctx;
                     format!("e {ty} EXISTS PATH {path}{resp}")
                 }
                 2 if d < 2 => {

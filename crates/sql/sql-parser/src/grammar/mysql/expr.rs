@@ -149,10 +149,23 @@ fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
             "LOCALTIME",
             "LOCALTIMESTAMP",
             "CURRENT_USER",
+            // ## m5-t16c: the UTC niladics (`SELECT UTC_DATE` reads on every MySQL and MariaDB
+            // line of Task 20's differential, CI run 46968950308).
+            "UTC_DATE",
+            "UTC_TIME",
+            "UTC_TIMESTAMP",
         ]
         .iter()
         .any(|s| is(s))
     {
+        let m = p.start();
+        p.bump();
+        return Some(m.complete(p, K::LITERAL));
+    }
+    // ## m5-t16c: MariaDB's `CURRENT_ROLE` (no brackets), the session's role as `CURRENT_USER` is
+    // its account (10.6, 10.11 and 11.4 read `SELECT current_role FROM t` in Task 20's
+    // differential, CI run 46968950308); `CURRENT_ROLE()` stays a call.
+    if !call_follows && is_mariadb(p) && is("CURRENT_ROLE") {
         let m = p.start();
         p.bump();
         return Some(m.complete(p, K::LITERAL));
@@ -190,6 +203,17 @@ fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         if is("POSITION") {
             return Some(special_form(p));
         }
+        // ## m5-t16c: `WEIGHT_STRING(s AS CHAR(n))` (both servers read it: Task 20's
+        // differential, CI run 46968950308); without `AS` it stays a plain call.
+        if is("WEIGHT_STRING") && paren_holds_word(p, kw::AS) {
+            return Some(special_form(p));
+        }
+        // ## m5-t16c: `SUBSTR(s FROM n [FOR m])` and `MID(…)` are `SUBSTRING`'s synonyms (both
+        // servers read the `FROM` form: Task 20's differential, CI run 46968950308); with commas
+        // they stay plain calls.
+        if (is("SUBSTR") || is("MID")) && paren_holds_word(p, kw::FROM) {
+            return Some(special_form(p));
+        }
     }
     // MariaDB `NEXT VALUE FOR s`, `PREVIOUS VALUE FOR s` (they advance or read a sequence).
     if is_mariadb(p)
@@ -208,6 +232,12 @@ fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     // join, clause or statement word before `(` or an operator word, unless MySQL has a function
     // of that name (`IF(…)`, `LEFT(…)`, `VALUES(col)`, `MOD(a, b)`).
     let callable = call_follows && callable_reserved(p, w);
+    // ## m5-t16c: words the shared stop sets hold that the server does not reserve are column
+    // names where an expression starts (`SELECT offset FROM t`, `SELECT member FROM t`; Task
+    // 20's differential, CI run 46968950308).
+    if !call_follows && unreserved_name_word(p, 0) {
+        return Some(name_or_call(p));
+    }
     if let Some(k) = p.nth_kw(0)
         && (EXPR_KWS.contains(k)
             || (ALIAS_STOP.contains(k) && !callable)
@@ -219,6 +249,27 @@ fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         return None;
     }
     Some(name_or_call(p))
+}
+
+/// ## m5-t16c: whether the word `n` ahead is one of the shared stop sets' words that the
+/// server does not reserve and that reads as a name (server evidence, Task 20's differential, CI
+/// run 46968950308): `OFFSET` and `RETURNING` on MySQL (MariaDB reserves both), `WINDOW` on
+/// MariaDB (MySQL 8 reserves it), `MEMBER` on both when no `OF` follows (`MEMBER OF` is the
+/// operator).
+pub(crate) fn unreserved_name_word(p: &Parser<'_>, n: usize) -> bool {
+    if p.nth(n) != K::WORD || super::nth_reserved(p, n) {
+        return false;
+    }
+    let w = p.nth_text(n);
+    let is = |s: &str| w.eq_ignore_ascii_case(s);
+    if is("MEMBER") {
+        return !nth_word(p, n + 1, "OF");
+    }
+    if is_mariadb(p) {
+        is("WINDOW")
+    } else {
+        is("OFFSET") || is("RETURNING")
+    }
 }
 
 /// MySQL/MariaDB functions whose names the server reserves (the manual's keyword list and
@@ -370,6 +421,7 @@ fn name_or_call(p: &mut Parser<'_>) -> CompletedMarker {
         }
         qualified_name(p, 2, check);
         arg_list(p, &fname);
+        window_modifiers(p, &fname);
         if p.at_kw(kw::OVER) {
             if !(listed(AGGREGATES, &fname) || listed(WINDOW_FUNCTIONS, &fname)) {
                 p.error(E::UnexpectedToken);
@@ -557,7 +609,7 @@ fn special_form(p: &mut Parser<'_>) -> CompletedMarker {
                     a.abandon(p);
                 }
             }
-            "SUBSTRING" => {
+            "SUBSTRING" | "SUBSTR" | "MID" => {
                 {
                     let a = arg(p);
                     arg_expr(p, a);
@@ -611,6 +663,20 @@ fn special_form(p: &mut Parser<'_>) -> CompletedMarker {
                     }
                 }
             }
+            "WEIGHT_STRING" => {
+                // ## m5-t16c: `WEIGHT_STRING(s AS CHAR(n) | AS BINARY(n))`.
+                {
+                    let a = arg(p);
+                    arg_expr(p, a);
+                }
+                let a = arg(p);
+                p.bump(); // AS
+                if !(p.at_kw(kw::CHAR) || p.at_kw(kw::BINARY)) || p.nth(1) != K::L_PAREN {
+                    p.error(E::UnexpectedToken);
+                }
+                cast_type(p);
+                a.complete(p, K::SPECIAL_FORM_ARG);
+            }
             _ => {
                 // POSITION(a IN b)
                 let a = arg(p);
@@ -627,6 +693,82 @@ fn special_form(p: &mut Parser<'_>) -> CompletedMarker {
         expect_r_paren(p);
     });
     m.complete(p, K::SPECIAL_FORM_CALL)
+}
+
+/// ## m5-t16c: MySQL's `NTH_VALUE(…) FROM FIRST | FROM LAST` and the null treatment `RESPECT
+/// NULLS | IGNORE NULLS` of `FIRST_VALUE`, `LAST_VALUE`, `NTH_VALUE`, `LAG` and `LEAD` (MySQL 8.0
+/// and 8.4 read them in Task 20's differential, CI run 46968950308, and refuse `FROM LAST` and
+/// `IGNORE NULLS` after the parse); MariaDB has neither (`UnsupportedFeature`). The words are
+/// `CALL_EXPR`'s tokens before its `OVER_CLAUSE`.
+fn window_modifiers(p: &mut Parser<'_>, fname: &str) {
+    let is = |s: &str| fname.eq_ignore_ascii_case(s);
+    if is("NTH_VALUE")
+        && p.at_kw(kw::FROM)
+        && (p.nth_at_kw(1, kw::FIRST) || p.nth_at_kw(1, kw::LAST))
+    {
+        super::only_on(p, false);
+        p.bump();
+        p.bump();
+    }
+    let null_treatment = ["FIRST_VALUE", "LAST_VALUE", "NTH_VALUE", "LAG", "LEAD"]
+        .iter()
+        .any(|f| is(f));
+    if null_treatment
+        && (nth_word(p, 0, "RESPECT") || p.at_kw(kw::IGNORE))
+        && nth_word(p, 1, "NULLS")
+    {
+        super::only_on(p, false);
+        p.bump();
+        p.bump();
+    }
+}
+
+/// ## m5-t16c: MySQL 8.0.22+'s `AT TIME ZONE [INTERVAL] 'tz'` inside `CAST(… AS DATETIME)`
+/// (MySQL 8.0 and 8.4 read it in Task 20's differential, CI run 46968950308; MariaDB has none),
+/// at `AT`: `CAST_EXPR`'s tokens.
+pub(crate) fn cast_at_time_zone(p: &mut Parser<'_>) {
+    super::only_on(p, false);
+    let gate = super::mysql_since(p, 8, 0, 22);
+    if matches!(gate, super::Gate::No | super::Gate::Older(..)) {
+        super::apply_gate(p, gate);
+    }
+    p.bump(); // AT
+    p.bump(); // TIME
+    p.bump(); // ZONE
+    p.eat_kw(kw::INTERVAL);
+    p.expect(K::STRING, E::UnexpectedToken);
+}
+
+/// ## m5-t16c: MySQL 8.0.17+'s multi-valued cast `CAST(x AS type ARRAY)` (read on 8.0 and 8.4 in
+/// Task 20's differential, CI run 46968950308; refused outside an index definition after the
+/// parse), at `ARRAY` before the cast's `)`: a `CAST_EXPR` token. MariaDB has none.
+pub(crate) fn cast_array(p: &mut Parser<'_>) {
+    if !(super::at_word(p, "ARRAY") && p.nth(1) == K::R_PAREN) {
+        return;
+    }
+    super::only_on(p, false);
+    let gate = super::mysql_since(p, 8, 0, 17);
+    if matches!(gate, super::Gate::No | super::Gate::Older(..)) {
+        super::apply_gate(p, gate);
+    }
+    p.bump();
+}
+
+/// ## m5-t16c: whether the call's brackets after the name (`WEIGHT_STRING(`, `SUBSTR(`) hold the
+/// keyword `word` at their own level (a bounded look ahead to the closing bracket).
+fn paren_holds_word(p: &Parser<'_>, word: sql_dialect::KeywordId) -> bool {
+    let mut depth = 0u32;
+    for n in 2..2 + 256 {
+        match p.nth(n) {
+            K::EOF | K::SEMICOLON => return false,
+            K::L_PAREN => depth += 1,
+            K::R_PAREN if depth == 0 => return false,
+            K::R_PAREN => depth -= 1,
+            K::WORD if depth == 0 && p.nth_at_kw(n, word) => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// A character set's name after `USING` (`NAME`; `binary` too).
@@ -706,8 +848,12 @@ pub(crate) fn cast_type(p: &mut Parser<'_>) {
     } else {
         String::new()
     };
-    let maria_int =
-        is_mariadb(p) && (w.eq_ignore_ascii_case("INT") || w.eq_ignore_ascii_case("INTEGER"));
+    // ## m5-t16c: MariaDB also casts to `VARCHAR(n)` (10.6, 10.11 and 11.4 in Task 20's
+    // differential, CI run 46968950308; MySQL refuses it).
+    let maria_int = is_mariadb(p)
+        && (w.eq_ignore_ascii_case("INT")
+            || w.eq_ignore_ascii_case("INTEGER")
+            || (w.eq_ignore_ascii_case("VARCHAR") && p.nth(1) == K::L_PAREN));
     // ## m5-t20-fr2: MariaDB's cast types have no `DOUBLE PRECISION`, `JSON`, `REAL`, `YEAR`
     // and no `FLOAT(n)` (each answers 1064 on MariaDB 10.6, 10.11 and 11.4 in Task 20's
     // differential; MySQL 8.0 and 8.4 read them).
