@@ -141,11 +141,15 @@ ok	Select	SELECT json_each.value FROM main.json_each('[1]')
 err	-	SELECT main.abs(1)
 err	-	SELECT * FROM t WHERE a IN ()()
 ok	Select	SELECT * FROM t WHERE a IN (SELECT x FROM log) AND b NOT IN (1)
+# ## m5-t16d: Task 17's gaps Task 16d reads (R-M5-94: plain reads Task 26's switch denied;
+# `tests/t16d.rs` holds their trees).
+ok	Select	SELECT 1 'alias'
+ok	Select	SELECT * FROM t WHERE a IN log
+ok	Select	SELECT group_concat(a ORDER BY b) FROM t
+ok	Select	SELECT a end FROM t
+ok	Select	SELECT a FROM t window
 # Known gaps (`gap`): the server accepts these, our Strict reader does not yet (fail closed;
 # Task 20's differential counts them).
-gap	-	SELECT 1 'alias'
-gap	-	SELECT * FROM t WHERE a IN log
-gap	-	SELECT group_concat(a ORDER BY b) FROM t
 gap	-	CREATE TABLE 'q1' (a)
 gap	-	CREATE INDEX main.q2 ON t (a)
 gap	-	CREATE TABLE q3 (a INT DEFAULT abc)
@@ -153,8 +157,6 @@ gap	-	BEGIN TRANSACTION tx
 gap	-	CREATE TABLE q4 (a REFERENCES u ON INSERT CASCADE)
 gap	-	CREATE TABLE q5 (a NULL ON CONFLICT IGNORE)
 gap	-	CREATE TABLE q6 (a, CHECK (a > 0) ON CONFLICT FAIL)
-gap	-	SELECT a end FROM t
-gap	-	SELECT a FROM t window
 gap	-	CREATE TRIGGER q7 AFTER INSERT ON t BEGIN WITH q AS (SELECT 1) SELECT * FROM q; END
 # Known semantic-only differences (`over`): the grammar takes these, the server's later checks
 # do not (no effect on what a statement can do).

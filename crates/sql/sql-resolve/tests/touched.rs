@@ -718,3 +718,39 @@ fn inner_ctes_hide_nothing_outside() {
     );
     assert_eq!(reads(&t), ["secret"]);
 }
+
+/// ## m5-t16d: the SQLite reads Task 16d's grammar reads, as the classifier needs them: `x IN t`
+/// reads `t`; a subquery in an aggregate's `ORDER BY` or a `RETURNING` list is read; `UPDATE …
+/// FROM` writes its target and reads its sources; a string alias, a string collation and a comma
+/// join's sides name no other object.
+#[test]
+fn sqlite_t16d_reads() {
+    let sorted = |t: &TouchedObjects| {
+        let mut r = reads(t);
+        r.sort();
+        r
+    };
+    let t = touched("SELECT 1 WHERE 1 IN t", sqlite());
+    assert_eq!(reads(&t), ["t"]);
+    assert!(writes(&t).is_empty() && t.is_complete(), "{t:?}");
+    let t = touched("SELECT a FROM t WHERE a NOT IN main.u", sqlite());
+    assert_eq!(sorted(&t), ["main.u", "t"]);
+    let t = touched(
+        "SELECT group_concat(a ORDER BY (SELECT max(b) FROM u)) FROM t",
+        sqlite(),
+    );
+    assert_eq!(sorted(&t), ["t", "u"]);
+    let t = touched(
+        "UPDATE t SET a = u.b FROM u JOIN v ON v.a = u.a WHERE u.a IN w \
+         RETURNING t.a, (SELECT 1 FROM x)",
+        sqlite(),
+    );
+    assert_eq!(writes(&t), ["t"]);
+    assert_eq!(sorted(&t), ["u", "v", "w", "x"]);
+    let t = touched(
+        "SELECT a AS 'x' FROM t, u USING (a) WHERE a COLLATE 'nocase' = 'q'",
+        sqlite(),
+    );
+    assert_eq!(sorted(&t), ["t", "u"]);
+    assert!(t.is_complete(), "{t:?}");
+}

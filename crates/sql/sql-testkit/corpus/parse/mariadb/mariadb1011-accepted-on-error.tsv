@@ -62,6 +62,7 @@ known_gaps:mariadb-insert-returning	1142	INSERT INTO customers (email, full_name
 known_gaps:mariadb-lastval-function	4091	SELECT LASTVAL(s)
 known_gaps:mariadb-nextval-function	1792	SELECT NEXTVAL(s)
 known_gaps:mariadb-previous-value-for	4091	SELECT PREVIOUS VALUE FOR s
+known_gaps:mariadb-rows-examined	1146	SELECT * FROM customers LIMIT ROWS EXAMINED 100
 known_gaps:mariadb-setval-function	1792	SELECT SETVAL(s, 5)
 known_gaps:mysql-cast-charset	1146	SELECT CAST(full_name AS CHAR(10) CHARACTER SET utf8mb4) FROM customers
 known_gaps:mysql-into-outfile	1227	SELECT * FROM customers INTO OUTFILE '/tmp/x'
@@ -70,6 +71,7 @@ known_gaps:mysql-lock-in-share-mode	1146	SELECT * FROM customers LOCK IN SHARE M
 known_gaps:mysql-mod-operator	1146	SELECT n FROM numbers WHERE n MOD 2 = 0
 probe:sql-parser/tests/golden/mysql/probes.txt	1054	SELECT CAST(a AS CHAR), CAST(a AS BINARY(4)), CAST(a AS DATE), CAST(a AS TIME(3))
 probe:sql-parser/tests/golden/mysql/probes.txt	1054	SELECT CAST(a AS INTEGER)
+probe:sql-parser/tests/golden/mysql/probes.txt	1054	SELECT CAST(a AS varchar(10))
 probe:sql-parser/tests/golden/mysql/probes.txt	1054	SELECT CONVERT(a USING utf8mb4), CONVERT(a, DECIMAL(5, 2))
 probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE /*+ SET_VAR(foreign_key_checks = OFF) */ FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE FROM t
@@ -117,11 +119,14 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1146	(SELECT a FROM t ORDER BY a 
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM (a JOIN b ON a.x = b.x)
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a CROSS JOIN b
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a CROSS JOIN b ON a.x = b.x
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a FULL JOIN b ON a.x = b.x
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a INNER JOIN b USING (x)
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a JOIN b
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a JOIN b JOIN c ON b.x = c.x ON a.x = b.x
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a JOIN b ON a.x = b.x
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a LEFT JOIN b ON a.x = b.x
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a LEFT OUTER JOIN b USING (x, y)
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a NATURAL INNER JOIN b
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a NATURAL JOIN b
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a NATURAL LEFT JOIN b
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a NATURAL RIGHT OUTER JOIN b
@@ -151,6 +156,7 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT COUNT(*) OVER () FROM
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT COUNT(DISTINCT a, b) FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT DATE_SUB(d, INTERVAL 1 DAY), ADDDATE(d, INTERVAL 2 HOUR) FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT DEFAULT(a) FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT DISTINCT DISTINCT a FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT DISTINCT SQL_NO_CACHE a FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT DISTINCT a FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT DISTINCTROW a FROM t
@@ -174,6 +180,7 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a 'x' FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a <=> NULL, a DIV b, a MOD b, a XOR b FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a AS 'x' FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a AS `select` FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a COLLATE 'utf8mb4_bin' FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a COLLATE `binary` FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t GROUP BY a WITH ROLLUP
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t LIMIT 1 INTO @x
@@ -199,6 +206,7 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT rank FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT rank_col FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT t.* FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT t.select FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1221	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
 probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/x'
 probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/x' FIELDS TERMINATED BY ','
 probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/x' LINES TERMINATED BY '\n'
@@ -207,9 +215,15 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1792	SELECT NEXT VALUE FOR s
 probe:sql-parser/tests/golden/mysql/probes.txt	1792	SELECT a FROM t FOR UPDATE
 probe:sql-parser/tests/golden/mysql/probes.txt	1792	SELECT a FROM t FOR UPDATE NOWAIT
 probe:sql-parser/tests/golden/mysql/probes.txt	1792	SELECT a FROM t FOR UPDATE SKIP LOCKED
+probe:sql-parser/tests/golden/mysql/probes.txt	1792	SELECT a FROM t FOR UPDATE WAIT 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1792	UPDATE t AS x FORCE INDEX (i) JOIN u ON x.a = u.a SET x.a = 1 LIMIT 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1792	UPDATE t JOIN u ON t.a = u.a SET t.a = 1 LIMIT 1
 probe:sql-parser/tests/golden/mysql/probes.txt	1792	UPDATE t JOIN u ON t.b = u.b SET t.a = u.a
 probe:sql-parser/tests/golden/mysql/probes.txt	1792	UPDATE t LEFT JOIN u USING (b) SET t.a = 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1792	UPDATE t PARTITION (p0), u SET t.a = 1 LIMIT 1
+probe:sql-parser/tests/golden/mysql/probes.txt	1792	UPDATE t, u SET t.a = 1 ORDER BY t.a
 probe:sql-parser/tests/golden/mysql/probes.txt	1792	UPDATE t, u SET t.a = u.a WHERE t.b = u.b
+probe:sql-parser/tests/golden/mysql/probes.txt	4177	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$'))
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1044	CREATE TEMPORARY TABLE t (a INT)
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1044	SET PASSWORD FOR 'u'@'%' = 'pw'
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1044	SET PASSWORD FOR u = PASSWORD('pw')
@@ -227,6 +241,7 @@ probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE OR REPLACE TABLE
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE OR REPLACE VIEW v (a, b) AS SELECT 1, 2
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE IF NOT EXISTS db.t (a INT NOT NULL AUTO_INCREMENT PRIMARY KEY, b VARCHAR(20) DEFAULT 'x')
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE `t` (`id` int(11) NOT NULL AUTO_INCREMENT, `name` varchar(255) DEFAULT NULL, PRIMARY KEY (`id`), KEY `idx_name` (`name`)) ENGINE=InnoDB AUTO_INCREMENT=5 DEFAULT CHARSET=utf8mb4
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (KEY k (a(10)), a VARCHAR(100))
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (LIKE u)
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t (a CHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, b TEXT)
@@ -312,6 +327,7 @@ sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE SEQUENCE hv_t20_s
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE IF NOT EXISTS hv_t20_m LIKE t
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (a INET6, b UUID)
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (a INT INVISIBLE)
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (a INT) ENCRYPTED = YES ENCRYPTION_KEY_ID = 1
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (a INT) PAGE_CHECKSUM = 1
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (a INT) PARTITION BY SYSTEM_TIME INTERVAL 1 MONTH
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	CREATE TABLE hv_t20_m (a INT) TRANSACTIONAL = 1
@@ -326,6 +342,8 @@ sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	INSERT INTO t (a) SELECT a FRO
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	INSERT INTO t VALUES (1) RETURNING (SELECT 1)
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1142	REPLACE INTO t VALUES (1) RETURNING a, b AS x
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1146	SELECT a AS sequence FROM t
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1146	SELECT a FROM t LIMIT 1 ROWS EXAMINED 100
+sql-testkit/corpus/parse/mariadb/mariadb.sql	1146	SELECT a FROM t LIMIT ROWS EXAMINED 100
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1146	SELECT a FROM t OFFSET 1 ROW
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1146	SELECT a FROM t ORDER BY a FETCH FIRST 2 ROWS WITH TIES
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1146	SELECT a FROM t ORDER BY a OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY
@@ -335,10 +353,16 @@ sql-testkit/corpus/parse/mariadb/mariadb.sql	1792	SELECT NEXTVAL(hv_t20_s), LAST
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1792	SELECT SETVAL(hv_t20_s, 10)
 sql-testkit/corpus/parse/mariadb/mariadb.sql	4091	SELECT PREVIOUS VALUE FOR hv_t20_s
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM (t JOIN u ON t.a = u.a)
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM t JOIN u JOIN v ON v.a = u.a ON u.a = t.a
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM t LEFT JOIN u JOIN v ON v.a = u.a ON u.a = t.a
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM t LOCK IN SHARE MODE WAIT 5
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT MID(a FROM 2 FOR 3) FROM t
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT SUBSTR(a FROM 2) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT SUBSTRING(a FROM 2 FOR 3) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT a FROM t UNION SELECT b FROM u INTO @x
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT jt.* FROM t, JSON_TABLE(t.doc, '$[*]' COLUMNS (n FOR ORDINALITY, v VARCHAR(10) PATH '$.v' DEFAULT '0' ON EMPTY)) AS jt
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT next FROM t
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1792	SELECT * FROM t FOR UPDATE WAIT 5
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE SEQUENCE s START WITH 1 INCREMENT BY 1
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT UNIQUE KEY)
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT) CHECKSUM = 1
@@ -346,6 +370,8 @@ sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT) K
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT) STATS_PERSISTENT = 1
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT, SPATIAL INDEX (a))
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a SERIAL)
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1146	ANALYZE FORMAT=JSON SELECT * FROM t
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1146	ANALYZE SELECT * FROM t
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1415	CREATE TRIGGER hv_t20_tr BEFORE INSERT ON t FOR EACH ROW SELECT 1
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1096	SELECT * FROM DUAL
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	DELETE FROM db.t WHERE 1 = 0
@@ -377,6 +403,7 @@ sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t JOIN u ON t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t LOCK IN SHARE MODE
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t LOCK IN SHARE MODE NOWAIT
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t LOCK IN SHARE MODE SKIP LOCKED
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t NATURAL INNER JOIN u
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t NATURAL LEFT OUTER JOIN u
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t NATURAL RIGHT JOIN u
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT * FROM t STRAIGHT_JOIN u ON t.a = u.a
@@ -405,6 +432,7 @@ sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS SIGNED INT
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS SIGNED) FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS TIME(3)) FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS UNSIGNED INTEGER) FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CAST(a AS VARCHAR(10)) FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CONVERT(a USING binary) FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CONVERT(a USING utf8mb4) FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT CONVERT(a, CHAR CHARACTER SET utf8mb4) FROM t
@@ -432,6 +460,7 @@ sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a <=> b FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a AS "x" FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a AS `x y` FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a AS status FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a AS window FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a DIV 2, a MOD 2, a XOR b FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t INTO @x
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a FROM t LIMIT 1 OFFSET 2
@@ -450,15 +479,20 @@ sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a IS UNKNOWN FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a NOT REGEXP 'x' FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a RLIKE 'x' FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT a status FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT current_role FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT lateral FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT member FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT system FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT t.order FROM t
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146	SELECT window FROM t
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1227	SELECT a FROM t INTO DUMPFILE '/tmp/hv_t20_dump'
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1227	SELECT a FROM t INTO OUTFILE '/tmp/hv_t20_out'
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1792	SELECT * FROM t FOR UPDATE NOWAIT
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1792	SELECT * FROM t FOR UPDATE SKIP LOCKED
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1792	SELECT a FROM t LIMIT 1 FOR UPDATE INTO @x
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1792	SELECT a FROM t LIMIT 1 INTO @x FOR UPDATE
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1792	UPDATE t JOIN u ON t.a = u.a SET t.b = 1 LIMIT 1
+sql-testkit/corpus/parse/mysql/inferred_t15.sql	1792	UPDATE t, u SET t.a = 1 ORDER BY t.a LIMIT 1
 sql-testkit/corpus/parse/mysql/inferred_t16.sql	1044	SET PASSWORD FOR 'hv_t20_u'@'%' = 'x'
 sql-testkit/corpus/parse/mysql/inferred_t16.sql	1044	SET PASSWORD FOR 'hv_t20_u'@'%' = PASSWORD('x')
 sql-testkit/corpus/parse/mysql/inferred_t16.sql	1109	HANDLER h READ FIRST

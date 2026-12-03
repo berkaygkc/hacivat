@@ -224,6 +224,14 @@ const MYSQL_DML_READS: [&str; 5] = [
     "UPDATE t JOIN u ON t.a = u.a SET t.b = 1",
 ];
 
+/// ## m5-t16d: the SQLite DML clauses its grammar reads whatever the version (R-M5-88: an
+/// unknown version reads a version-gated clause).
+const SQLITE_DML_READS: [&str; 3] = [
+    "INSERT INTO t VALUES (1) RETURNING *",
+    "UPDATE t SET a = 1 FROM u",
+    "DELETE FROM t RETURNING *",
+];
+
 /// The core reads only the core: a dialect clause, a second statement or an executable comment
 /// is an error Tolerant repairs and Strict rejects (the classifier's input fails closed).
 #[test]
@@ -243,8 +251,7 @@ fn strict_rejects_what_the_core_does_not_read() {
         }
     }
     for text in [
-        // Dialect clauses (Tasks 13-17; SQLite's `RETURNING` and `UPDATE … FROM` are gated on a
-        // known server version, unknown here).
+        // Dialect clauses (Tasks 13-17).
         "INSERT INTO t VALUES (1) RETURNING *",
         "INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = 1",
         "UPDATE t SET a = 1 FROM u",
@@ -275,6 +282,11 @@ fn strict_rejects_what_the_core_does_not_read() {
                 sql_dialect::DialectId::MySql | sql_dialect::DialectId::MariaDb
             ) && MYSQL_DML_READS.contains(&text)
             {
+                continue;
+            }
+            // ## m5-t16d (named exception, R-M5-88): SQLite reads `RETURNING` and `UPDATE …
+            // FROM` on an unknown version too (`tests/t16d.rs`).
+            if ctx.id == sql_dialect::DialectId::Sqlite && SQLITE_DML_READS.contains(&text) {
                 continue;
             }
             let s = strict(text, *ctx);

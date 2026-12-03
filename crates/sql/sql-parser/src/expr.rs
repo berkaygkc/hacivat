@@ -592,10 +592,12 @@ fn collate(p: &mut Parser<'_>, lhs: CompletedMarker) -> CompletedMarker {
             // first: `COLLATE all` is an error).
             crate::grammar::pg::names::qualified_name(p, crate::grammar::pg::names::Pos::ColId);
         } else if is_sqlite(p) {
-            // ## m5-t17-fr1: SQLite's collation is one `id` (`expr COLLATE ID|STRING`; a string
-            // is not read yet: fail closed): `a COLLATE FROM t` is an error, never a collation
-            // named `FROM`.
-            if crate::grammar::sqlite::nth_is_id(p, 0) {
+            // ## m5-t17-fr1: SQLite's collation is one `id` (`expr COLLATE ID|STRING`): `a
+            // COLLATE FROM t` is an error, never a collation named `FROM`. ## m5-t16d: a string
+            // names it too (`COLLATE 'nocase'`), the `COLLATE_EXPR`'s own token.
+            if p.at(K::STRING) {
+                p.bump();
+            } else if crate::grammar::sqlite::nth_is_id(p, 0) {
                 let q = p.start();
                 crate::grammar::sqlite::nm_node(p, K::NAME_REF);
                 q.complete(p, K::QUALIFIED_NAME);
@@ -605,8 +607,15 @@ fn collate(p: &mut Parser<'_>, lhs: CompletedMarker) -> CompletedMarker {
             }
         } else if is_mysql(p) {
             // ## m5-t15: MySQL's collation is one name (`a COLLATE FROM t` is an error, never a
-            // collation named `FROM`).
-            if !crate::grammar::mysql::expr::collation(p) {
+            // collation named `FROM`). ## m5-t16d: `collation_name: ident_or_text` on both
+            // products, so a plain `'…'`/`"…"` string names it too (`a COLLATE 'utf8mb4_bin'`
+            // reads on every MySQL and MariaDB line of Task 20's differential, CI run
+            // 46968950308), the `COLLATE_EXPR`'s own token; an `N'…'`, introduced or hex string
+            // is no `TEXT_STRING_sys` (an error). A column's or `SET NAMES`'s `COLLATE 'x'` is
+            // not read yet (its `COLLATE_CONSTRAINT` holds a name: fail closed).
+            if crate::grammar::mysql::expr::plain_string(p, 0) {
+                p.bump();
+            } else if !crate::grammar::mysql::expr::collation(p) {
                 break;
             }
         } else if nth_is_name(p, 0) {

@@ -164,8 +164,8 @@ fn goldens() -> Vec<Golden> {
 // ---------------------------------------------------------------- the plan's cases
 
 /// `RETURNING` is SQLite 3.35's: accepted from 3.35.0 on, a `VersionGate` (R-M5-88) before it
-/// (the clause is still in the tree, lossless), and rejected by Strict when the version is
-/// unknown (fail closed).
+/// (the clause is still in the tree, lossless). ## m5-t16d (named exception, R-M5-88): read when
+/// the version is unknown (it was rejected there).
 #[test]
 fn returning_gated_by_version() {
     let cases = [
@@ -205,8 +205,9 @@ fn returning_gated_by_version() {
             assert!(find(&root(&p), K::RETURNING_CLAUSE).is_some(), "{text}");
             rejects_in(text, lite_at(old));
         }
-        // Unknown version: fail closed.
-        rejects_in(text, lite_at(None));
+        // ## m5-t16d: an unknown version reads it.
+        let r = accepts_in(text, lite_at(None), kind);
+        assert!(find(&r, K::RETURNING_CLAUSE).is_some(), "{text}");
     }
 }
 
@@ -353,7 +354,7 @@ fn trigger_body_statements_are_children() {
 }
 
 /// `UPDATE … FROM` is SQLite 3.33's: accepted from 3.33.0 on, a `VersionGate` (R-M5-88) at `FROM`
-/// before it, and rejected by Strict when the version is unknown.
+/// before it. ## m5-t16d (named exception, R-M5-88): read when the version is unknown.
 #[test]
 fn update_from_gated_by_3_33() {
     let text = "UPDATE t SET a = u.a FROM u WHERE u.id = t.id";
@@ -372,7 +373,7 @@ fn update_from_gated_by_3_33() {
         );
         rejects_in(text, lite_at(old));
     }
-    rejects_in(text, lite_at(None));
+    accepts_in(text, lite_at(None), StmtKind::Update);
     // A join in the FROM clause, and the gate inside a trigger program too.
     accepts(
         "UPDATE OR IGNORE t AS x INDEXED BY i SET (a, b) = (u.a, u.b) FROM u JOIN w ON w.k = u.k \
@@ -382,7 +383,7 @@ fn update_from_gated_by_3_33() {
     let trig = "CREATE TRIGGER tr AFTER INSERT ON t BEGIN UPDATE u SET a = 1 FROM w; END";
     accepts(trig, StmtKind::CreateTrigger);
     rejects_in(trig, lite_at(v(3, 32, 0)));
-    rejects_in(trig, lite_at(None));
+    accepts_in(trig, lite_at(None), StmtKind::CreateTrigger);
 }
 
 /// P-2: the SQLite `parse_fragment` golden (`tests/golden/sqlite/fragment.txt`): an expression
@@ -887,10 +888,8 @@ fn what_sqlite_does_not_have_is_an_error() {
         "ALTER TABLE t ADD COLUMN a INT, ADD COLUMN b INT",
         "ALTER TABLE t ALTER COLUMN a TYPE int",
         "ALTER TABLE IF EXISTS t RENAME TO u",
-        // Not in Task 17's scope yet (fail closed).
-        "SELECT a IN t FROM u",
-        "SELECT 1 'alias'",
-        "SELECT group_concat(a ORDER BY b) FROM t",
+        // Not in Task 17's scope yet (fail closed). ## m5-t16d (named exception): `a IN t`,
+        // `1 'alias'` and an aggregate's `ORDER BY` are read now (`tests/t16d.rs`).
         "CREATE TABLE 't' (a)",
         // Broken statements.
         "SELECT",

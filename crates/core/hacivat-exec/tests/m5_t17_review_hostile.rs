@@ -1371,7 +1371,8 @@ fn run_one(pool: &ParsePool, shared: &Connection, sql: &str, r: &mut Report) {
             }
         }
     }
-    // Version gates: RETURNING / UPDATE FROM must not be accepted at an unknown or older version.
+    // Version gates: RETURNING / UPDATE FROM must not be accepted at an older version.
+    // ## m5-t16d (named exception, R-M5-88): an unknown version reads them (it was refused).
     let gated_ret = has_node(&node, K::RETURNING_CLAUSE);
     let gated_uf = update_from(&node);
     if gated_ret || gated_uf {
@@ -1385,9 +1386,14 @@ fn run_one(pool: &ParsePool, shared: &Connection, sql: &str, r: &mut Report) {
             } else {
                 ServerVersion::new(3, 33, 0)
             };
-            let must_reject = v.is_none_or(|v| v < need);
-            if must_reject && strict(pool, sql, v).0.is_ok() {
+            let must_reject = v.is_some_and(|v| v < need);
+            let ok = strict(pool, sql, v).0.is_ok();
+            if must_reject && ok {
                 r.gates.push(format!("accepted at {v:?}: {sql}"));
+            }
+            if v.is_none() && !ok {
+                r.gates
+                    .push(format!("refused at an unknown version: {sql}"));
             }
         }
     }
@@ -1926,13 +1932,16 @@ fn hostile_t17_version_gates_unknown_and_old() {
     let mut bad = vec![];
     for (sql, minor) in gated {
         for v in [
-            None,
             Some(ServerVersion::new(3, minor - 1, 99)),
             Some(ServerVersion::new(3, 25, 0)),
         ] {
             if strict(&pool, sql, v).0.is_ok() {
                 bad.push(format!("{v:?}: {sql}"));
             }
+        }
+        // ## m5-t16d (named exception, R-M5-88): an unknown version reads the clause.
+        if strict(&pool, sql, None).0.is_err() {
+            bad.push(format!("refused at an unknown version: {sql}"));
         }
         let ok = strict(&pool, sql, Some(ServerVersion::new(3, minor, 0))).0;
         println!("GATE at 3.{minor}.0: {:?} | {sql}", ok.map_err(|_| "rej"));

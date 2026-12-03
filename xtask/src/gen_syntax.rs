@@ -464,6 +464,9 @@ fn token_literal(lit: &str) -> Result<(Matcher, String)> {
         ")" => kinds(&["R_PAREN"], "r_paren_token"),
         "[" => kinds(&["L_BRACK"], "l_brack_token"),
         "]" => kinds(&["R_BRACK"], "r_brack_token"),
+        // ## m5-t16d: MySQL's/MariaDB's ODBC escapes (`{d '…'}`).
+        "{" => kinds(&["L_BRACE"], "l_brace_token"),
+        "}" => kinds(&["R_BRACE"], "r_brace_token"),
         "," => kinds(&["COMMA"], "comma_token"),
         ";" => kinds(&["SEMICOLON"], "semicolon_token"),
         "." => kinds(&["DOT"], "dot_token"),

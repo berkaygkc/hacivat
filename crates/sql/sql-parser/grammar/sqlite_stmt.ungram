@@ -51,6 +51,9 @@ ReindexStmt =
 AnalyzeStmt =
   'ANALYZE' QualifiedName?
 | 'ANALYZE' ('NO_WRITE_TO_BINLOG' | 'LOCAL')? ('TABLE' | 'TABLES') QualifiedName (',' QualifiedName)*
+  // ## m5-t16c (shared-rule change): MySQL's histogram forms on one table.
+  (('UPDATE' | 'DROP') 'HISTOGRAM' 'ON' NameRef (',' NameRef)*
+   ('WITH' 'number' 'BUCKETS' | 'USING' 'DATA' 'string')?)?
 | ('ANALYZE' | 'ANALYSE') (ExplainOptions | 'VERBOSE')? (VacuumTarget (',' VacuumTarget)*)?
 
 // `CREATE VIRTUAL TABLE [IF NOT EXISTS] [schema.]name USING module [(args)]`. The module's

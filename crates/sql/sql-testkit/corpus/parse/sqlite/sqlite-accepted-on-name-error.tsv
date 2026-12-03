@@ -42,10 +42,12 @@ sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	UPDATE custome
 sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	UPDATE customers SET nope = 1
 sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	UPDATE missing SET a = 1
 sql-testkit/corpus/parse/sqlite/discriminator_t01d.sql	post-parse	WITH x AS (SELECT id FROM customers) SELECT nope FROM x
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT 1 WHERE 1 IN t
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT RAISE(ABORT, 'x') FROM t
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT [bracketed] FROM t
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT `back` FROM t
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT a FROM t GROUP BY rank() OVER ()
+sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT a FROM t WHERE a NOT IN main.u
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT a FROM t WHERE a REGEXP 'x'
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT glob(a, b), like(a, b), match(a, b), regexp(a, b) FROM t
 sql-testkit/corpus/parse/sqlite/gaps_t17.sql	post-parse	SELECT rollback FROM kw

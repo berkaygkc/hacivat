@@ -18,6 +18,8 @@
 UserName =
   ('ident' | 'string') ('op' ('ident' | 'string') | 'var')?
 | 'CURRENT_USER' ('(' ')')?
+// ## m5-t16c: MySQL's `ALTER USER USER() …` (the session's own account).
+| 'USER' '(' ')'
 
 // A secret literal (a password, an authentication string or hash): the string token(s) of every
 // `SECRET_VALUE` node are what history redaction must mask (`sql_parser::mysql_readers::
@@ -172,6 +174,9 @@ HandlerRead =
 AdminStmt =
   ('KILL' | 'FLUSH' | 'RESET' | 'PURGE' | 'INSTALL' | 'UNINSTALL')
   ('ident' | 'string' | 'number' | 'op' | 'var' | ',' | '.' | '(' | ')')*
+// ## m5-t16c: `KILL [CONNECTION | QUERY] (expr)`: a bracketed thread id is an expression node (a
+// query in it is a subquery the classifier sees), never an opaque run.
+| 'KILL' 'ident'? Expr
 
 // ---------------------------------------------------------------- compound statements
 
@@ -254,6 +259,8 @@ OpenStmt =
 // `FETCH [[NEXT] FROM] cursor INTO var, …`.
 FetchCursorStmt =
   'FETCH' ('NEXT'? 'FROM')? NameRef 'INTO' NameRef (',' NameRef)*
+// ## m5-t16c: MariaDB's `FETCH GROUP NEXT ROW` in a stored aggregate function.
+| 'FETCH' 'GROUP' 'NEXT' 'ROW'
 
 CloseCursorStmt =
   'CLOSE' NameRef

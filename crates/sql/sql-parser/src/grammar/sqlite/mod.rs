@@ -9,10 +9,11 @@
 //! virtual tables, `ALTER TABLE`, `DROP`), [`utility`] (`PRAGMA`, `ATTACH`/`DETACH`, `VACUUM`,
 //! `REINDEX`, `ANALYZE`, transactions, `EXPLAIN`) and [`head`] (`statement_head`, P-3).
 //!
-//! **Version gates.** `RETURNING` needs 3.35 and `UPDATE … FROM` 3.33 ([`gate`]): an older
-//! known version is an `UnsupportedFeature` error at the clause's keyword (the clause stays in
-//! the tree), an unknown version marks the keyword `classifier_unsupported` (Tolerant reads it,
-//! Strict rejects: fail closed).
+//! **Version gates.** `RETURNING` needs 3.35, `UPDATE … FROM` 3.33 and an aggregate's `ORDER BY`
+//! 3.44 ([`gate`]): an older known version is a `VersionGate` error at the clause's keyword (the
+//! clause stays in the tree); an unknown version reads the clause (R-M5-88, ## m5-t16d: Task 17
+//! marked it `classifier_unsupported`, so Strict refused every `RETURNING` and `UPDATE … FROM`
+//! of a connection whose version was not known).
 
 pub(crate) mod ddl;
 pub(crate) mod dml;
@@ -210,13 +211,13 @@ pub(crate) fn version_at_least(p: &Parser<'_>, min: ServerVersion) -> bool {
 }
 
 /// The version gate at the current token (the construct's first keyword): an older known
-/// version is `UnsupportedFeature`; an unknown one marks the token classifier-unsupported, so
-/// Tolerant reads it and Strict rejects it (fail closed).
+/// version is `VersionGate`; an unknown one reads the construct (R-M5-88, ## m5-t16d: the
+/// servers without it answer a syntax error, so nothing runs; the classifier reads the clause as
+/// it is).
 pub(crate) fn gate(p: &mut Parser<'_>, min: ServerVersion) {
     match p.ctx().version {
-        Some(v) if v >= min => {}
-        Some(_) => super::version_gate(p, sql_dialect::DialectId::Sqlite, min),
-        None => p.flag_classifier_unsupported(),
+        Some(v) if v < min => super::version_gate(p, sql_dialect::DialectId::Sqlite, min),
+        _ => {}
     }
 }
 
@@ -224,6 +225,8 @@ pub(crate) fn gate(p: &mut Parser<'_>, min: ServerVersion) {
 pub(crate) const RETURNING_SINCE: ServerVersion = ServerVersion::new(3, 35, 0);
 /// `UPDATE … FROM` (3.33).
 pub(crate) const UPDATE_FROM_SINCE: ServerVersion = ServerVersion::new(3, 33, 0);
+/// ## m5-t16d: an aggregate's `ORDER BY` (`group_concat(a ORDER BY b)`, 3.44).
+pub(crate) const AGGREGATE_ORDER_BY_SINCE: ServerVersion = ServerVersion::new(3, 44, 0);
 
 /// The SQLite statement dispatch table (Task 1a's rows; Task 17's rules).
 pub(crate) static STMT_TABLE: [StmtEntry; 30] = [

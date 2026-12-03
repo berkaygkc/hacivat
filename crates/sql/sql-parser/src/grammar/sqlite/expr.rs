@@ -16,8 +16,10 @@ use crate::marker::CompletedMarker;
 use crate::parser::Parser;
 
 /// After a call's `ARG_LIST`: `FILTER_CLAUSE { 'FILTER' '(' WHERE_CLAUSE ')' }` and
-/// `OVER_CLAUSE { 'OVER' (WINDOW_SPEC | NAME_REF) }`, each when one is here.
-pub(crate) fn call_suffix(p: &mut Parser<'_>) {
+/// `OVER_CLAUSE { 'OVER' (WINDOW_SPEC | NAME_REF) }`, each when one is here. ## m5-t16d: after an
+/// aggregate `ORDER BY` (`ordered`) an `OVER` is `UnsupportedFeature` (the server refuses a
+/// window call with one after its parse: fail closed).
+pub(crate) fn call_suffix(p: &mut Parser<'_>, ordered: bool) {
     if p.at_kw(kw::FILTER) && p.nth(1) == K::L_PAREN && p.nth_at_kw(2, kw::WHERE) {
         let m = p.start();
         let _ = p.nest(|p| {
@@ -32,6 +34,9 @@ pub(crate) fn call_suffix(p: &mut Parser<'_>) {
         m.complete(p, K::FILTER_CLAUSE);
     }
     if p.at_kw(kw::OVER) && (p.nth(1) == K::L_PAREN || super::nth_is_window_name(p, 1)) {
+        if ordered {
+            p.error(E::UnsupportedFeature);
+        }
         let m = p.start();
         p.bump(); // OVER
         if p.at(K::L_PAREN) {
