@@ -203,3 +203,29 @@ fn the_viewport_tier_follows_the_viewport(cx: &mut TestAppContext) {
         "woken by the last call"
     );
 }
+
+/// ## m5-t36-fr4 (the reviewer's probe): both stages meet a lost file at once; the first
+/// re-opens it, the second finds it already re-opened for this version and is asked again
+/// too, so both stages land for the new text.
+#[gpui::test]
+fn both_stages_land_after_a_lost_file(cx: &mut TestAppContext) {
+    let host = Arc::new(AnalysisHost::new(2));
+    let mut d = LDoc::open(cx, &host, "SELECT bad oops FROM t;", pg());
+    d.svc.set_readers(Readers {
+        diagnostics: word_diagnostics,
+        ..Readers::default()
+    });
+    let count = |d: &LDoc, code: &str| d.diags().iter().filter(|(_, c)| c == code).count();
+    cx.update(|cx| d.svc.refresh(d.doc, cx));
+    wait_until(cx, "shown", || {
+        count(&d, "fake.bad") == 1 && count(&d, "fake.oops") == 1
+    });
+    host.forget_file(d.svc.host_file(d.doc).expect("open"));
+    wait_until(cx, "forgotten", || host.open_files() == 0);
+    d.edit(cx, 0..0, "SELECT bad oops;\n");
+    cx.update(|cx| d.svc.refresh(d.doc, cx));
+    wait_until(cx, "both stages landed", || {
+        count(&d, "fake.bad") == 2 && count(&d, "fake.oops") == 2
+    });
+    assert_eq!(host.open_files(), 1, "re-opened once");
+}

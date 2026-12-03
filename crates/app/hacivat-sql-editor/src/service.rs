@@ -1399,10 +1399,10 @@ impl SqlLanguageService {
                     if let Some(sh) = weak.upgrade() {
                         match o {
                             Outcome::NotOpen => {
-                                reopen_for(&sh, &reopen_host, None);
+                                let _ = reopen_for(&sh, &reopen_host, None);
                             }
                             Outcome::OpenFailed(v) => {
-                                reopen_for(&sh, &reopen_host, Some(v));
+                                let _ = reopen_for(&sh, &reopen_host, Some(v));
                             }
                             _ => {}
                         }
@@ -1475,10 +1475,10 @@ impl SqlLanguageService {
                 // ## m5-t36-fr2 (1), fr3 (minor 1)
                 match outcome {
                     Outcome::NotOpen => {
-                        reopen_for(&sh, &reopen_host, None);
+                        let _ = reopen_for(&sh, &reopen_host, None);
                     }
                     Outcome::OpenFailed(v) => {
-                        reopen_for(&sh, &reopen_host, Some(v));
+                        let _ = reopen_for(&sh, &reopen_host, Some(v));
                     }
                     _ => {}
                 }
@@ -1770,7 +1770,7 @@ fn request_diagnostics(
                     Some(Outcome::OpenFailed(v)) => Some(reopen_for(&sh, &again_host, Some(v))),
                     _ => None,
                 };
-                if opened == Some(false) {
+                if opened == Some(Reopen::Failed) {
                     return;
                 }
                 if !sh.note_retry(stage) {
@@ -1798,16 +1798,32 @@ fn request_diagnostics(
 
 // ## m5-t36-fr3 (minor 1)
 /// Opens the document again on the host for a `NotOpen` (lost in a reset) or an
-/// `OpenFailed(v)` older than the editor's version, at most once per editor version; `true`
-/// when it did (the read may be asked again).
-fn reopen_for(sh: &DocShared, host: &AnalysisHost, failed_at: Option<u64>) -> bool {
+/// `OpenFailed(v)` older than the editor's version, at most once per editor version (## m5-t36-fr4:
+/// a three-way answer, [`Reopen`]).
+fn reopen_for(sh: &DocShared, host: &AnalysisHost, failed_at: Option<u64>) -> Reopen {
     let now = sh.editor_version.get();
-    if failed_at.is_some_and(|v| v >= now) || sh.lang.borrow().reopened_at == Some(now) {
-        return false;
+    if failed_at.is_some_and(|v| v >= now) {
+        return Reopen::Failed;
+    }
+    if sh.lang.borrow().reopened_at == Some(now) {
+        return Reopen::Already;
     }
     sh.lang.borrow_mut().reopened_at = Some(now);
     reopen(sh, host);
-    true
+    Reopen::Opened
+}
+
+// ## m5-t36-fr4
+/// What `reopen_for` did. A read is asked again after `Opened` and `Already` (another stage
+/// re-opened the file for this version), never after `Failed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reopen {
+    /// Sent `Open` again now.
+    Opened,
+    /// Already sent for this editor version (by another request).
+    Already,
+    /// The open failed for this version: final until the next edit.
+    Failed,
 }
 
 // ## m5-t36-fr2 (1)

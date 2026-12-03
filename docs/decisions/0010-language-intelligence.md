@@ -7837,3 +7837,17 @@ reviewer's probe is now `a_switch_to_a_younger_catalog_keeps_refreshing` (with i
     `SqlLanguageService::viewport_watch`).
 - **Tests:** the host suites (host, host_fr1, host_fr2, host_fr3, bridge, service_m5) ran 10
   times each.
+
+## m5-t36-fr4 — follow-ups after the round 3 approval
+
+- **`reopen_for` gives a three-way answer** (`Reopen`):
+  - `Opened`: `Open` was sent again now.
+  - `Already`: another request already re-opened the file for this editor version.
+  - `Failed`: the open failed for this version, so the outcome is final until the next edit.
+- **A diagnostics stage is asked again after `Opened` and `Already`.** Before this, when both
+  stages met a lost file at once, the second stage was never asked again for that version.
+- **Test:** `both_stages_land_after_a_lost_file` (`host_fr3`, the reviewer's probe). It fails
+  when `Already` stops the stage (60 s timeout).
+- **Rename:** `host_fr1`'s `a_panicking_write_resets_the_host` is now
+  `a_catalog_that_panics_when_bound_fails_its_binding`. The earlier sections keep the old
+  name.

@@ -227,7 +227,7 @@ impl CatalogView for Trap {
 
 /// A catalog that panics when bound fails its binding; the host and the reads go on.
 #[gpui::test]
-fn a_panicking_write_resets_the_host(cx: &mut TestAppContext) {
+fn a_catalog_that_panics_when_bound_fails_its_binding(cx: &mut TestAppContext) {
     hacivat_sql_editor::install_quiet_panic_hook();
     let host = Arc::new(AnalysisHost::new(2));
     let d = LDoc::open(cx, &host, "SELECT bad FROM t;", pg());
