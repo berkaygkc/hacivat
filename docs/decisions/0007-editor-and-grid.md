@@ -3543,8 +3543,8 @@ tests `hacivat-app/tests/{status_lang,result_titles,sort_collation}.rs`. The eng
 - **Order.** The followed console's right group reads `[catalog] [Reduced] [mode] [Wrap]
   [Mixed line endings] [carets] [selected] [Ln, Col] [engine]` (`SegmentPart::ALL`). Catalog
   and Reduced never give way; Wrap gives way right after the engine version
-  (`Yield::Whole(55)`); the mode after the editor's counts and before the connection's path
-  (`Yield::Whole(35)`); then the M3c parts as before.
+  (`Yield::Whole(55)`); the mode after the encryption and before the editor's counts, "Mixed
+  line endings" and the connection's path (`Yield::Whole(47)`); then the M3c parts as before.
 - **The resolve mode** (D-055): "Playground" / "Script" ("Deneme" / "Betik", T36's
   `hv-status-resolve-*`), `text-2`, a button. Its tooltip explains the mode and says what a
   click does (`hv-status-resolve-{playground,script}-tip`). A click switches the document's
@@ -3614,8 +3614,10 @@ its header tooltip names it (M3c's `hv-grid-sort-*` texts). Otherwise M3's code 
   pushed the connection's path off the 960 px bar (M2b's `the_capsule_degrades_to_fit_the_minimum_window`)
   and made the console's message ellipsize while a cell that could leave stayed
   (`at_960_in_turkish_the_trust_segments_keep_their_place`, "hide before truncate"); the path and
-  the message are M2b/M3a rulings, the mode is not a trust signal. It leaves after the editor's
-  counts, before the path; the palette command still switches the mode.
+  the message are M2b/M3a rulings, the mode is not a trust signal. It leaves after the encryption
+  and before the editor's counts and "Mixed line endings" (an action: in pseudo-locale at 960 px
+  the mode pushed it off, shots `eol-mixed-*-en-XA-960x600`) and the path; the palette command
+  still switches the mode.
 - **"Reveal in explorer" in the hover card is not done** (ADR 0010 `## m5-t41`, carry).
 
 ### Tests

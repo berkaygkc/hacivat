@@ -682,12 +682,14 @@ fn give_editor(part: crate::console::status::SegmentPart) -> Give {
     match part {
         SegmentPart::Reduced => Yield::Never,
         // ## m5-t41 (design/m5-language surface 5): the catalog never gives way; Wrap gives way
-        // right after the engine version. The mode gives way after the editor's counts and
-        // before the path (deviation: the design keeps it always; the M2b ruling keeps the
-        // connection's path at the minimum window, `the_capsule_degrades_to_fit_the_minimum_window`).
+        // right after the engine version, the mode after the encryption and before the
+        // editor's counts, "Mixed line endings" and the path (deviation: the design keeps it
+        // always; the M2b ruling keeps the connection's path at the minimum window,
+        // `the_capsule_degrades_to_fit_the_minimum_window`, and the line endings button is an
+        // action the mode's cell must not push off, shots `eol-mixed-*-XA-960x600`).
         SegmentPart::Catalog => Yield::Never,
         SegmentPart::Wrap => Yield::Whole(55),
-        SegmentPart::Mode => Yield::Whole(35),
+        SegmentPart::Mode => Yield::Whole(47),
         SegmentPart::Selected => Yield::Whole(46),
         SegmentPart::Carets => Yield::Whole(45),
         SegmentPart::LineEndings => Yield::Whole(44),
