@@ -688,7 +688,7 @@ async fn binds_placeholders_and_the_simple_protocol_are_refused() {
 #[tokio::test]
 async fn text_columns_decode_lossless_over_com_query() {
     let (mut c, _server, _) = scripted(false, |cmd| match cmd.code {
-        COM_QUERY if cmd.text().starts_with("SET") => {
+        COM_QUERY if cmd.text().starts_with("SET @") => {
             let mut steps = header(&[column_def("s", T_VAR_STRING, 0, UTF8MB4, 40, 0)]);
             steps.push(Step::Packet(text_row(&[Some(&[0x66, 0xFC])])));
             steps.push(Step::Packet(text_row(&[None])));
@@ -737,7 +737,7 @@ async fn a_protocol_violation_abandons_the_connection_without_reading_on() {
     .concat();
     let rows = Arc::new(std::sync::Mutex::new(Some(rows)));
     let (mut c, server, _) = scripted(false, move |cmd| match cmd.code {
-        COM_QUERY if cmd.text().starts_with("SET") => {
+        COM_QUERY if cmd.text().starts_with("SET @") => {
             let mut steps = header(&[text_col("s")]);
             steps.extend(rows.lock().unwrap().take().unwrap_or_default());
             Some(steps)

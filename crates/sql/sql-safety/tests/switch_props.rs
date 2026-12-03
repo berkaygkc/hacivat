@@ -1922,6 +1922,82 @@ fn own_harness_is_never_weaker_than_the_interim_harness() {
 
 const NEW_DENIALS: &str = "tests/data/switch_false_denials.tsv";
 
+// ## m5-t26 (R-M5-96)
+/// The pinned rows the switch denies correctly although the interim path's effects were reads:
+/// dynamic SQL (MariaDB `EXECUTE IMMEDIATE`, whose statement is a string no parser reads) and
+/// DDL (`CREATE SERVER`). Side `interim_wrong`: R-M5-94's read gate does not count them.
+const INTERIM_WRONG: [(&str, &str); 4] = [
+    (
+        "t20:mariadb:c3d1d01afa4c93f4",
+        "R-M5-96: dynamic SQL / DDL; the switch's denial is correct",
+    ),
+    (
+        "t20:mariadb:9c2648c0baa9d665",
+        "R-M5-96: dynamic SQL / DDL; the switch's denial is correct",
+    ),
+    (
+        "t20:mysql:c380c24c2a5af64e",
+        "R-M5-96: dynamic SQL / DDL; the switch's denial is correct",
+    ),
+    (
+        "t20:mariadb:c380c24c2a5af64e",
+        "R-M5-96: dynamic SQL / DDL; the switch's denial is correct",
+    ),
+];
+
+/// R-M5-96: each `interim_wrong` row is `EXECUTE IMMEDIATE` or `CREATE SERVER`, and the switch
+/// denies it in all 15 cells. Prints the interim reference's 15 decisions (`HV-FACT`, the
+/// ruling's evidence of what the interim path allowed).
+#[test]
+fn interim_wrong_rows_are_dynamic_sql_or_ddl_and_denied() {
+    let cases: BTreeMap<String, golden::Case> = golden::cases()
+        .into_iter()
+        .map(|c| (c.id.clone(), c))
+        .collect();
+    for (id, evidence) in INTERIM_WRONG {
+        assert!(evidence.starts_with("R-M5-96: "), "{id}");
+        let c = cases
+            .get(id)
+            .unwrap_or_else(|| panic!("{id}: no such case"));
+        let upper = c.sql.to_ascii_uppercase();
+        assert!(
+            upper.starts_with("EXECUTE IMMEDIATE ") || upper.starts_with("CREATE SERVER "),
+            "{id}: {}",
+            c.sql
+        );
+        let new = classify(&c.sql, &c.ctx);
+        let old = classify_interim_reference(&c.sql, &c.ctx);
+        let mut cells = Vec::new();
+        for p in golden::PROFILES {
+            for a in golden::ACTORS {
+                assert!(
+                    matches!(decide(&new, p, a).verdict, Verdict::Deny(_)),
+                    "{id}: {p:?}/{a:?}"
+                );
+                let v = match decide(&old, p, a).verdict {
+                    Verdict::Allow => "A".to_string(),
+                    Verdict::Confirm(r) => format!(
+                        "C:{}",
+                        r.iter()
+                            .map(|x| format!("{:?}", x.code))
+                            .collect::<Vec<_>>()
+                            .join("+")
+                    ),
+                    Verdict::Deny(_) => "D".to_string(),
+                };
+                cells.push(format!("{p:?}/{a:?}={v}"));
+            }
+        }
+        println!(
+            "HV-FACT t26 R-M5-96 {id} {:?} {:?}: interim {:?} {}",
+            c.ctx.dialect.id,
+            c.sql,
+            old.request_class,
+            cells.join(" ")
+        );
+    }
+}
+
 /// Whether Task 20's server evidence says a server of `d`'s family accepts `sql` although our
 /// Strict parser refuses it (the pinned `<line>-we-reject.tsv` listings, statement column, line
 /// breaks as `\n`).
@@ -1975,12 +2051,20 @@ fn switch_false_denials() -> BTreeSet<String> {
                 .request_effects
                 .difference(sql_safety::EffectSet::UNKNOWN);
             let read = known.difference(sql_safety::EffectSet::READ).is_empty();
+            // ## m5-t26 (R-M5-96): a denial the ruling found correct, whatever the interim
+            // report read.
+            let side = if INTERIM_WRONG.iter().any(|(id, _)| *id == case.id) {
+                "interim_wrong"
+            } else if read {
+                "read"
+            } else {
+                "write"
+            };
             live.insert(format!(
-                "{}\t{:016x}\t{:?}\t{}",
+                "{}\t{:016x}\t{:?}\t{side}",
                 case.id,
                 golden::fnv1a(&case.sql),
                 case.ctx.dialect.id,
-                if read { "read" } else { "write" }
             ));
         }
     }
@@ -2002,7 +2086,8 @@ fn switch_false_denials_are_pinned() {
             "# M5 Task 26 (R-M5-75, R-M5-81, R-M5-94): the switch's false denials, pinned \
              exactly (`switch_props.rs` `switch_false_denials_are_pinned`): id, FNV-1a 64 of the \
              text, dialect, side (`read`: the interim report's effects are reads alone, its \
-             doubt aside; `write`: any other effect). A grammar fix removes rows; none is ever \
+             doubt aside; `write`: any other effect; `interim_wrong`: R-M5-96, a denial the \
+             ruling found correct, `INTERIM_WRONG`). A grammar fix removes rows; none is ever \
              added.\n",
         );
         for l in &live {
@@ -2039,10 +2124,9 @@ fn switch_false_denials_are_pinned() {
 }
 
 /// R-M5-94's merge gate: the switch denies no plain read the interim path allowed (Task 16c and
-/// Task 16d close the read rows of `switch_false_denials.tsv`; a row left is the PO's to accept,
-/// on the PO list). Ignored until those tasks merge; the controller runs it at T26's merge.
+/// Task 16d closed the read rows of `switch_false_denials.tsv`; R-M5-96's `interim_wrong` rows
+/// are no read). ## m5-t26: live since Task 16d merged into this branch.
 #[test]
-#[ignore = "R-M5-94: the merge gate, after Task 16c and Task 16d"]
 fn no_read_false_denials_remain() {
     let reads: Vec<String> = switch_false_denials()
         .into_iter()
@@ -2504,10 +2588,9 @@ fn destructive_alter_table_subcommands_need_a_confirmation() {
     );
 }
 
-/// Task 16c's grammar reads every form above (ignored until Task 16c merges into `m5` and this
-/// branch: then the two tests above check the walk on every form, none pending).
+/// Task 16c's grammar reads every form above (## m5-t26: live since Task 16c and Task 16d
+/// merged into this branch; the two tests above check the walk on every form, none pending).
 #[test]
-#[ignore = "T16c: our MySQL grammar reads these forms from Task 16c's merge (R-M5-75)"]
 fn t16c_forms_are_read_by_our_grammar() {
     let mut missing = Vec::new();
     for (d, sql) in T16C_SONAME {

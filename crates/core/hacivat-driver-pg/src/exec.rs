@@ -43,6 +43,10 @@ pub const RESET_SQL: &str = "CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET
      UNLISTEN *; SELECT pg_advisory_unlock_all(); DISCARD PLANS; DISCARD TEMP; \
      DISCARD SEQUENCES;";
 
+// ## m5-sec1
+/// Pins the client encoding back to the startup's (`Exec::pin_encoding`).
+pub const PIN_ENCODING_SQL: &str = "SET client_encoding = 'UTF8'";
+
 /// The SQL-level prepared statements of the session (`PREPARE`), never the protocol-level
 /// ones `tokio-postgres` keeps.
 pub const SQL_PREPARED: &str = "SELECT name FROM pg_prepared_statements WHERE from_sql";
@@ -321,6 +325,30 @@ impl Exec<'_> {
 
     pub async fn batch(&self, sql: &str) -> Result<(), RawError> {
         self.request(self.client.batch_execute(sql)).await
+    }
+
+    // ## m5-sec1 (ADR 0005 `## m5-sec1`)
+    /// Before `sql` goes out: when it holds a byte outside ASCII and the server last reported
+    /// a client encoding that does not lex as UTF-8 (`SJIS`, `BIG5`, `GBK`, `UHC`, `GB18030`
+    /// and `JOHAB` swallow a backslash after a UTF-8 lead byte when the server converts the
+    /// text), the encoding is pinned again with [`PIN_ENCODING_SQL`] and must then read
+    /// `UTF8`; otherwise nothing is sent and the pin's error (or `Unsupported`) is the
+    /// statement's. Pure ASCII text reads the same in every encoding PostgreSQL accepts from a
+    /// client (all are ASCII supersets), so it is sent as it is: a `ROLLBACK` in a failed
+    /// transaction, where the pin itself would fail, still goes out.
+    pub async fn pin_encoding(&self, sql: &str) -> Result<(), RawError> {
+        if sql.is_ascii() || self.wire.client_encoding_is_utf8() {
+            return Ok(());
+        }
+        self.batch(PIN_ENCODING_SQL).await?;
+        if self.wire.client_encoding_is_utf8() {
+            Ok(())
+        } else {
+            Err(RawError {
+                kind: RawErrorKind::Unsupported,
+                server: None,
+            })
+        }
     }
 
     /// The reset sequence (Q10), then the SQL-level prepared statements by name.

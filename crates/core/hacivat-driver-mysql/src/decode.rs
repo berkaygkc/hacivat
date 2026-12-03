@@ -59,6 +59,72 @@ use mysql_async::{Column, Value as My};
 /// The `binary` character set (collation 63): bytes, never text.
 pub const BINARY_CHARSET: u16 = 63;
 
+// ## m5-sec1 (ADR 0005 `## m5-sec1`)
+/// What a result column's collation ID says about the bytes of its text values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultCharset {
+    /// UTF-8 (`utf8mb3`, `utf8mb4`) or `binary`: decoded as they are.
+    Utf8,
+    /// Another character set (the session's `character_set_results` is not UTF-8, or
+    /// `NULL` and the column's own is not): the bytes are never read as UTF-8 text.
+    Foreign,
+    /// An ID this table does not know: decoded as before, but the connection checks its
+    /// character sets again before the next send.
+    Unknown,
+}
+
+/// The character set family of collation `id`. Below 256 every ID is one of MySQL's classic
+/// collations: the UTF-8 ones are `utf8mb3` 33, 76, 83, 192–215, 223 and `utf8mb4` 45, 46,
+/// 224–247; every other one (`gbk`, `big5`, `sjis`, `latin1`, `ucs2`, `gb18030` 248–250, …) is
+/// not UTF-8. 255–323 are MySQL 8's `utf8mb4_*_0900_*`; 1024 + n is MariaDB's `NO PAD`
+/// variant of n; 2048–2559 are MariaDB's `utf8mb3`/`utf8mb4` `uca1400` collations.
+pub fn result_charset(id: u16) -> ResultCharset {
+    let utf8_classic = |id: u16| matches!(id, 33 | 45 | 46 | 76 | 83 | 192..=215 | 223 | 224..=247);
+    match id {
+        BINARY_CHARSET => ResultCharset::Utf8,
+        0 => ResultCharset::Unknown,
+        1..=254 if utf8_classic(id) => ResultCharset::Utf8,
+        1..=254 => ResultCharset::Foreign,
+        255..=323 | 2048..=2559 => ResultCharset::Utf8,
+        1025..=1278 if utf8_classic(id - 1024) => ResultCharset::Utf8,
+        1025..=1278 => ResultCharset::Foreign,
+        _ => ResultCharset::Unknown,
+    }
+}
+
+/// Whether `c` is a column whose values the server sends as text in its character set
+/// (string, `ENUM`, `SET`, `JSON`: not numbers or temporal values, which are ASCII digits).
+fn carries_text(c: &Column) -> bool {
+    use ColumnType::*;
+    matches!(
+        c.column_type(),
+        MYSQL_TYPE_STRING
+            | MYSQL_TYPE_VAR_STRING
+            | MYSQL_TYPE_VARCHAR
+            | MYSQL_TYPE_TINY_BLOB
+            | MYSQL_TYPE_MEDIUM_BLOB
+            | MYSQL_TYPE_LONG_BLOB
+            | MYSQL_TYPE_BLOB
+            | MYSQL_TYPE_ENUM
+            | MYSQL_TYPE_SET
+            | MYSQL_TYPE_JSON
+    )
+}
+
+/// The least trustworthy character set among the text columns of a result (`Utf8` when none
+/// carries text): `Foreign` before `Unknown` before `Utf8`.
+pub fn columns_charset(columns: &[Column]) -> ResultCharset {
+    let mut worst = ResultCharset::Utf8;
+    for c in columns.iter().filter(|c| carries_text(c)) {
+        match result_charset(c.character_set()) {
+            ResultCharset::Foreign => return ResultCharset::Foreign,
+            ResultCharset::Unknown => worst = ResultCharset::Unknown,
+            ResultCharset::Utf8 => {}
+        }
+    }
+    worst
+}
+
 const MICROS_PER_SEC: i64 = 1_000_000;
 const MICROS_PER_DAY: i64 = 86_400 * MICROS_PER_SEC;
 /// The most bytes of a `BIT(64)` value.
@@ -120,6 +186,11 @@ impl Col {
     /// The decoder of column `c`.
     pub fn for_column(c: &Column) -> Col {
         use ColumnType::*;
+        // ## m5-sec1: text in a character set that is not UTF-8 is never read as UTF-8 text
+        // (it would show other characters): its bytes are kept as they came.
+        if carries_text(c) && result_charset(c.character_set()) == ResultCharset::Foreign {
+            return Col::Bytes;
+        }
         let flags = c.flags();
         let signed = !flags.contains(ColumnFlags::UNSIGNED_FLAG);
         let t = c.column_type();

@@ -218,6 +218,42 @@ fn mariadb_begin_not_atomic_is_a_block() {
     );
 }
 
+/// ## m5-t16c (C-M5-12): a labelled MariaDB block at the top level is one unit of the editor
+/// and the execution splits, with and without a client flavor (the cut at its first `;` was the
+/// parser's: `sql-parser`'s `top_level_block`, pinned in `tests/mysql_t16c.rs`).
+#[test]
+fn mariadb_labelled_blocks_are_one_unit() {
+    for (text, block) in [
+        (
+            "lbl: BEGIN NOT ATOMIC SELECT 1; SELECT 2; END lbl; SELECT 3",
+            "lbl: BEGIN NOT ATOMIC SELECT 1; SELECT 2; END lbl",
+        ),
+        (
+            "lbl: LOOP SELECT 1; LEAVE lbl; END LOOP lbl; SELECT 3",
+            "lbl: LOOP SELECT 1; LEAVE lbl; END LOOP lbl",
+        ),
+        (
+            "lbl:\nWHILE 1 DO\n  SELECT 1;\nEND WHILE lbl;\nSELECT 3",
+            "lbl:\nWHILE 1 DO\n  SELECT 1;\nEND WHILE lbl",
+        ),
+    ] {
+        for flavor in [ClientFlavor::None, ClientFlavor::MySqlCli] {
+            for mode in [SplitMode::Editor, SplitMode::Execution] {
+                let s = run(text, &ctx(DialectId::MariaDb), flavor, mode);
+                assert_eq!(
+                    texts(text, &s),
+                    [block, "SELECT 3"],
+                    "{flavor:?} {mode:?} {text}"
+                );
+                assert!(
+                    s.statements().all(|st| st.confidence == Confidence::Exact),
+                    "{flavor:?} {mode:?} {text}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn sqlite_begin_immediate_is_a_transaction() {
     assert_eq!(

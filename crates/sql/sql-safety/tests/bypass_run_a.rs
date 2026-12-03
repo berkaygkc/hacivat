@@ -179,7 +179,8 @@ fn run_a_every_row_matches_verdict_and_reasons() {
 /// The rows whose denial names more reasons after the switch (our Strict parser's reading or its
 /// refusal joins the union, R-M5-7), each with exactly the codes it adds: (dialect, row id, the
 /// statement, the added codes). Pinned exactly: a grammar fix that makes our reading agree
-/// removes a row; the switch never needs a new one (it never relaxes, R-M5-26).
+/// removes a row, and one that reads a form `sqlparser` still refuses adds its codes (stricter);
+/// the switch never needs a row for a relaxation (it never relaxes, R-M5-26).
 const SWITCH_ADDED_REASONS: &[(DialectId, &str, &str, &[&str])] = &[
     (
         DialectId::MySql,
@@ -234,6 +235,27 @@ const SWITCH_ADDED_REASONS: &[(DialectId, &str, &str, &[&str])] = &[
         "M10",
         "INSTALL PLUGIN hv SONAME 'hv.so'",
         &["AdminControl", "ProcessExec"],
+    ),
+    // ## m5-t26 (the merge with Task 16d): Task 16c's grammar reads `CREATE FUNCTION … SONAME`
+    // and `ALTER USER USER()`, which `sqlparser` still refuses: our reading's codes join its
+    // `ParseError` (stricter, never weaker; the deny stays).
+    (
+        DialectId::MySql,
+        "M11",
+        "CREATE FUNCTION hv_t23_udf RETURNS STRING SONAME 'hv_t23.so'",
+        &["ProcessExec", "SchemaChange"],
+    ),
+    (
+        DialectId::MySql,
+        "n-3",
+        "ALTER USER USER() IDENTIFIED BY 'hv_t23_changed'",
+        &["PrivilegeGrant", "SchemaChange"],
+    ),
+    (
+        DialectId::MariaDb,
+        "M11",
+        "CREATE FUNCTION hv_t23_udf RETURNS STRING SONAME 'hv_t23.so'",
+        &["ProcessExec", "SchemaChange"],
     ),
     // Our MariaDB grammar marks `RETURNING` classifier-unsupported (Task 23; T28's ruling and
     // Task 16c decide it): a refusal, so `Unknown` on top of the write it is.

@@ -557,10 +557,18 @@ fn worker_never_parses_on_the_ui_thread(cx: &mut TestAppContext) {
     type_into(&mut d, cx, 10);
     let ui = std::thread::current().id();
     let passes = passes(&d);
-    assert!(
-        passes.iter().map(|p| p.3).sum::<usize>() >= 3,
-        "the worker parsed: {passes:?}"
-    );
+    // ## m5-t36 (named exception): parses plus hits of the process's shared green cache (see
+    // `worker_parses_only_on_a_big_stack`).
+    let served: usize = d
+        .svc
+        .syntax_trace()
+        .into_iter()
+        .map(|e| match e {
+            SyntaxEvent::Pass { stats, .. } => stats.parsed + stats.cache_hits,
+            _ => 0,
+        })
+        .sum();
+    assert!(served >= 3, "the worker parsed: {passes:?}");
     for (version, thread, _, _) in &passes {
         assert_ne!(*thread, ui, "version {version} parsed on the UI thread");
     }
@@ -588,7 +596,19 @@ fn worker_parses_only_on_a_big_stack(cx: &mut TestAppContext) {
         settle(cx, &d);
         let passes = passes(&d);
         assert!(passes.len() >= 2, "{passes:?}");
-        assert!(passes.iter().map(|p| p.3).sum::<usize>() >= 6);
+        // ## m5-t36 (named exception): the green cache is the process's analysis host's now
+        // (one per app, R-M5-5), shared with every other test of this binary, so a statement
+        // another test parsed is a cache hit here: the passes' work is parses plus hits.
+        let served: usize = d
+            .svc
+            .syntax_trace()
+            .into_iter()
+            .map(|e| match e {
+                SyntaxEvent::Pass { stats, .. } => stats.parsed + stats.cache_hits,
+                _ => 0,
+            })
+            .sum();
+        assert!(served >= 6, "{passes:?}");
         assert!(
             passes.iter().all(|p| p.2),
             "a pass ran off a big stack: {passes:?}"

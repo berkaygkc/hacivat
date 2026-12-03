@@ -17,6 +17,8 @@ use crate::format::{FormatCtx, install_functions};
 use crate::negotiate::Negotiated;
 use crate::pseudo::{PseudoMode, transform_resource};
 use crate::render::{Rendered, Sink, missing, render, render_english, render_or_missing};
+// ## m5-t42-settings (named line)
+use crate::render::render_english_attr;
 
 /// What the formatters need besides the UI chain (F7).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -221,6 +223,15 @@ impl L10n {
     pub fn t_english(&self, id: &str) -> String {
         let rt = self.current.load();
         render_english(&rt, id).unwrap_or_else(|| missing(&rt, id, Sink::Machine).text)
+    }
+
+    // ## m5-t42-settings (named item)
+    /// Attribute `attr` of message `id` from the `en` bundle only, without isolation marks (the
+    /// English search layer of a title kept in an attribute, a lint rule's `.title`); `None` when
+    /// English has no such attribute.
+    pub fn t_english_attr(&self, id: &str, attr: &str) -> Option<String> {
+        let rt = self.current.load();
+        render_english_attr(&rt, id, Some(attr))
     }
 
     fn text(&self, id: &str, args: Vec<(&'static str, ArgValue)>, sink: Sink) -> String {

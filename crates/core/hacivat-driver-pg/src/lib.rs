@@ -46,8 +46,11 @@ pub use tokio_postgres::config::SslMode;
 #[doc(hidden)]
 pub use connect::connect_conn_with;
 pub use exec::{NOTICE_CAP, RESET_SQL, SQL_PREPARED, deallocate_sql};
+// ## m5-sec1
+pub use exec::PIN_ENCODING_SQL;
 #[doc(hidden)]
 pub use tokio_postgres::config::ChannelBinding as ChannelBindingMode;
+pub use wire::encoding_lexes_as_utf8;
 #[doc(hidden)]
 pub use wire::{InsecureAuthRefusedMarker, Observer, ObserverMode, TlsRefusedMarker, WireState};
 

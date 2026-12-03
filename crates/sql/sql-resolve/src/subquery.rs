@@ -554,6 +554,19 @@ pub struct MapOracle<'a> {
     parse: bool,
     holds: Option<&'a [TextRange]>,
     missed: AtomicBool,
+    // ## m5-t36 (named exception; ADR 0010 `## m5-t28` carry)
+    /// Where a parse on a miss runs: the app's parse pool (`None`: a scoped big-stack thread).
+    pool: Option<OnPool>,
+}
+
+// ## m5-t36 (named exception)
+/// The parse pool a [`MapOracle`] parses on.
+struct OnPool(std::sync::Arc<sql_parser::pool::ParsePool>);
+
+impl std::fmt::Debug for OnPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("OnPool").field(&self.0.threads()).finish()
+    }
 }
 
 impl<'a> MapOracle<'a> {
@@ -565,7 +578,17 @@ impl<'a> MapOracle<'a> {
             parse,
             holds: None,
             missed: AtomicBool::new(false),
+            pool: None,
         }
+    }
+
+    // ## m5-t36 (named exception; ADR 0010 `## m5-t28` carry)
+    /// Parses a statement the map lacks on `pool` (the app's parse pool, an owned job: the
+    /// document snapshot is an O(1) clone) instead of a scoped big-stack thread per question.
+    #[must_use]
+    pub fn with_pool(mut self, pool: std::sync::Arc<sql_parser::pool::ParsePool>) -> Self {
+        self.pool = Some(OnPool(pool));
+        self
     }
 
     /// Reads the lexical holds from `holds` ([`document_query_holds`] of the very document it
@@ -606,6 +629,15 @@ impl<'a> MapOracle<'a> {
         }
         if self.parse {
             let strict = stmt.strict;
+            // ## m5-t36: on the app's pool when one was handed over.
+            if let Some(pool) = &self.pool {
+                let doc = doc.clone();
+                return Some(
+                    pool.0
+                        .run(move || statement_subqueries(&doc, strict))
+                        .unwrap_or_default(),
+                );
+            }
             return Some(on_big_stack(|| statement_subqueries(doc, strict)).unwrap_or_default());
         }
         self.missed.store(true, Ordering::Relaxed);

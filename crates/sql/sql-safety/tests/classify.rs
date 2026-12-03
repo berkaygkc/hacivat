@@ -638,9 +638,20 @@ fn a_context_change_makes_every_later_item_unknown() {
         ),
     ] {
         let r = classify(s, &script(d));
+        assert!(!read_only_allows(&r), "{d:?} {s}");
+        // ## m5-sec1 (named exception; ADR 0005 `## m5-sec1`): after a MySQL/MariaDB item that
+        // may change the client character set (`sql_mode`, `SET NAMES`, `EXECUTE`), a script
+        // sent as one has no known boundary: pre-decided, stricter than an `Unknown` item.
+        if r.pre_decision.is_some() {
+            assert!(
+                matches!(d, DialectId::MySql | DialectId::MariaDb)
+                    && has_reason(&r, ReasonCode::AmbiguousBoundary),
+                "{d:?} {s}: {r:?}"
+            );
+            continue;
+        }
         let last = r.items.last().unwrap();
         assert_eq!(last.class, CoarseClass::Unknown, "{d:?} {s}: {r:?}");
-        assert!(!read_only_allows(&r), "{d:?} {s}");
     }
     // A harmless SET and plain reads change nothing.
     let r = classify(

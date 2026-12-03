@@ -5707,3 +5707,261 @@ hv-editor-soft-wrap-on = Satır sarma açık
 hv-editor-soft-wrap-off = Satır sarma kapalı
 # Review: PO
 hv-editor-soft-wrap-reduced = Kısıtlı modda satırlar sarılmaz (büyük dosya); hiçbir şey değişmedi.
+
+## m5-t36-status
+# Review: PO
+hv-status-resolve-playground = Deneme
+# Review: PO
+hv-status-resolve-script = Betik
+
+## m5-t42-settings
+# Review: PO
+hv-settings-nav-completion = Tamamlama
+# Review: PO
+hv-settings-nav-formatting = Biçimlendirme
+# Review: PO
+hv-settings-nav-lint = Denetim
+# Review: PO
+hv-settings-section-completion = TAMAMLAMA
+# Review: PO
+hv-settings-section-formatting = BİÇİMLENDİRME
+# Review: PO
+hv-settings-section-lint = DENETİM
+# Review: PO
+hv-settings-soft-wrap = Satır sarma
+# Review: PO
+hv-settings-soft-wrap-note = Uzun satırlar yana kaymak yerine bir alt sırada sürer. Büyük dosyalarda satırlar sarılmaz.
+# Review: PO
+hv-settings-resolve-console = Yeni konsollar adları şöyle denetler
+# Review: PO
+hv-settings-resolve-file = Yeni betik dosyaları adları şöyle denetler
+# Review: PO
+hv-settings-resolve-playground = Deneme
+# Review: PO
+hv-settings-resolve-script = Betik
+# Review: PO
+hv-settings-resolve-note = Deneme her ifadeyi yalnızca veritabanına göre denetler; Betik, üstündeki ifadelerin oluşturduklarını da hesaba katar. Durum çubuğu tek bir belgeyi değiştirir.
+# Review: PO
+hv-settings-compl-auto = Yazarken önerileri aç
+# Variables:
+#   $keys (String) - the shortcut of Show suggestions as the keyboard shows it, e.g. ⌃Space.
+# Review: PO
+hv-settings-compl-auto-note = { $keys } onları her zaman açar.
+# Review: PO
+hv-settings-compl-after = FROM ve JOIN'den sonra aç
+# Review: PO
+hv-settings-compl-after-note = FROM, JOIN, INTO, UPDATE ya da TABLE'dan sonra bir boşluk listeyi açar.
+# Review: PO
+hv-settings-compl-alias = Tablolara takma ad ekle
+# Review: PO
+hv-settings-compl-alias-note = Sonraki sütunlar takma adı kullanır. Sorguda zaten geçen bir tablo her zaman takma ad alır.
+# Review: PO
+hv-settings-compl-scope = Tabloları şuradan öner
+# Review: PO
+hv-settings-compl-scope-path = Arama yolu
+# Review: PO
+hv-settings-compl-scope-all = Tüm şemalar
+# Review: PO
+hv-settings-compl-qual-db = Şemanın önüne veritabanını yaz
+# Review: PO
+hv-settings-compl-qual-schema = Tablonun önüne şemayı yaz
+# Review: PO
+hv-settings-compl-qual-table = Sütunun önüne tabloyu yaz
+# Review: PO
+hv-settings-compl-qual-always = Her zaman
+# Review: PO
+hv-settings-compl-qual-clash = Adlar çakışınca
+# Review: PO
+hv-settings-compl-qual-never = Hiçbir zaman
+# Review: PO
+hv-settings-compl-qual-note = "Hiçbir zaman" seçiliyken de kısa biçim başka bir şeyi gösterecekse ad tam yazılır.
+# Review: PO
+hv-settings-compl-kwcase = Anahtar sözcük yazımı
+# Review: PO
+hv-settings-compl-kwcase-typed = Yazıldığı gibi
+# Review: PO
+hv-settings-compl-kwcase-upper = BÜYÜK
+# Review: PO
+hv-settings-compl-kwcase-lower = küçük
+# Review: PO
+hv-settings-compl-join-order = JOIN koşulunun sırası
+# Review: PO
+hv-settings-compl-join-order-note = Hacivat'ın yazdığı ON koşulunda hangi tablonun önce geleceği: sorguda zaten olan mı, yoksa birleştirilen mi.
+# Review: PO
+hv-settings-compl-heur = Birleşimleri adlardan tahmin et
+# Review: PO
+hv-settings-compl-heur-note = Yalnızca İngilizce çoğullar (customer_id → customers). Gerçek yabancı anahtarlar her zaman çalışır. Türkçe adlar için bağlantının ayar dosyasına bir kural ekleyin.
+# Review: PO
+hv-settings-compl-custom = Kendi tablo takma adlarınız
+# Review: PO
+hv-settings-compl-custom-note = Virgülle ayrılmış tablo = takma ad çiftleri, örneğin customers = cu. Şemayla yazılmış ad (sales.orders = so) önce gelir.
+# Variables:
+#   $pair (String) - the pair as typed, verbatim, e.g. orders o.
+# Review: PO
+hv-settings-compl-custom-error = Kaydedilmedi: { $pair } bir tablo = takma ad çifti değil. Tablo adında noktalar arasında boş bölüm olmaz; takma ad bir harf ya da _ ile başlar, ardından harf, rakam, _ ya da $ gelir.
+# Variables:
+#   $max (Number) - the most aliases there may be, e.g. 200.
+# Review: PO
+hv-settings-compl-custom-too-many = Kaydedilmedi: en çok { $max } takma ad olabilir.
+# Review: PO
+hv-settings-compl-usage = Seçtiklerimi üste al
+# Review: PO
+hv-settings-compl-usage-note = Yalnızca bu bilgisayarda, yalnızca adlar tutulur ve iki haftada silikleşir. Geçmiş kapalıyken hiçbir şey kaydedilmez.
+# Review: PO
+hv-settings-compl-history = Tamamlama geçmişi
+# Review: PO
+hv-settings-compl-clear = Tamamlama geçmişini temizle
+# Variables:
+#   $count (Number) - the names deleted, e.g. 12.
+# Review: PO
+hv-settings-compl-cleared = { $count ->
+        [0] Temizlenecek tamamlama geçmişi yoktu.
+        [one] Tamamlama geçmişi temizlendi (1 ad).
+       *[other] Tamamlama geçmişi temizlendi ({ $count } ad).
+    }
+# Review: PO
+hv-settings-compl-clear-failed = Tamamlama geçmişi temizlenemedi. Hiçbir şey değişmedi.
+# Review: PO
+hv-settings-compl-clear-title = Tamamlama geçmişi temizlensin mi?
+# Review: PO
+hv-settings-compl-clear-body = Hacivat'ın seçtiğiniz önerilerden öğrendikleri, tüm bağlantılar için bu bilgisayardan silinir. Bu geri alınamaz.
+# Review: PO
+hv-settings-compl-clear-btn = Geçmişi temizle
+# Review: PO
+hv-settings-compl-clear-damaged = Geçmiş dosyası bozuktu; Hacivat onu yedek olarak ayırdı. Tamamlama geçmişi ondan temizlenmedi; yeni dosyayı temizlemek için yeniden temizleyin.
+# Review: PO
+hv-settings-fmt-preset = Hazır ayar
+# Review: PO
+hv-settings-fmt-preset-default = Varsayılan
+# Review: PO
+hv-settings-fmt-preset-compact = Sıkı
+# Review: PO
+hv-settings-fmt-preset-aligned = Hizalı
+# Variables:
+#   $n (Number) - the options that differ, e.g. 2.
+# Review: PO
+hv-settings-fmt-custom = { $n ->
+        [one] Özel: 1 seçenek hazır ayardan farklı. Bir hazır ayar seçmek onu sıfırlar.
+       *[other] Özel: { $n } seçenek hazır ayardan farklı. Bir hazır ayar seçmek bunları sıfırlar.
+    }
+# Review: PO
+hv-settings-fmt-kwcase = Anahtar sözcükler
+# Review: PO
+hv-settings-fmt-case-upper = BÜYÜK
+# Review: PO
+hv-settings-fmt-case-lower = küçük
+# Review: PO
+hv-settings-fmt-case-preserve = Yazıldığı gibi
+# Review: PO
+hv-settings-fmt-case-keywords = Anahtar sözcükler gibi
+# Review: PO
+hv-settings-fmt-names = Tablo ve sütun adları
+# Review: PO
+hv-settings-fmt-names-value = Yazıldığı gibi korunur (bu sürümde tek seçenek)
+# Review: PO
+hv-settings-fmt-indent = Girinti
+# Review: PO
+hv-settings-fmt-indent-tab = Sekme
+# Review: PO
+hv-settings-fmt-width = Satır genişliği
+# Review: PO
+hv-settings-fmt-width-range = 20 ile 1.000 karakter
+# Variables:
+#   $width (Number) - the width saved instead, e.g. 1,000.
+# Review: PO
+hv-settings-fmt-width-clamped = { $width } yapıldı (20 ile 1.000)
+# Review: PO
+hv-settings-fmt-commas = Virgüller
+# Review: PO
+hv-settings-fmt-line-end = Satır sonunda
+# Review: PO
+hv-settings-fmt-line-start = Satır başında
+# Review: PO
+hv-settings-fmt-andor = AND ve OR
+# Review: PO
+hv-settings-fmt-blank = İfadeler arasında boş satır
+# Review: PO
+hv-settings-fmt-values = VALUES satırlarını hizala
+# Review: PO
+hv-settings-fmt-values-note = En çok 1.000 satıra kadar; daha uzun listeler tek sütunda kalır.
+# Review: PO
+hv-settings-fmt-aliases = Takma adları hizala
+# Review: PO
+hv-settings-fmt-on-save = Kaydederken biçimlendir
+# Review: PO
+hv-settings-fmt-on-save-note = Yalnızca betik dosyaları; konsol kendiliğinden biçimlendirilmez.
+# Variables:
+#   $n (Number) - the options it shows, e.g. 7.
+# Review: PO
+hv-settings-fmt-more = { $n } seçenek daha
+# Review: PO
+hv-settings-fmt-fewer = Daha az seçenek
+# Review: PO
+hv-settings-fmt-type-case = Tür adları
+# Review: PO
+hv-settings-fmt-type-case-note = Yalnızca INT gibi anahtar sözcük olarak yazılan tür adları.
+# Review: PO
+hv-settings-fmt-function-case = İşlev adları
+# Review: PO
+hv-settings-fmt-function-case-note = Yalnızca COALESCE gibi anahtar sözcük olarak yazılan işlev adları.
+# Review: PO
+hv-settings-fmt-literal-case = NULL, TRUE ve FALSE
+# Review: PO
+hv-settings-fmt-coldefs = Sütun tanımlarını hizala
+# Review: PO
+hv-settings-fmt-assignments = SET atamalarını hizala
+# Review: PO
+hv-settings-fmt-semicolon = Noktalı virgül ayrı satırda
+# Review: PO
+hv-settings-fmt-final-newline = Dosyayı satır sonuyla bitir
+# Review: PO
+hv-settings-fmt-preview = Önizleme
+# Review: PO
+hv-settings-fmt-preview-note = Sabit bir örnek, bu sayfadaki seçeneklerle biçimlendirilir.
+# Review: PO
+hv-settings-fmt-preview-unavailable = Bu seçeneklerle önizleme yapılamıyor.
+# Review: PO
+hv-settings-fmt-result-names = Biçimlendirme yalnızca boşlukları, satır sonlarını ve anahtar sözcüklerin yazımını değiştirir. MySQL, MariaDB ve SQLite takma adı olmayan bir sonuç sütununu metniyle adlandırır; bu yüzden orada yeniden biçimlendirme sütunun adını değiştirebilir. Böyle sütunlara takma ad verin (SELECT a + 1 AS total).
+# Review: PO
+hv-settings-lint-rule = Kural
+# Review: PO
+hv-settings-lint-sev = Önem
+# Review: PO
+hv-settings-lint-error = Hata
+# Review: PO
+hv-settings-lint-warning = Uyarı
+# Review: PO
+hv-settings-lint-info = Bilgi
+# Review: PO
+hv-settings-lint-hint = İpucu
+# Review: PO
+hv-settings-lint-off = Kapalı
+# Review: PO
+hv-settings-lint-fix-safe = Güvenli düzeltme
+# Review: PO
+hv-settings-lint-fix-unsafe = Düzeltme var, tek tıkla değil
+# Review: PO
+hv-settings-lint-group-correctness = Doğruluk
+# Review: PO
+hv-settings-lint-group-destructive = Yıkıcı
+# Review: PO
+hv-settings-lint-group-suspicious = Şüpheli
+# Review: PO
+hv-settings-lint-group-style = Biçem
+# Variables:
+#   $file (String) - the project file's path in the library, verbatim, e.g. .hacivat/sql.toml.
+#   $n (Number) - the rules it sets, e.g. 3.
+#   $library (String) - the library's name, verbatim, e.g. orders-scripts.
+# Review: PO
+hv-settings-lint-project = { $file }, { $library } içindeki betikler için { $n } kural belirliyor. Hacivat bu dosyayı yalnızca okur, hiç yazmaz.
+# Variables:
+#   $level (String) - the severity the file sets, as the choices name it, e.g. Kapalı.
+#   $file (String) - the project file's path in the library, verbatim, e.g. .hacivat/sql.toml.
+# Review: PO
+hv-settings-lint-set-in = { $level } · { $file } içinde ayarlı
+# Review: PO
+hv-settings-lint-suppress-note = -- hacivat-lint: off kural-kimliği yorumu bir kuralı tek bir ifade için kapatır.
+# Review: PO
+hv-settings-lint-sqlite = SQLite'ta eksik GROUP BY
+# Review: PO
+hv-settings-lint-sqlite-note = SQLite, bir toplama işlevinin yanında GROUP BY dışındaki bir sütunu adlandıran sorguyu çalıştırır ve değeri grubun herhangi bir satırından alır; diğer veritabanları bunu reddeder. Kapalı: kural SQLite'ta bir şey söylemez.

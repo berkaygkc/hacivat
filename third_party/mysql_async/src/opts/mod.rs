@@ -1254,8 +1254,12 @@ impl Opts {
     }
 
     pub(crate) fn get_mariadb_capabilities(&self) -> MariadbCapabilities {
+        // HACIVAT PATCH §8: MARIADB_CLIENT_CACHE_METADATA removed. With it, MariaDB omits a
+        // prepared statement's column definitions on COM_STMT_EXECUTE when it deems them
+        // unchanged, and the client reuses the ones it cached; a changed
+        // character_set_results does not count as a change, so the cached definitions name
+        // the old character set while the rows come in the new one.
         MariadbCapabilities::MARIADB_CLIENT_STMT_BULK_OPERATIONS
-            | MariadbCapabilities::MARIADB_CLIENT_CACHE_METADATA
             | MariadbCapabilities::MARIADB_CLIENT_BULK_UNIT_RESULTS
     }
 

@@ -1286,3 +1286,216 @@ async fn a_cancel_whose_connection_never_closes_times_out() {
     let _ = keep_tx.send(());
     drop(server.await.unwrap());
 }
+
+// ---------------------------------------------------------------------------------------------
+// ## m5-sec1: the client encoding the server reads text in (ADR 0005 `## m5-sec1`).
+
+fn parameter_status(name: &str, value: &str) -> Vec<u8> {
+    frame(b'S', format!("{name}\0{value}\0").as_bytes())
+}
+
+/// The observer keeps the last `client_encoding` the server reported; before any report it is
+/// the startup's `UTF8`. A value it cannot read whole is never vouched for; other parameters
+/// never touch it.
+#[test]
+fn the_observer_tracks_the_reported_client_encoding() {
+    let mut o = observer(InsecureAuth::Allow, None);
+    assert!(
+        o.state().client_encoding_is_utf8(),
+        "unreported: the startup's UTF8"
+    );
+    feed_bytewise(
+        &mut o,
+        &[
+            auth_ok(),
+            parameter_status("client_encoding", "UTF8"),
+            ready(b'I'),
+        ]
+        .concat(),
+    );
+    assert!(o.state().client_encoding_is_utf8());
+    for (value, utf8) in [
+        ("SJIS", false),
+        ("UNICODE", true),
+        ("BIG5", false),
+        ("utf8", true),
+        ("GBK", false),
+        ("LATIN1", false),
+        ("UTF8", true),
+        ("GB18030", false),
+        ("UHC", false),
+        ("JOHAB", false),
+        ("", false),
+    ] {
+        assert!(feed_ok(&mut o, &parameter_status("client_encoding", value)));
+        assert_eq!(o.state().client_encoding_is_utf8(), utf8, "{value:?}");
+    }
+    assert!(feed_ok(
+        &mut o,
+        &parameter_status("client_encoding", "SJIS")
+    ));
+    // Another parameter, however long, leaves it alone.
+    assert!(feed_ok(
+        &mut o,
+        &parameter_status("application_name", &"x".repeat(500))
+    ));
+    assert!(feed_ok(
+        &mut o,
+        &parameter_status("server_encoding", "UTF8")
+    ));
+    assert!(!o.state().client_encoding_is_utf8());
+    assert!(feed_ok(
+        &mut o,
+        &parameter_status("client_encoding", "UTF8")
+    ));
+    // A value past the observer's capture is not read whole: not vouched for.
+    assert!(feed_ok(
+        &mut o,
+        &parameter_status("client_encoding", &format!("UTF8{}", " ".repeat(100)))
+    ));
+    assert!(!o.state().client_encoding_is_utf8());
+    assert!(feed_ok(
+        &mut o,
+        &parameter_status("client_encoding", "UTF8")
+    ));
+    assert!(o.state().client_encoding_is_utf8());
+    assert!(hacivat_driver_pg::encoding_lexes_as_utf8("unicode"));
+    assert!(!hacivat_driver_pg::encoding_lexes_as_utf8("SQL_ASCII"));
+}
+
+/// The reviewer's path: the session reports `SJIS` (a `DO` block's `set_config`, say); the
+/// next statement with a byte outside ASCII is preceded by the pin, and goes out only once the
+/// server reported `UTF8` again. ASCII text goes out as it is (it reads the same in every
+/// client encoding PostgreSQL accepts).
+#[tokio::test]
+async fn a_reported_sjis_encoding_is_pinned_before_non_ascii_text() {
+    let attack = "SELECT E'丁\\'; DELETE FROM actor; --'";
+    let (mut conn, mut s) = plaintext_session().await;
+    let server = tokio::spawn(async move {
+        assert_eq!(read_query(&mut s).await, "DO $$ BEGIN END $$");
+        s.write_all(
+            &[
+                parameter_status("client_encoding", "SJIS"),
+                command_complete("DO"),
+                ready(b'I'),
+            ]
+            .concat(),
+        )
+        .await
+        .unwrap();
+        // ASCII: sent as it is.
+        assert_eq!(read_query(&mut s).await, "SHOW client_encoding");
+        s.write_all(&[command_complete("SHOW"), ready(b'I')].concat())
+            .await
+            .unwrap();
+        // Not ASCII: the pin first.
+        assert_eq!(
+            read_query(&mut s).await,
+            hacivat_driver_pg::PIN_ENCODING_SQL
+        );
+        s.write_all(
+            &[
+                parameter_status("client_encoding", "UTF8"),
+                command_complete("SET"),
+                ready(b'I'),
+            ]
+            .concat(),
+        )
+        .await
+        .unwrap();
+        let q = read_query(&mut s).await;
+        s.write_all(&[command_complete("SELECT 1"), ready(b'I')].concat())
+            .await
+            .unwrap();
+        (q, s)
+    });
+    conn.execute("DO $$ BEGIN END $$", simple(10))
+        .await
+        .unwrap();
+    assert!(!conn.wire_state().client_encoding_is_utf8());
+    conn.execute("SHOW client_encoding", simple(10))
+        .await
+        .unwrap();
+    conn.execute(attack, simple(10)).await.unwrap();
+    assert!(conn.wire_state().client_encoding_is_utf8());
+    let (q, _s) = server.await.unwrap();
+    assert_eq!(q, attack, "the statement went out after the pin");
+}
+
+/// A pin the server refuses (a failed transaction: `25P02`), or one after which the server
+/// still reports another encoding, refuses the statement: it never goes out. `batch` and the
+/// typed path (Run as one) check too.
+#[tokio::test]
+async fn a_pin_that_does_not_take_refuses_the_statement() {
+    let (mut conn, mut s) = plaintext_session().await;
+    let server = tokio::spawn(async move {
+        assert_eq!(read_query(&mut s).await, "SELECT 1");
+        s.write_all(
+            &[
+                parameter_status("client_encoding", "BIG5"),
+                command_complete("SELECT 1"),
+                ready(b'E'),
+            ]
+            .concat(),
+        )
+        .await
+        .unwrap();
+        // execute: the pin fails in the failed transaction.
+        assert_eq!(
+            read_query(&mut s).await,
+            hacivat_driver_pg::PIN_ENCODING_SQL
+        );
+        s.write_all(&[error("25P02"), ready(b'E')].concat())
+            .await
+            .unwrap();
+        // batch: the pin answers without a new report.
+        assert_eq!(
+            read_query(&mut s).await,
+            hacivat_driver_pg::PIN_ENCODING_SQL
+        );
+        s.write_all(&[command_complete("SET"), ready(b'E')].concat())
+            .await
+            .unwrap();
+        // The typed path (Run as one): refused the same way.
+        assert_eq!(
+            read_query(&mut s).await,
+            hacivat_driver_pg::PIN_ENCODING_SQL
+        );
+        s.write_all(&[command_complete("SET"), ready(b'E')].concat())
+            .await
+            .unwrap();
+        // ASCII still goes out (a `ROLLBACK` must).
+        let q = read_query(&mut s).await;
+        s.write_all(&[command_complete("ROLLBACK"), ready(b'I')].concat())
+            .await
+            .unwrap();
+        (q, s)
+    });
+    conn.execute("SELECT 1", simple(10)).await.unwrap();
+    let e = conn
+        .execute("SELECT 'ş'; DELETE FROM actor", simple(10))
+        .await
+        .unwrap_err();
+    assert_eq!(e.kind, RawErrorKind::Db);
+    assert_eq!(e.server.and_then(|m| m.sqlstate).as_deref(), Some("25P02"));
+    let e = conn.batch("SELECT 'ş'").await.unwrap_err();
+    assert_eq!(e.kind, RawErrorKind::Unsupported);
+    let spec = hacivat_driver::QuerySpec {
+        sql: "SELECT 'ş'",
+        binds: &[],
+        protocol: Protocol::Simple,
+        suspendable: false,
+        first_rows: 10,
+        chunk_rows: 10,
+        chunk_bytes: 1 << 20,
+        cell_cap: 1 << 20,
+        max_result_sets: 1,
+    };
+    assert_eq!(
+        conn.query(spec).await.unwrap_err().kind,
+        RawErrorKind::Unsupported
+    );
+    conn.execute("ROLLBACK", simple(10)).await.unwrap();
+    let (q, _s) = server.await.unwrap();
+    assert_eq!(q, "ROLLBACK", "nothing else went out");
+}

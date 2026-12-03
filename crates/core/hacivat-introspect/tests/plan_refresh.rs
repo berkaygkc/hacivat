@@ -1573,6 +1573,67 @@ async fn an_unanswered_question_is_folded_into_the_next() {
 /// m5: a namespace marked stale while a pass of it is loading is published stale.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_namespace_loading_when_marked_is_published_stale() {
+    let state = loading_when_marked().await;
+    assert!(
+        matches!(state, LoadState::Loaded { stale: true, .. }),
+        "{state:?}"
+    );
+}
+
+// ## m5-ci-9: the Windows CI race of the test above, run many times.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_namespace_loading_when_marked_is_published_stale_every_time() {
+    let mut fresh = 0;
+    for _ in 0..500 {
+        if !matches!(
+            loading_when_marked().await,
+            LoadState::Loaded { stale: true, .. }
+        ) {
+            fresh += 1;
+        }
+    }
+    assert_eq!(fresh, 0, "published fresh {fresh} times in 500");
+}
+
+/// m5-ci-9: a merge the mass-deletion guard held was read before a DDL that marks its
+/// namespace stale while the question is open; confirmed later, it is published stale.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_merge_confirmed_after_a_mark_is_published_stale() {
+    let tables: Vec<FakeObject> = (0..30)
+        .map(|i| FakeObject::table(&format!("t{i}"), &["a"]).with_oid(600 + i))
+        .collect();
+    let r = loaded_rig(tables).await;
+    let now: Vec<FakeObject> = (0..5)
+        .map(|i| FakeObject::table(&format!("t{i}"), &["a"]).with_oid(600 + i))
+        .collect();
+    r.fake.put_ns(ns("public"), now);
+    let c = coordinator(&r.handle, DbmsKind::Postgres, RefreshAfterDdl::Always);
+    bounded(c.submit(S, plan(&["create table public.n(a int)"], pg_autocommit())))
+        .await
+        .unwrap();
+    assert!(
+        r.handle.pending_confirmation(&ns("public")).is_some(),
+        "the pass is held"
+    );
+    // Another DDL while the question is open, under `never`: the namespace is marked stale.
+    c.set_preference(RefreshAfterDdl::Never);
+    bounded(c.submit(S, plan(&["create table public.m(a int)"], pg_autocommit())))
+        .await
+        .unwrap();
+    // The mark and the answer go to the engine in this order (one command channel).
+    bounded(r.handle.confirm_pending(ns("public"), true))
+        .await
+        .unwrap();
+    let state = ns_state(&r, &ns("public"));
+    assert!(
+        matches!(state, LoadState::Loaded { stale: true, .. }),
+        "{state:?}"
+    );
+}
+
+/// A pass of `public` is held mid-read, a DDL plan marks it stale (`never`), then the pass
+/// ends: the state it was published with.
+async fn loading_when_marked() -> LoadState {
     let r = loaded_rig(vec![FakeObject::table("t", &["a"])]).await;
     let public = ns("public");
     let gate = r
@@ -1584,6 +1645,7 @@ async fn a_namespace_loading_when_marked_is_published_stale() {
     bounded(gate.entered()).await;
     let c = coordinator(&r.handle, DbmsKind::Postgres, RefreshAfterDdl::Never);
     let mut events = c.events();
+    let mut catalog = r.catalog.subscribe();
     bounded(c.submit(S, plan(&["create table public.n(a int)"], pg_autocommit())))
         .await
         .unwrap();
@@ -1591,13 +1653,27 @@ async fn a_namespace_loading_when_marked_is_published_stale() {
         bounded(events.recv()).await.unwrap(),
         CoordEvent::Stale { .. }
     ));
-    gate.release();
-    bounded(pass).await.unwrap();
-    assert!(matches!(
+    // ## m5-ci-9: `Stale` says the mark was handed to the engine, not that the engine applied
+    // it. Released before that, the pass could end first (the engine answers a finished task
+    // before a command) and publish fresh, the mark following a step later; on a slow runner
+    // (Windows CI) the test then read the fresh step. The engine publishes the mark of a
+    // loaded namespace at once, so its stale state is the signal it was applied.
+    while !matches!(
         ns_state(&r, &ns("public")),
         LoadState::Loaded { stale: true, .. }
-    ));
+    ) {
+        match bounded(catalog.recv()).await {
+            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+            Err(e) => panic!("the catalog closed: {e}"),
+        }
+    }
+    gate.release();
+    bounded(pass).await.unwrap();
+    let state = ns_state(&r, &ns("public"));
+    r.handle.shutdown();
+    state
 }
+// ## m5-ci-9
 
 /// I4: `never` with a scope change marks the loaded schema lists stale.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

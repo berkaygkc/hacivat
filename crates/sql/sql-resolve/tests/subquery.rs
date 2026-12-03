@@ -460,3 +460,73 @@ fn a_quoted_analyze_off_is_off() {
         sub("SELECT 1")
     );
 }
+
+// ## m5-t37 review: SQLite's ORDER BY and GROUP BY read outer queries (bundled 3.54.1), so a
+// subquery whose ORDER BY or GROUP BY names an outer item is correlated: never run alone. Under
+// the removed "closed" rule a qualified outer name there was a certain miss (`Stop::Missing`),
+// which `contained_in` counts as contained, and the subquery was offered.
+#[test]
+fn sqlite_order_and_group_by_outer_names_are_correlated() {
+    let sqlite = DialectCtx::new(DialectId::Sqlite, None);
+    for d in [sqlite, pg()] {
+        for marked in [
+            "SELECT (SELECT k FROM u ORDER BY t.a┃) FROM t;",
+            "SELECT (SELECT k FROM u ORDER BY c.a + 0┃) FROM t c;",
+            "SELECT (SELECT count(*) FROM u GROUP BY t.a┃) FROM t;",
+            "SELECT * FROM t WHERE EXISTS (SELECT 1 FROM u GROUP BY u.k ORDER BY t.a┃);",
+            // Unqualified: no catalog says `a` is not the outer table's.
+            "SELECT (SELECT k FROM u ORDER BY a┃) FROM t;",
+            "SELECT (SELECT count(*) FROM u GROUP BY a┃) FROM t;",
+        ] {
+            assert_eq!(subquery_in(d, marked), None, "{:?}: {marked}", d.id);
+        }
+        // Its own names only (qualified: no catalog pins an unqualified one): runnable.
+        assert_eq!(
+            subquery_in(d, "SELECT (SELECT u.k FROM u ORDER BY u.k┃) FROM t;"),
+            sub("SELECT u.k FROM u ORDER BY u.k"),
+            "{:?}",
+            d.id
+        );
+        assert_eq!(
+            subquery_in(d, "SELECT (SELECT count(*) FROM u GROUP BY u.k┃) FROM t;"),
+            sub("SELECT count(*) FROM u GROUP BY u.k"),
+            "{:?}",
+            d.id
+        );
+    }
+}
+
+// ## m5-t36 (ADR 0010 `## m5-t28` carry): Run's oracle parses a statement its map lacks on the
+// app's parse pool; its answers are the tree oracle's at every caret.
+#[test]
+fn run_oracle_parses_on_the_pool_with_the_same_answers() {
+    let pool = std::sync::Arc::new(sql_parser::pool::ParsePool::new(1));
+    for text in [
+        "DELETE FROM t WHERE id IN (SELECT u.id FROM u WHERE u.x = 1)",
+        "SELECT * FROM (SELECT a FROM t) s WHERE b IN (SELECT 1)",
+    ] {
+        let doc = doc_in(pg(), text);
+        for c in (0..=text.len()).filter(|&c| text.is_char_boundary(c)) {
+            let at = [CaretOrSelection::Caret(TextSize::from(c as u32))];
+            let tree = resolve(
+                &doc,
+                &at,
+                &smallest_subquery(),
+                SplitMode::Execution,
+                Some(&TreeSubqueryOracle),
+                None,
+            );
+            let run = MapOracle::new(None, true).with_pool(pool.clone());
+            let got = resolve(
+                &doc,
+                &at,
+                &smallest_subquery(),
+                SplitMode::Execution,
+                Some(&run),
+                None,
+            );
+            assert!(!run.missed(), "Run's oracle parses, it never misses");
+            assert_eq!(got, tree, "{text:?} at {c}");
+        }
+    }
+}

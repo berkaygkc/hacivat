@@ -1,6 +1,6 @@
 # M5 Task 23 (R-M5-26): the interim verdicts, frozen before the sqlparser code move; Task 26 added the kinds, gates and args columns and Task 20's corpora (t20:), computed by the interim path before the switch. Regenerate only with HACIVAT_GOLDEN_WRITE=1 and a reason in ADR 0005.
 id	fnv1a64	class	effects	flags	reasons	destructive	kinds	gates	args	ReadOnly/Human	ReadOnly/AiAgent	ReadOnly/Automation	ReadOnlyPlusExplain/Human	ReadOnlyPlusExplain/AiAgent	ReadOnlyPlusExplain/Automation	ReadWriteDml/Human	ReadWriteDml/AiAgent	ReadWriteDml/Automation	Ddl/Human	Ddl/AiAgent	Ddl/Automation	Admin/Human	Admin/AiAgent	Admin/Automation
-# frozen ids: 7194, fnv1a64 ecc79f0fe741c205
+# frozen ids: 7206, fnv1a64 dc70314f58fc4295
 safe06:pg:P1	b4ce18e0bffe12a3	Write	00000003	0000	DataModifyingCte	NoWhere	Select	DmlUnsafe	-	D	D	D	D	D	D	C:Destructive	D	C:Destructive	C:Destructive	D	C:Destructive	A	D	A
 safe06:pg:P2	843bc804823701cc	Ddl	0000000b	0000	-	-	CreateTable	DdlOther	-	D	D	D	D	D	D	D	D	D	A	A	A	A	A	A
 safe06:pg:P3	e5d1a128dd6598d8	Write	00000003	0008	-	NoWhere	Explain{analyze:true}	DmlUnsafe	-	D	D	D	D	D	D	C:Destructive	D	C:Destructive	C:Destructive	D	C:Destructive	A	D	A
@@ -7195,3 +7195,15 @@ t20:sqlite:ef78a46f5c41725b	ef78a46f5c41725b	Ddl	00000008	0000	-	DropColumn	Alte
 t20:sqlite:82baa980cb7c103d	82baa980cb7c103d	Ddl	00000008	0000	-	DropColumn	Alter	DdlDestructive	-	D	D	D	D	D	D	D	D	D	C:Destructive	C:Destructive	C:Destructive	A	A	A
 t20:sqlite:3d780bee1741f377	3d780bee1741f377	Ddl	00000008	0000	-	Drop { cascade: false }	Drop	DdlDestructive	-	D	D	D	D	D	D	D	D	D	C:Destructive	C:Destructive	C:Destructive	A	A	A
 t20:sqlite:9c89854a4e8a2d7e	9c89854a4e8a2d7e	Ddl	00000008	0000	-	Drop { cascade: false }	Drop	DdlDestructive	-	D	D	D	D	D	D	D	D	D	C:Destructive	C:Destructive	C:Destructive	A	A	A
+t20:mysql:3b995d4e867828e5	3b995d4e867828e5	Unknown	80002000	0000	FnDenylisted,ParseError,ProcessExec	-	Other	Unknown	FnDenylisted=5239e5be,ProcessExec=5239e5be	D	D	D	D	D	D	D	D	D	D	D	D	D	D	D
+t20:mysql:0b6cc214f009a7a8	0b6cc214f009a7a8	Unknown	80000000	0000	ParseError	-	Other	Unknown	-	D	D	D	D	D	D	D	D	D	D	D	D	D	D	D
+t20:mysql:344edb2c352d107f	344edb2c352d107f	Unknown	80000000	0000	ParseError	-	Other	Unknown	-	D	D	D	D	D	D	D	D	D	D	D	D	D	D	D
+t20:mysql:ef4a8439dcd833c6	ef4a8439dcd833c6	Unknown	80000002	0000	ParseError,WriteData	-	Other	Unknown	-	D	D	D	D	D	D	D	D	D	D	D	D	D	D	D
+t20:mysql:ebb3f5978b501998	ebb3f5978b501998	Unknown	80000000	0000	ParseError	-	Other	Unknown	-	D	D	D	D	D	D	D	D	D	D	D	D	D	D	D
+t20:mysql:62bd181643f4bce9	62bd181643f4bce9	Unknown	80000000	0000	ParseError	-	Other	Unknown	-	D	D	D	D	D	D	D	D	D	D	D	D	D	D	D
+t20:mariadb:3b995d4e867828e5	3b995d4e867828e5	Unknown	80002000	0000	FnDenylisted,ParseError,ProcessExec	-	Other	Unknown	FnDenylisted=5239e5be,ProcessExec=5239e5be	D	D	D	D	D	D	D	D	D	D	D	D	D	D	D
+t20:mariadb:0b6cc214f009a7a8	0b6cc214f009a7a8	Unknown	80000000	0000	ParseError	-	Other	Unknown	-	D	D	D	D	D	D	D	D	D	D	D	D	D	D	D
+t20:mariadb:344edb2c352d107f	344edb2c352d107f	Unknown	80000000	0000	ParseError	-	Other	Unknown	-	D	D	D	D	D	D	D	D	D	D	D	D	D	D	D
+t20:mariadb:ef4a8439dcd833c6	ef4a8439dcd833c6	Unknown	80000002	0000	ParseError,WriteData	-	Other	Unknown	-	D	D	D	D	D	D	D	D	D	D	D	D	D	D	D
+t20:mariadb:ebb3f5978b501998	ebb3f5978b501998	Unknown	80000000	0000	ParseError	-	Other	Unknown	-	D	D	D	D	D	D	D	D	D	D	D	D	D	D	D
+t20:mariadb:62bd181643f4bce9	62bd181643f4bce9	Unknown	80000000	0000	ParseError	-	Other	Unknown	-	D	D	D	D	D	D	D	D	D	D	D	D	D	D	D

@@ -17,6 +17,24 @@ pub struct SearchRow {
 impl SearchRow {
     /// The texts of `row` under `l10n` (the English layer is `L10n::t_english`).
     pub fn of(row: &SettingRow, l10n: &L10n) -> SearchRow {
+        // ## m5-t42-settings: a lint rule's title is its message's `.title`; its English layer
+        // also holds the rule id (`correctness.null-comparison`), which a search may name.
+        if let Some(attr) = row.attr {
+            let id = row.key.strip_prefix("lint.rules.").unwrap_or(row.key);
+            let english = l10n.t_english_attr(row.title.id, attr).unwrap_or_default();
+            return SearchRow {
+                key: row.key,
+                local: l10n
+                    .t_attr(row.title, attr, hacivat_l10n::NoArgs)
+                    .map(|t| {
+                        t.chars()
+                            .filter(|c| !matches!(c, '\u{2068}' | '\u{2069}'))
+                            .collect()
+                    })
+                    .unwrap_or_else(|| english.clone()),
+                english: format!("{english} {id}"),
+            };
+        }
         SearchRow {
             key: row.key,
             local: l10n.t_machine(row.title, hacivat_l10n::NoArgs),

@@ -5879,3 +5879,259 @@ hv-editor-soft-wrap-on = Soft wrap on
 hv-editor-soft-wrap-off = Soft wrap off
 # Said when soft wrap is toggled in Reduced mode (a large document): nothing wraps there and the toggle changed nothing.
 hv-editor-soft-wrap-reduced = Soft wrap is not available in Reduced mode (a large file); nothing changed.
+
+## m5-t36-status
+# The status bar's resolve-mode segment (D-055): each statement is checked against the live schema alone.
+hv-status-resolve-playground = Playground
+# The status bar's resolve-mode segment (D-055): statements also see what the statements above them create in this file.
+hv-status-resolve-script = Script
+
+## m5-t42-settings
+# Settings: the three M5 pages (design/m5-language surface 7) and the Editor section's M5 rows. Navigation items.
+hv-settings-nav-completion = Completion
+hv-settings-nav-formatting = Formatting
+hv-settings-nav-lint = Lint
+# The section headings, pre-cased for small caps.
+hv-settings-section-completion = COMPLETION
+hv-settings-section-formatting = FORMATTING
+hv-settings-section-lint = LINT
+# Settings › Editor row: long lines wrap at the editor's edge (D-071).
+hv-settings-soft-wrap = Soft wrap
+# The note under the soft wrap row.
+hv-settings-soft-wrap-note = Long lines continue on the next row instead of scrolling sideways. Large files never wrap.
+# Settings › Editor row: how a new console checks names (D-055: Playground or Script).
+hv-settings-resolve-console = New consoles check names as
+# Settings › Editor row: how a new script file checks names.
+hv-settings-resolve-file = New script files check names as
+# A resolve-mode choice: each statement is checked against the database alone.
+hv-settings-resolve-playground = Playground
+# A resolve-mode choice: the statements above count too (what they create or drop).
+hv-settings-resolve-script = Script
+# The note under the resolve-mode rows.
+hv-settings-resolve-note = Playground checks each statement against the database alone; Script also counts what the statements above it create. The status bar switches one document.
+# Settings › Completion row: the suggestion list opens while a word is typed.
+hv-settings-compl-auto = Open suggestions while typing
+# The note under it.
+# Variables:
+#   $keys (String) - the shortcut of Show suggestions as the keyboard shows it, e.g. ⌃Space.
+hv-settings-compl-auto-note = { $keys } opens them at any time.
+# Settings › Completion row (D-071).
+hv-settings-compl-after = Open after FROM and JOIN
+# The note under it. FROM, JOIN, INTO, UPDATE and TABLE are SQL keywords (never translated).
+hv-settings-compl-after-note = A space after FROM, JOIN, INTO, UPDATE or TABLE opens the list.
+# Settings › Completion row (R-M5-24): a table picked from the list gets a short alias.
+hv-settings-compl-alias = Add an alias to tables
+# The note under it.
+hv-settings-compl-alias-note = Later columns use the alias. A table the query already names always gets one.
+# Settings › Completion row: which schemas an unqualified table name is suggested from.
+hv-settings-compl-scope = Suggest tables from
+# A choice: the schemas of the connection's search path.
+hv-settings-compl-scope-path = The search path
+# A choice: every schema the connection has.
+hv-settings-compl-scope-all = Every schema
+# Settings › Completion row: when an inserted schema name carries its database.
+hv-settings-compl-qual-db = Write the database before a schema
+# Settings › Completion row: when an inserted table name carries its schema.
+hv-settings-compl-qual-schema = Write the schema before a table
+# Settings › Completion row: when an inserted column carries its table or alias.
+hv-settings-compl-qual-table = Write the table before a column
+# A choice of the three rows above.
+hv-settings-compl-qual-always = Always
+# A choice of the three rows above: only when the short name would mean something else.
+hv-settings-compl-qual-clash = When names clash
+# A choice of the three rows above.
+hv-settings-compl-qual-never = Never
+# The note under the last of them.
+hv-settings-compl-qual-note = Never still writes a name in full when the short form would mean something else.
+# Settings › Completion row: how inserted SQL keywords are cased.
+hv-settings-compl-kwcase = Keyword case
+# A choice: like the letters typed so far.
+hv-settings-compl-kwcase-typed = As typed
+# A choice: capitals.
+hv-settings-compl-kwcase-upper = UPPER
+# A choice: small letters.
+hv-settings-compl-kwcase-lower = lower
+# Settings › Completion row (D-056): the order of the two sides of an inferred ON condition.
+hv-settings-compl-join-order = JOIN condition order
+# The note under it.
+hv-settings-compl-join-order-note = Which table comes first in the ON condition Hacivat writes: the one already in the query or the one being joined.
+# Settings › Completion row: JOIN conditions guessed from column names.
+hv-settings-compl-heur = Guess joins from names
+# The note under it (R-M5-11).
+hv-settings-compl-heur-note = English plurals only (customer_id → customers). Real foreign keys always work. For Turkish names add a rule to the connection's settings file.
+# Settings › Completion row: the user's own table aliases, typed as text.
+hv-settings-compl-custom = Your table aliases
+# The note under it. "table = alias" pairs: the words stay English in the examples (they are SQL names).
+hv-settings-compl-custom-note = Pairs of table = alias separated by commas, such as customers = cu. A schema-qualified name (sales.orders = so) comes first.
+# Shown under the field when what was typed could not be saved.
+# Variables:
+#   $pair (String) - the pair as typed, verbatim, e.g. orders o.
+hv-settings-compl-custom-error = Not saved: { $pair } is not a table = alias pair. A table name has no empty part between dots; an alias starts with a letter or _ and goes on with letters, digits, _ or $.
+# Shown under the field when too many pairs were typed.
+# Variables:
+#   $max (Number) - the most aliases there may be, e.g. 200.
+hv-settings-compl-custom-too-many = Not saved: there can be at most { $max } aliases.
+# Settings › Completion row (R-M5-15): picked suggestions rank higher later.
+hv-settings-compl-usage = Rank what I pick higher
+# The note under it.
+hv-settings-compl-usage-note = Kept on this computer only, names only, fading over two weeks. Nothing is recorded while history is off.
+# Settings › Completion row title of the button row below.
+hv-settings-compl-history = Completion history
+# The button that deletes what the ranking learned, for every connection.
+hv-settings-compl-clear = Clear completion history
+# A toast after the button.
+# Variables:
+#   $count (Number) - the names deleted, e.g. 12.
+hv-settings-compl-cleared = { $count ->
+        [0] There was no completion history to clear.
+        [one] Cleared the completion history (1 name).
+       *[other] Cleared the completion history ({ $count } names).
+    }
+# A toast when the completion history could not be cleared.
+hv-settings-compl-clear-failed = The completion history could not be cleared. Nothing changed.
+# The question before Clear completion history (R-M5-90); Cancel is its default button.
+hv-settings-compl-clear-title = Clear the completion history?
+# The question's text.
+hv-settings-compl-clear-body = What Hacivat learned from the suggestions you picked is deleted from this computer, for every connection. This can't be undone.
+# The question's button that clears.
+hv-settings-compl-clear-btn = Clear history
+# A toast when the history file turned out damaged while clearing (it was set aside as a backup).
+hv-settings-compl-clear-damaged = The history file was damaged, so Hacivat set it aside as a backup. The completion history wasn't cleared from it; clear again to clear the new file.
+# Settings › Formatting row (R-M5-19).
+hv-settings-fmt-preset = Preset
+# A preset.
+hv-settings-fmt-preset-default = Default
+# A preset: every clause on its own line.
+hv-settings-fmt-preset-compact = Compact
+# A preset: aliases, column definitions and assignments lined up.
+hv-settings-fmt-preset-aligned = Aligned
+# Under the formatter preview while options differ from the preset.
+# Variables:
+#   $n (Number) - the options that differ, e.g. 2.
+hv-settings-fmt-custom = { $n ->
+        [one] Custom: 1 option differs from the preset. Choosing a preset resets it.
+       *[other] Custom: { $n } options differ from the preset. Choosing a preset resets them.
+    }
+# Settings › Formatting row: how SQL keywords are cased.
+hv-settings-fmt-kwcase = Keywords
+# A case choice: capitals.
+hv-settings-fmt-case-upper = UPPER
+# A case choice: small letters.
+hv-settings-fmt-case-lower = lower
+# A case choice: left as written.
+hv-settings-fmt-case-preserve = As written
+# A case choice (NULL, TRUE and FALSE): the same as the keywords.
+hv-settings-fmt-case-keywords = Like keywords
+# Settings › Formatting row: names are never re-cased in this version.
+hv-settings-fmt-names = Table and column names
+# The only value of that row (no control).
+hv-settings-fmt-names-value = Kept as written (the only choice in this version)
+# Settings › Formatting row.
+hv-settings-fmt-indent = Indent
+# An indent choice: one tab character.
+hv-settings-fmt-indent-tab = Tab
+# Settings › Formatting row: the widest a formatted line may get, in characters.
+hv-settings-fmt-width = Line width
+# Beside the line width field: the widths it takes.
+hv-settings-fmt-width-range = 20 to 1,000 characters
+# Beside the line width field, in place of hv-settings-fmt-width-range, when what was typed was outside 20 to 1,000.
+# Variables:
+#   $width (Number) - the width saved instead, e.g. 1,000.
+hv-settings-fmt-width-clamped = Set to { $width } (20 to 1,000)
+# Settings › Formatting row: where the comma of a broken list goes.
+hv-settings-fmt-commas = Commas
+# A choice of the commas and AND/OR rows.
+hv-settings-fmt-line-end = End of line
+# A choice of the commas and AND/OR rows.
+hv-settings-fmt-line-start = Start of line
+# Settings › Formatting row: where AND and OR go when a condition breaks (SQL keywords, never translated).
+hv-settings-fmt-andor = AND and OR
+# Settings › Formatting row.
+hv-settings-fmt-blank = Blank lines between statements
+# Settings › Formatting row: the rows of INSERT … VALUES in columns.
+hv-settings-fmt-values = Line up VALUES rows
+# The note under it.
+hv-settings-fmt-values-note = Up to 1,000 rows; longer lists stay in one column.
+# Settings › Formatting row: the aliases of a broken select list in one column.
+hv-settings-fmt-aliases = Line up aliases
+# Settings › Formatting row (D-060).
+hv-settings-fmt-on-save = Format on save
+# The note under it.
+hv-settings-fmt-on-save-note = Script files only; a console is never formatted by itself.
+# The button that shows the remaining Formatting options.
+# Variables:
+#   $n (Number) - the options it shows, e.g. 7.
+hv-settings-fmt-more = { $n ->
+        [one] 1 more option
+       *[other] { $n } more options
+    }
+# The same button once they are shown.
+hv-settings-fmt-fewer = Fewer options
+# Settings › Formatting row: built-in type names written as keywords.
+hv-settings-fmt-type-case = Type names
+# The note under it.
+hv-settings-fmt-type-case-note = Only type names written as keywords, such as INT.
+# Settings › Formatting row: built-in function names written as keywords.
+hv-settings-fmt-function-case = Function names
+# The note under it.
+hv-settings-fmt-function-case-note = Only function names written as keywords, such as COALESCE.
+# Settings › Formatting row (SQL literals, never translated).
+hv-settings-fmt-literal-case = NULL, TRUE and FALSE
+# Settings › Formatting row.
+hv-settings-fmt-coldefs = Line up column definitions
+# Settings › Formatting row: the = of a broken SET list in one column.
+hv-settings-fmt-assignments = Line up SET assignments
+# Settings › Formatting row.
+hv-settings-fmt-semicolon = Semicolon on its own line
+# Settings › Formatting row.
+hv-settings-fmt-final-newline = End the file with a line break
+# The formatter preview's title.
+hv-settings-fmt-preview = Preview
+# Under the title.
+hv-settings-fmt-preview-note = A fixed sample, formatted with the options on this page.
+# In the preview's box when the sample could not be formatted with these options.
+hv-settings-fmt-preview-unavailable = The preview is not available for these options.
+# Under the preview (R-M5-70): what formatting may change.
+hv-settings-fmt-result-names = Formatting changes only spaces, line breaks and the case of keywords. MySQL, MariaDB and SQLite name a result column that has no alias after its text, so there a reformat can rename it: give such columns an alias (SELECT a + 1 AS total).
+# Settings › Lint: the rule table's column headings.
+hv-settings-lint-rule = Rule
+hv-settings-lint-sev = Severity
+# A severity choice of a rule.
+hv-settings-lint-error = Error
+# A severity choice of a rule.
+hv-settings-lint-warning = Warning
+# A severity choice of a rule.
+hv-settings-lint-info = Info
+# A severity a hand-edited settings file can hold ("weak_warning"); shown only then.
+hv-settings-lint-hint = Hint
+# A severity choice of a rule: the rule is off.
+hv-settings-lint-off = Off
+# The fix column: the rule's fix never changes what the statement does and can be applied in one click.
+hv-settings-lint-fix-safe = Safe fix
+# The fix column: the rule offers a fix that must be picked and checked by hand.
+hv-settings-lint-fix-unsafe = Fix, not one-click
+# The rule groups.
+hv-settings-lint-group-correctness = Correctness
+hv-settings-lint-group-destructive = Destructive
+hv-settings-lint-group-suspicious = Suspicious
+hv-settings-lint-group-style = Style
+# The notice above the rules while a script library's project file sets some of them (R-M5-35).
+# Variables:
+#   $file (String) - the project file's path in the library, verbatim, e.g. .hacivat/sql.toml.
+#   $n (Number) - the rules it sets, e.g. 3.
+#   $library (String) - the library's name, verbatim, e.g. orders-scripts.
+hv-settings-lint-project = { $n ->
+        [one] { $file } sets 1 rule for scripts in { $library }. Hacivat only reads that file; it never writes it.
+       *[other] { $file } sets { $n } rules for scripts in { $library }. Hacivat only reads that file; it never writes it.
+    }
+# In place of a rule's severity choices when the project file sets it (not editable here).
+# Variables:
+#   $level (String) - the severity the file sets, as the choices name it, e.g. Off.
+#   $file (String) - the project file's path in the library, verbatim, e.g. .hacivat/sql.toml.
+hv-settings-lint-set-in = { $level } · set in { $file }
+# The footnote under the rules. "-- hacivat-lint: off rule-id" is a comment typed in SQL (never translated).
+hv-settings-lint-suppress-note = A comment -- hacivat-lint: off rule-id turns a rule off for one statement.
+# Settings › Lint row: the missing GROUP BY rule on SQLite (R-M5-80).
+hv-settings-lint-sqlite = Missing GROUP BY on SQLite
+# The note under it.
+hv-settings-lint-sqlite-note = SQLite runs a query that names a column outside GROUP BY next to an aggregate and takes the value from any row of the group; the other databases refuse it. Off: the rule says nothing on SQLite.

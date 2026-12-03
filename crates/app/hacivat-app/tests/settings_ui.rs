@@ -673,20 +673,37 @@ fn search_finds_rows_in_tr() {
     let find = |q: &str| filter_rows(q, &rows, &t);
     assert_eq!(find("sekme"), ["editor.tab_size"]);
     // The Turkish İ/ı fold: dotted capitals and dotless lower case find "girintile".
-    assert_eq!(find("GİRİNTİ"), ["editor.insert_spaces"]);
-    assert_eq!(find("gırıntı"), ["editor.insert_spaces"]);
+    // ## m5-t42-settings (named exception): M5's rows match too: Biçimlendirme › "Girinti",
+    // Tamamlama › "Tamamlama geçmişi" / "Completion history", Denetim's WHERE rules.
+    assert_eq!(find("GİRİNTİ"), ["editor.insert_spaces", "format.indent"]);
+    assert_eq!(find("gırıntı"), ["editor.insert_spaces", "format.indent"]);
     // Accents folded: "imleç", "geçmiş", "başarısız".
     assert_eq!(find("imlec"), ["editor.caret_blink"]);
-    assert_eq!(find("gecmis"), ["history.enabled"]);
+    assert_eq!(
+        find("gecmis"),
+        ["history.enabled", "completion.clear_history"]
+    );
     assert_eq!(find("basarisiz"), ["exec.error_policy_ask"]);
     assert_eq!(find("esnek"), ["editor.find_turkish_tolerant"]);
-    assert_eq!(find("WHERE"), ["exec.confirm_unsafe_where"]);
+    assert_eq!(
+        find("WHERE"),
+        [
+            "exec.confirm_unsafe_where",
+            "lint.rules.correctness.alias-in-where",
+            "lint.rules.destructive.delete-without-where",
+            "lint.rules.destructive.update-without-where",
+            "lint.rules.destructive.always-true-where"
+        ]
+    );
     assert_eq!(find("hücre"), ["results.max_value_bytes"]);
     assert_eq!(find("ham"), ["grid.raw_display"]);
     // The English layer, in a Turkish UI.
     assert_eq!(find("raw"), ["grid.raw_display"]);
     assert_eq!(find("tab size"), ["editor.tab_size"]);
-    assert_eq!(find("history"), ["history.enabled"]);
+    assert_eq!(
+        find("history"),
+        ["history.enabled", "completion.clear_history"]
+    );
     assert_eq!(find("largest value"), ["results.max_value_bytes"]);
 }
 

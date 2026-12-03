@@ -544,10 +544,12 @@ fn order_by_expressions_prefer_input_columns() {
     });
 }
 
-/// I2 (b, c): SQLite's output names are its explicit aliases only, and its ORDER BY and GROUP
-/// BY never read an outer query.
+/// I2 (b): SQLite's output names are its explicit aliases only. ## m5-t37 (named exception,
+/// C-R1): I2 (c) ("ORDER BY and GROUP BY never read an outer query") is SQLite 3.51's answer;
+/// the bundled SQLite (3.54.1) reads the outer query there, as `docker_m5_conformance`'s
+/// `sqlite_select_alias_visibility_matrix` shows, and a name neither level holds stays a miss.
 #[test]
-fn sqlite_order_and_group_by_read_aliases_and_their_own_level_only() {
+fn sqlite_order_and_group_by_read_aliases_and_outer_queries() {
     big(|| {
         let cat = catalog(SQLITE);
         let fx = Fx::new(
@@ -556,8 +558,8 @@ fn sqlite_order_and_group_by_read_aliases_and_their_own_level_only() {
             &cat,
         );
         assert_eq!(
-            fx.col("email", "email)"),
-            Lookup::Missing(MissingReason::NotFound)
+            target(fx.col("email", "email)")),
+            column("main", "customers", "email")
         );
         let fx = Fx::new(
             sqlite(),
@@ -565,7 +567,16 @@ fn sqlite_order_and_group_by_read_aliases_and_their_own_level_only() {
             &cat,
         );
         assert_eq!(
-            fx.col("email", "email)"),
+            target(fx.col("email", "email)")),
+            column("main", "customers", "email")
+        );
+        let fx = Fx::new(
+            sqlite(),
+            "SELECT (SELECT count(*) FROM orders o GROUP BY zzz) FROM customers c",
+            &cat,
+        );
+        assert_eq!(
+            fx.col("zzz", "zzz)"),
             Lookup::Missing(MissingReason::NotFound)
         );
         // PostgreSQL reads the outer query there.
@@ -595,6 +606,36 @@ fn sqlite_order_and_group_by_read_aliases_and_their_own_level_only() {
                 level,
                 column: Name::from("k"),
             }
+        );
+    });
+}
+
+/// ## m5-t37-fr1 (I1): a set operation's ORDER BY names its result columns only and never an
+/// outer query: SQLite refuses `c.email` there ("1st ORDER BY term does not match any column
+/// in the result set"), PostgreSQL too (0A000), so the outer `customers` is never found.
+#[test]
+fn set_operation_order_by_never_reads_an_outer_query() {
+    big(|| {
+        let text = "SELECT (SELECT o.id FROM orders o UNION SELECT 2 ORDER BY c.email) \
+                    FROM customers c";
+        let fx = Fx::new(sqlite(), text, &catalog(SQLITE));
+        assert_eq!(
+            fx.col("c.email", "c.email"),
+            Lookup::Missing(MissingReason::NotFound)
+        );
+        let fx = Fx::new(pg(), text, &seed());
+        assert!(matches!(fx.col("c.email", "c.email"), Lookup::Unknown(_)));
+        let fx = Fx::new(mysql(), text, &catalog(MYSQL));
+        assert!(matches!(fx.col("c.email", "c.email"), Lookup::Unknown(_)));
+        // A plain SELECT's ORDER BY still reads the outer query (SQLite 3.54.1).
+        let fx = Fx::new(
+            sqlite(),
+            "SELECT (SELECT o.id FROM orders o ORDER BY c.email) FROM customers c",
+            &catalog(SQLITE),
+        );
+        assert_eq!(
+            target(fx.col("c.email", "c.email")),
+            column("main", "customers", "email")
         );
     });
 }
@@ -897,8 +938,8 @@ fn mysql_having_reads_qualified_group_columns() {
     });
 }
 
-/// Minor: SQLite's ORDER BY does not read outer queries, but a trigger's NEW/OLD rows stay
-/// visible there.
+/// Minor: a trigger's NEW/OLD rows stay visible in SQLite's ORDER BY (## m5-t37: they are an
+/// outer scope of the body, and SQLite's ORDER BY reads outer scopes).
 #[test]
 fn sqlite_order_by_in_a_trigger_body_sees_the_trigger_rows() {
     big(|| {

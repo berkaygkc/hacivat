@@ -76,6 +76,49 @@ pub(crate) fn begin_statement(p: &mut Parser<'_>) -> StmtKind {
     StmtKind::Begin
 }
 
+/// ## m5-t16c (C-M5-12): MariaDB's top-level compound statements besides an unlabelled `BEGIN
+/// NOT ATOMIC` (the `BEGIN` row), at a statement's head where no dispatch row matched. The
+/// editor's split (`sql-split`) keeps such a block whole; the parser used to read it only up to
+/// its first `;` (an unknown head is skipped to the next `;`), so one block became two
+/// statements (completion and folds saw the `END …` tail as a statement of its own):
+///
+/// - `lbl: BEGIN NOT ATOMIC … END [lbl]` is a `Compound`, as without its label;
+/// - `[lbl:] LOOP | WHILE | REPEAT …`, `IF …`, `CASE …` and a labelled `BEGIN` without `NOT
+///   ATOMIC` are read as one statement: their statement node inside an `UNKNOWN_STMT`, with
+///   `NotModelled` at the head (no statement kind models them; Strict fails closed).
+///
+/// `None` (nothing read) anywhere else: MySQL (no top-level compound statements), MariaDB's
+/// `sql_mode=ORACLE`, a nested statement, any other head.
+pub(crate) fn top_level_block(p: &mut Parser<'_>) -> Option<StmtKind> {
+    if !is_mariadb(p) || p.depth() > 0 || p.ctx().modes.mariadb_oracle_mode {
+        return None;
+    }
+    let labelled = nth_is_name(p, 0) && p.nth(1) == K::OP && p.nth_text(1) == ":";
+    let w = if labelled { 2 } else { 0 };
+    let saved = p.stored_program();
+    if labelled && nth_word(p, 2, "BEGIN") && p.nth_at_kw(3, kw::NOT) && nth_word(p, 4, "ATOMIC") {
+        p.set_stored_program(Some(StoredProgram::Anonymous));
+        compound_children(p);
+        p.set_stored_program(saved);
+        finish_statement(p);
+        return Some(StmtKind::Compound);
+    }
+    let block = ["LOOP", "WHILE", "REPEAT"]
+        .iter()
+        .any(|b| nth_word(p, w, b))
+        || (labelled && nth_word(p, 2, "BEGIN"))
+        || (!labelled && (p.at_kw(kw::IF) || p.at_kw(kw::CASE)));
+    if !block {
+        return None;
+    }
+    p.error(E::NotModelled);
+    p.set_stored_program(Some(StoredProgram::Anonymous));
+    sp_statement(p, None);
+    p.set_stored_program(saved);
+    finish_statement(p);
+    Some(StmtKind::Unknown)
+}
+
 /// The words that end a statement list (no statement starts with one).
 fn at_list_end(p: &Parser<'_>) -> bool {
     p.at_eof()
@@ -338,8 +381,10 @@ fn compound_children(p: &mut Parser<'_>) {
     let label = block_label(p);
     p.bump(); // BEGIN
     if p.at_kw(kw::NOT) && nth_word(p, 1, "ATOMIC") {
-        if p.stored_program() != Some(StoredProgram::Anonymous) || p.depth() > 0 {
-            // `NOT ATOMIC` belongs to the top-level block only.
+        // ## m5-t16c: MariaDB reads `BEGIN NOT ATOMIC` inside a stored program's body too
+        // (`CREATE PROCEDURE p() BEGIN BEGIN NOT ATOMIC SELECT 1; END; END` on 10.6, 10.11 and
+        // 11.4 in Task 20's differential, CI run 46968950308); MySQL has none.
+        if !is_mariadb(p) {
             p.error(E::UnexpectedToken);
         }
         p.bump();
@@ -604,6 +649,20 @@ fn condition_value(p: &mut Parser<'_>, handler: bool) {
 fn fetch_statement(p: &mut Parser<'_>) {
     let m = p.start();
     p.bump(); // FETCH
+    // ## m5-t16c: MariaDB's `FETCH GROUP NEXT ROW` (a stored aggregate function's next row;
+    // `CREATE AGGREGATE FUNCTION … LOOP FETCH GROUP NEXT ROW; …` reads on 10.6, 10.11 and 11.4 in
+    // Task 20's differential, CI run 46968950308).
+    if is_mariadb(p) && p.at_kw(kw::GROUP) && p.nth_at_kw(1, kw::NEXT) && p.nth_at_kw(2, kw::ROW) {
+        // ## m5-t16c-fr1: a stored aggregate function's body only (`CREATE AGGREGATE FUNCTION`).
+        if p.stored_program() != Some(StoredProgram::Function) || !p.aggregate_function() {
+            p.error(E::UnexpectedToken);
+        }
+        p.bump();
+        p.bump();
+        p.bump();
+        m.complete(p, K::FETCH_CURSOR_STMT);
+        return;
+    }
     if p.at_kw(kw::NEXT) {
         p.bump();
         p.expect_kw(kw::FROM);
