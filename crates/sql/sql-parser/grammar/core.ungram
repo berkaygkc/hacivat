@@ -1582,6 +1582,11 @@ ShowStmt =
 // ## m5-t16d (shared-rule change): MySQL's/MariaDB's `SHOW PROFILE [type [, type] …] [FOR QUERY
 // n] [LIMIT n [OFFSET m]]`, its words `IDENT`s.
 | 'SHOW' 'ident' ('ident' | ',')* 'number'? LimitClause?
+// ## m5-t16d (shared-rule change): MariaDB's `SHOW EXPLAIN|ANALYZE [FORMAT = JSON] FOR n`; `… FOR
+// CHANNEL ch` after `SHOW REPLICA STATUS` and `SHOW RELAYLOG EVENTS …` (the channel a name or a
+// string).
+| 'SHOW' 'ident' ('ident' 'op' 'ident')? 'ident' 'number'
+| 'SHOW' 'ident' 'ident' ShowFrom* LimitClause? 'ident' 'ident' ('ident' | 'string')
 
 // PG `EXPLAIN [(options)] stmt`, `EXPLAIN ANALYZE VERBOSE stmt`; MySQL `EXPLAIN|DESCRIBE|DESC
 // [FORMAT=…] [ANALYZE] stmt` and `DESCRIBE t`; SQLite `EXPLAIN [QUERY PLAN] stmt`.

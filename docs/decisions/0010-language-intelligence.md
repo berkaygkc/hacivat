@@ -8480,14 +8480,15 @@ empty row, 1221 rollup with order). The corpus is unchanged (the split `VALUES R
 
 | line | before (`eaa48988`) | after (predicted) | dangerous | unexplained |
 |---|---|---|---|---|
-| mysql80 (8.0.46) | 982 ‰ (1810/1842) | **983 ‰** (1821/1852) | 0 | 0 |
-| mysql84 (8.4.13) | 982 ‰ (1811/1843) | **983 ‰** (1822/1853) | 0 | 0 |
-| mariadb106 (10.6.28) | 984 ‰ (1802/1831) | **984 ‰** (1813/1841) | 0 | 0 |
-| mariadb1011 (10.11.19) | 984 ‰ (1802/1831) | **984 ‰** (1813/1841) | 0 | 0 |
-| mariadb114 (11.4.13) | 984 ‰ (1804/1833) | **984 ‰** (1815/1843) | 0 | 0 |
+| mysql80 (8.0.46) | 982 ‰ (1810/1842) | **983 ‰** (1826/1857) | 0 | 0 |
+| mysql84 (8.4.13) | 982 ‰ (1811/1843) | **983 ‰** (1827/1858) | 0 | 0 |
+| mariadb106 (10.6.28) | 984 ‰ (1802/1831) | **984 ‰** (1818/1846) | 0 | 0 |
+| mariadb1011 (10.11.19) | 984 ‰ (1802/1831) | **984 ‰** (1818/1846) | 0 | 0 |
+| mariadb114 (11.4.13) | 984 ‰ (1804/1833) | **984 ‰** (1820/1848) | 0 | 0 |
 
-The we-reject listings lose 16 rows per MySQL line and 17 per MariaDB line (three of them
-MariaDB's `ANALYZE SELECT …`, below). SQLite (the live
+The we-reject listings lose 18 rows per MySQL line, 21 on MariaDB 10.6 and 25 on 10.11 and 11.4
+(the `ANALYZE SELECT …` and `SHOW` rows of the two subsections below among them; 1227 answers
+entered the MySQL accepted-on-error listings). SQLite (the live
 differential, `sqlite_dangerous_bucket_is_empty_and_pinned`): 17 rows left
 `sqlite-we-reject.tsv`, two entered `sqlite-accepted-on-name-error.tsv` (`1 IN t`, `a NOT IN
 main.u`: "sub-select returns 2 columns", a check after the parse), dangerous 0; the rate is
@@ -8526,24 +8527,51 @@ ANALYZE SELECT 1` is `ok mariadb` (with `err mysql` beside it); it and `gaps_t16
 SELECT * FROM t` and `ANALYZE FORMAT=JSON SELECT * FROM t` (1146 after the parse) left the three
 MariaDB we-reject listings (counted in the rates above).
 
+### The `SHOW` reads Task 26's fix round 5 moved to its read side
+
+Task 26's fix round 5 (`eeb47b4a`: rows split by side, `read` = the interim path allowed the
+statement read-only) put 17 more pinned rows on the read side. The plain reads among them are
+read now, each from the server's answer (Task 20's listings): MariaDB's `SHOW ALL SLAVES STATUS`
+(`ShowKind::ReplicaStatus`), `SHOW CLIENT_STATISTICS` and `SHOW USER_STATISTICS` (like
+`TABLE_STATISTICS`: with an optional filter), `SHOW EXPLAIN [FORMAT=JSON] FOR n` and `SHOW ANALYZE
+[FORMAT=JSON] FOR n` (`ShowKind::Explain|Analyze`; another connection's plan; `FORMAT` and `SHOW
+ANALYZE` are 10.9's, 1064 on 10.6: version gates; the connection a whole number, the server's
+expression not read), and `FOR CHANNEL ch` after `SHOW REPLICA|SLAVE STATUS` and `SHOW RELAYLOG
+EVENTS …` (MySQL, 1227 after the parse; MariaDB 10.7+, 1064 on 10.6: a version gate). `core.ungram`
+(named exception): two more `ShowStmt` alternatives (`'SHOW' 'ident' ('ident' 'op' 'ident')?
+'ident' 'number'`; `… 'ident' 'ident' ('ident' | 'string')` after the limit). Pinned by `t16d.rs`
+(`replication_and_session_show_forms`); `stmt_probes.txt`'s `gap mariadb SHOW EXPLAIN FOR 1` is `ok
+mariadb` (`err mysql` beside it); `sql-ide/tests/diagnostics.rs` (named exception: `SHOW SLAVE 'c'
+STATUS` stands in for `SHOW EXPLAIN FOR 1` as an unread vendor statement); `corpora_hold_every_input`'s
+MySQL-family gap minimum stays 35 (36 stay). Not read, left for the PO list (not plain reads,
+whatever the interim path did): MariaDB's `EXECUTE IMMEDIATE '…'` and `EXECUTE IMMEDIATE
+CONCAT(…)` (dynamic SQL: it runs whatever its string holds, a write included; the interim path's
+read-only allowance looks wrong) and `CREATE SERVER s FOREIGN DATA WRAPPER …` on both products (a
+server definition, DDL).
+
 ### The trial merge with Task 26 (R-M5-94)
 
-`git merge --no-commit m5-t26` (tip `a1259fbc`) over this branch, `cargo xtask gen-syntax`, then
+`git merge --no-commit m5-t26` (tip `eeb47b4a`) over this branch, `cargo xtask gen-syntax`, then
 `cargo test -p sql-safety --test switch_props` (aborted after, never committed):
-`HV-FACT t26 switch_false_denials read: mysql=0 mariadb=0 sqlite=0; write: mysql=41 mariadb=37
-sqlite=11`. No read row is left (the 46 the Task 16c trial left are gone: 16 MySQL, 14 MariaDB,
-16 SQLite); 89 write rows stay, the same 89 as with Task 16c alone (none is a plain read; they
-are Task 26's PO list). `switch_false_denials_are_pinned` names 102 pinned rows as fixed (83
-read, 19 write: Task 16c's writes and these reads), no new row; Task 26 removes them at its
-merge. Its ignored merge gates: `no_read_false_denials_remain` and
-`t16c_forms_are_read_by_our_grammar` pass; `convert_forms_are_read_by_our_grammar` (MariaDB's
-`ALTER TABLE … CONVERT PARTITION … TO TABLE` / `CONVERT TABLE … TO PARTITION`, DDL, "Task 16d or
-later") still fails: not in this task's read worklist (carry below).
+`HV-FACT t26 switch_false_denials read: mysql=1 mariadb=3 sqlite=0; write: mysql=38 mariadb=23
+sqlite=11`. The four read rows left are the PO-list ones above (`CREATE SERVER` on each product,
+MariaDB's two `EXECUTE IMMEDIATE`); every plain read is gone (the Task 16c trial left 46 on
+`a1259fbc`'s split, 63 on `eeb47b4a`'s). `switch_false_denials_are_pinned` names 115 pinned rows as
+fixed (96 read, 19 write: Task 16c's writes and these reads), no new row; Task 26 removes them
+at its merge. Its ignored merge gates: `t16c_forms_are_read_by_our_grammar` passes;
+`no_read_false_denials_remain` fails on exactly the four PO-list rows;
+`convert_forms_are_read_by_our_grammar` (MariaDB's `ALTER TABLE … CONVERT`, DDL, "Task 16d or
+later") still fails (carry below). `cargo test -p hacivat-exec --test docker_m3b_matrix --no-run`
+compiles on the merge (Docker itself is the controller's CI). The MariaDB `ANALYZE <dml>` fix,
+checked on the merge with `classify` (a throw-away test, not committed): `ANALYZE DELETE FROM t
+WHERE a > 0`, `ANALYZE UPDATE …` and `ANALYZE INSERT …` report the bare statement's kind, class,
+effects, reasons and gate class, on an unknown version and on 10.6.28.
 
 ### Carries
 
-- **Task 26:** remove the 102 fixed rows of `switch_false_denials.tsv` and un-ignore
-  `no_read_false_denials_remain` at the merge (re-run `gen-syntax`); the SQLite `RETURNING` and
+- **Task 26:** remove the 115 fixed rows of `switch_false_denials.tsv` at the merge (re-run
+  `gen-syntax`); the four PO-list read rows (`CREATE SERVER`, `EXECUTE IMMEDIATE`) keep
+  `no_read_false_denials_remain` failing until the PO rules on them; the SQLite `RETURNING` and
   `UPDATE … FROM` hand probes (`INSERT INTO t DEFAULT VALUES RETURNING *`, `DELETE FROM t WHERE a
   = 1 RETURNING *`, `UPDATE t SET a = 1 FROM u`) now reach the classifier as their DML kinds at
   an unknown version; a SQLite `IN t`'s `TABLE_REF` and a `FUNCTION_REF` operand, an aggregate's

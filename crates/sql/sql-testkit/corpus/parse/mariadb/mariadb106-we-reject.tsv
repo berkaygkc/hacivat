@@ -48,7 +48,6 @@ probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	EXPLAIN EXT
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	GRANT PROXY ON u TO v
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	IF 1 THEN SELECT 1; END IF
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SET STATEMENT max_statement_time = 1 FOR SELECT 1
-probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SHOW EXPLAIN FOR 1
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	START SLAVE
 probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('["a"]', '$[*]' COLUMNS (v VARCHAR(10) COLLATE utf8mb4_bin PATH '$')) AS jt
 probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' /*!, x INT PATH '$' */)) AS jt
@@ -68,9 +67,6 @@ sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	BACKUP LOCK t
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	BACKUP STAGE END
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	BACKUP STAGE START
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	BACKUP UNLOCK
-sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW ALL SLAVES STATUS
-sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW CLIENT_STATISTICS
-sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW USER_STATISTICS
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1142 [supported]	DELETE FROM t FOR PORTION OF p FROM '2020-01-01' TO '2021-01-01'
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1142 [supported]	DELETE FROM t.*, u.* USING t JOIN u ON t.a = u.a
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1142 [supported]	DELETE HISTORY FROM t BEFORE SYSTEM_TIME '2020-01-01 00:00:00'

@@ -655,6 +655,69 @@ fn mariadb_statistics_show_forms() {
     rejects_in("SHOW TABLE_STATISTICS FROM db", mariadb());
 }
 
+/// The `SHOW` reads Task 26's fix round 5 moved to its read side: MariaDB's `SHOW ALL SLAVES
+/// STATUS`, `SHOW CLIENT_STATISTICS`, `SHOW USER_STATISTICS`, `SHOW EXPLAIN [FORMAT=JSON] FOR n`
+/// and `SHOW ANALYZE [FORMAT=JSON] FOR n` (10.9+), and `FOR CHANNEL ch` after `SHOW REPLICA
+/// STATUS` and `SHOW RELAYLOG EVENTS` (MySQL; MariaDB 10.7+).
+#[test]
+fn replication_and_session_show_forms() {
+    for text in [
+        "SHOW ALL SLAVES STATUS",
+        "SHOW CLIENT_STATISTICS",
+        "SHOW USER_STATISTICS LIKE 'u%'",
+        "SHOW EXPLAIN FOR 1",
+        "SHOW EXPLAIN FORMAT=JSON FOR 1",
+        "SHOW ANALYZE FOR 12",
+        "SHOW ANALYZE FORMAT = JSON FOR 12",
+    ] {
+        accepts_in(text, mariadb(), S::Show);
+        accepts_in(text, maria_at(11, 4, 13), S::Show);
+        rejects_in(text, mysql());
+    }
+    assert_eq!(
+        shape_of("SHOW EXPLAIN FORMAT=JSON FOR 1", mariadb(), K::SHOW_STMT),
+        "SHOW_STMT(SHOW EXPLAIN FORMAT = JSON FOR 1)"
+    );
+    // 10.9's forms on 10.6: version gates.
+    rejects_in("SHOW ANALYZE FOR 1", maria_at(10, 6, 28));
+    rejects_in("SHOW EXPLAIN FORMAT=JSON FOR 1", maria_at(10, 6, 28));
+    accepts_in("SHOW EXPLAIN FOR 1", maria_at(10, 6, 28), S::Show);
+    for text in [
+        "SHOW REPLICA STATUS FOR CHANNEL 'c'",
+        "SHOW REPLICA STATUS FOR CHANNEL c",
+        "SHOW RELAYLOG EVENTS FOR CHANNEL 'c'",
+        "SHOW RELAYLOG EVENTS IN 'log.000001' FROM 4 LIMIT 2 FOR CHANNEL 'c'",
+    ] {
+        accepts(text, S::Show);
+        accepts_in(text, maria_at(10, 11, 19), S::Show);
+        rejects_in(text, maria_at(10, 6, 28));
+    }
+    accepts_in(
+        "SHOW REPLICA STATUS FOR CHANNEL 'c'",
+        my_at(8, 0, 46),
+        S::Show,
+    );
+    assert_eq!(
+        shape_of(
+            "SHOW RELAYLOG EVENTS LIMIT 2 FOR CHANNEL 'c'",
+            mysql(),
+            K::SHOW_STMT
+        ),
+        "SHOW_STMT(SHOW RELAYLOG EVENTS LIMIT_CLAUSE(LIMIT LITERAL(2)) FOR CHANNEL 'c')"
+    );
+    // Near misses: an expression for the connection, another format, no channel, `ALL`'s
+    // other words.
+    for text in [
+        "SHOW EXPLAIN FOR 1 + 1",
+        "SHOW EXPLAIN FORMAT=TREE FOR 1",
+        "SHOW EXPLAIN",
+        "SHOW REPLICA STATUS FOR CHANNEL",
+        "SHOW ALL SLAVE STATUS",
+    ] {
+        rejects_in(text, mariadb());
+    }
+}
+
 /// MariaDB's `ANALYZE [FORMAT=JSON] statement` runs the statement (Task 26's `docker_m3b_matrix`
 /// ruling: gated exactly like the bare DML): the statement's own node and kind, the `ANALYZE` and
 /// `FORMAT` words a leading `EXPLAIN_OPTIONS`. MySQL's `ANALYZE` is `ANALYZE TABLE` only.

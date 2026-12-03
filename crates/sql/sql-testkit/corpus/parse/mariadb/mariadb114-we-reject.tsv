@@ -50,7 +50,6 @@ probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	EXPLAIN FOR
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	GRANT PROXY ON u TO v
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	IF 1 THEN SELECT 1; END IF
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SET STATEMENT max_statement_time = 1 FOR SELECT 1
-probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SHOW EXPLAIN FOR 1
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	START SLAVE
 probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('["a"]', '$[*]' COLUMNS (v VARCHAR(10) COLLATE utf8mb4_bin PATH '$')) AS jt
 probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' /*!, x INT PATH '$' */)) AS jt
@@ -72,10 +71,6 @@ sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	BACKUP STAGE START
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	BACKUP UNLOCK
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	CREATE PACKAGE hv_t20_pkg PROCEDURE p(); END
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	GET DIAGNOSTICS CONDITION 1 @r = ROW_NUMBER
-sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW ALL SLAVES STATUS
-sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW CLIENT_STATISTICS
-sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW EXPLAIN FORMAT=JSON FOR 1
-sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW USER_STATISTICS
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1142 [supported]	DELETE FROM t FOR PORTION OF p FROM '2020-01-01' TO '2021-01-01'
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1142 [supported]	DELETE FROM t.*, u.* USING t JOIN u ON t.a = u.a
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1142 [supported]	DELETE HISTORY FROM t BEFORE SYSTEM_TIME '2020-01-01 00:00:00'
@@ -120,8 +115,6 @@ sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [supported]	GRANT 'hv_t20_r' TO '
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [supported]	GRANT SELECT ON *.* TO 'hv_t20_u'@'%' REQUIRE SSL
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [supported]	GRANT SELECT ON *.* TO 'hv_t20_u'@'%' REQUIRE X509
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [supported]	GRANT SELECT ON *.* TO 'hv_t20_u'@'%' WITH MAX_QUERIES_PER_HOUR 10
-sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [supported]	SHOW RELAYLOG EVENTS FOR CHANNEL 'c'
-sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [supported]	SHOW REPLICA STATUS FOR CHANNEL 'c'
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	ALTER IGNORE TABLE t ADD UNIQUE (a)
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	ALTER ONLINE TABLE t ADD COLUMN c INT
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	ALTER SERVER s OPTIONS (USER 'x')
@@ -134,7 +127,6 @@ sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	GRANT PROXY ON 'a'@
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	GRANT PROXY ON 'a'@'%' TO 'b'@'%' WITH GRANT OPTION
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	LOAD INDEX INTO CACHE t IGNORE LEAVES
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	REVOKE PROXY ON 'a'@'%' FROM 'b'@'%'
-sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	SHOW ANALYZE FOR 1
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	START REPLICA
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	STOP REPLICA
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	WHILE 0 DO SELECT 1; END WHILE

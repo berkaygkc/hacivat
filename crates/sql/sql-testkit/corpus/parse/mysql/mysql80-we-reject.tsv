@@ -91,8 +91,6 @@ sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	CREATE TABLE hv_t20
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	CREATE TABLE hv_t20_g (a TEXT, FULLTEXT ft (a))
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	CREATE TABLE hv_t20_g (a VARCHAR(10) COLLATE 'utf8mb4_bin')
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	EXPLAIN ANALYZE UPDATE t SET a = 1
-sql-testkit/corpus/parse/mysql/gaps_t16.sql	1227 [supported]	SHOW RELAYLOG EVENTS FOR CHANNEL 'c'
-sql-testkit/corpus/parse/mysql/gaps_t16.sql	1227 [supported]	SHOW REPLICA STATUS FOR CHANNEL 'c'
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1227 [unsupported]	SET RESOURCE GROUP rg FOR 1
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 [supported]	CREATE TABLE hv_t20_g (a INT) START TRANSACTION
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 [unsupported]	ALTER LOGFILE GROUP g ADD UNDOFILE 'x'

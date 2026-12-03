@@ -325,7 +325,8 @@ err	mysql	SHOW AUTHORS
 err	mysql	SHOW CONTRIBUTORS
 err	mysql	SHOW LOCALES
 ok	both	SHOW PROFILE CPU FOR QUERY 1
-gap	mariadb	SHOW EXPLAIN FOR 1
+ok	mariadb	SHOW EXPLAIN FOR 1
+err	mysql	SHOW EXPLAIN FOR 1
 ok	both	USE db
 ok	both	USE `my db`
 err	both	USE

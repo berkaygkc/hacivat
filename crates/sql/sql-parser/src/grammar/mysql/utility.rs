@@ -612,6 +612,14 @@ pub enum ShowKind {
     TableStatistics,
     /// ## m5-t16d: MariaDB `SHOW INDEX_STATISTICS` (the userstat table).
     IndexStatistics,
+    /// ## m5-t16d: MariaDB `SHOW CLIENT_STATISTICS` (the userstat table).
+    ClientStatistics,
+    /// ## m5-t16d: MariaDB `SHOW USER_STATISTICS` (the userstat table).
+    UserStatistics,
+    /// ## m5-t16d: MariaDB `SHOW EXPLAIN [FORMAT=JSON] FOR n` (another connection's plan).
+    Explain,
+    /// ## m5-t16d: MariaDB `SHOW ANALYZE [FORMAT=JSON] FOR n` (10.9+).
+    Analyze,
 }
 
 /// What follows a `SHOW` form's words.
@@ -641,6 +649,10 @@ enum After {
     EngineName,
     /// ## m5-t16d: `[type [, type] …] [FOR QUERY n] [LIMIT [o,] n | LIMIT n OFFSET o]`.
     Profile,
+    /// ## m5-t16d: `[FOR CHANNEL ch]`.
+    ForChannel,
+    /// ## m5-t16d: MariaDB's `[FORMAT = JSON] FOR n`.
+    ExplainFor,
 }
 
 /// One `SHOW` form: its words (`|` alternatives, a `?` suffix an optional word), its kind and
@@ -715,6 +727,13 @@ const SHOW_FORMS: &[ShowForm] = &[
     (
         &["SLAVE|REPLICA", "STATUS"],
         ShowKind::ReplicaStatus,
+        After::ForChannel,
+    ),
+    // ## m5-t16d: MariaDB's multi-source form (`SHOW ALL SLAVES STATUS` reads on 10.6, 10.11 and
+    // 11.4 in Task 20's differential, CI run 46968950308).
+    (
+        &["ALL", "SLAVES", "STATUS"],
+        ShowKind::ReplicaStatus,
         After::Nothing,
     ),
     (&["SLAVE", "HOSTS"], ShowKind::ReplicaHosts, After::Nothing),
@@ -767,6 +786,20 @@ const SHOW_FORMS: &[ShowForm] = &[
         ShowKind::IndexStatistics,
         After::Filter,
     ),
+    (
+        &["CLIENT_STATISTICS"],
+        ShowKind::ClientStatistics,
+        After::Filter,
+    ),
+    (
+        &["USER_STATISTICS"],
+        ShowKind::UserStatistics,
+        After::Filter,
+    ),
+    // ## m5-t16d: MariaDB only (`SHOW EXPLAIN FOR 1` reads on 10.6, 10.11 and 11.4, `SHOW
+    // EXPLAIN FORMAT=JSON FOR 1` and `SHOW ANALYZE FOR 1` on 10.11 and 11.4: 10.9's forms).
+    (&["EXPLAIN"], ShowKind::Explain, After::ExplainFor),
+    (&["ANALYZE"], ShowKind::Analyze, After::ExplainFor),
 ];
 
 /// ## m5-t20-fr2: the `SHOW` forms one product or version has, at the form's first word (server
@@ -783,6 +816,16 @@ fn show_product_gates(p: &mut Parser<'_>, words: &[&str]) {
         super::apply_gate(p, gate);
     } else if at(0, "EXTENDED") {
         super::only_on(p, false);
+    } else if at(0, "ALL") && is_mariadb(p) {
+        // ## m5-t16d: `SHOW ALL SLAVES STATUS` is MariaDB's (MySQL has no `ALL` form).
+    } else if at(0, "ALL") {
+        p.error(E::UnsupportedFeature);
+    } else if at(0, "ANALYZE") && is_mariadb(p) {
+        // ## m5-t16d: MariaDB 10.9's `SHOW ANALYZE` (1064 on 10.6, read on 10.11 and 11.4).
+        let gate = super::mariadb_since(p, 10, 9, 0);
+        if matches!(gate, super::Gate::No | super::Gate::Older(..)) {
+            super::apply_gate(p, gate);
+        }
     } else if at(0, "REPLICAS") {
         let gate = super::mysql_since(p, 8, 0, 22);
         super::apply_gate(p, gate);
@@ -804,6 +847,10 @@ const MARIADB_ONLY_SHOW_FORMS: &[ShowKind] = &[
     ShowKind::Locales,
     ShowKind::TableStatistics,
     ShowKind::IndexStatistics,
+    ShowKind::ClientStatistics,
+    ShowKind::UserStatistics,
+    ShowKind::Explain,
+    ShowKind::Analyze,
 ];
 
 /// ## m5-t16b: `SHOW COUNT(*) WARNINGS | ERRORS` starts here: `COUNT` touching its `(` (the
@@ -940,6 +987,8 @@ pub(crate) fn show_statement(p: &mut Parser<'_>) -> StmtKind {
             }
         }
         After::Profile => show_profile_tail(p),
+        After::ForChannel => for_channel(p),
+        After::ExplainFor => explain_for(p),
         After::Events => {
             if p.at_kw(kw::IN) {
                 show_from(p, ShowFromValue::String);
@@ -949,6 +998,13 @@ pub(crate) fn show_statement(p: &mut Parser<'_>) -> StmtKind {
             }
             if p.at_kw(kw::LIMIT) {
                 limit_clause(p, true);
+            }
+            // ## m5-t16d: `SHOW RELAYLOG EVENTS … FOR CHANNEL ch`.
+            if refs
+                .first()
+                .is_some_and(|w| w.eq_ignore_ascii_case("RELAYLOG"))
+            {
+                for_channel(p);
             }
         }
         After::FromDbFilter | After::FromTableFilter | After::Filter | After::FromTableWhere => {
@@ -1112,6 +1168,65 @@ fn analyze_statement_run(p: &mut Parser<'_>) -> StmtKind {
         return StmtKind::Unknown;
     }
     kind
+}
+
+/// ## m5-t16d: `FOR CHANNEL ch` after `SHOW REPLICA|SLAVE STATUS` and `SHOW RELAYLOG EVENTS …`,
+/// when one is here (MySQL; MariaDB 10.7+: `SHOW REPLICA STATUS FOR CHANNEL 'c'` reads on
+/// MySQL 8.0/8.4 and MariaDB 10.11/11.4, answers 1064 on MariaDB 10.6 in Task 20's
+/// differential): the words `IDENT`s, the channel a plain string or a name (the `SHOW_STMT`'s
+/// token).
+fn for_channel(p: &mut Parser<'_>) {
+    if !(p.at_kw(kw::FOR) && nth_word(p, 1, "CHANNEL")) {
+        return;
+    }
+    if is_mariadb(p) {
+        let gate = super::mariadb_since(p, 10, 7, 0);
+        if matches!(gate, super::Gate::No | super::Gate::Older(..)) {
+            super::apply_gate(p, gate);
+        }
+    }
+    p.bump_remap(K::IDENT); // FOR
+    p.bump_remap(K::IDENT); // CHANNEL
+    if super::expr::plain_string(p, 0) {
+        p.bump();
+    } else if nth_name_ok(p, 0) || p.at(K::QUOTED_IDENT) {
+        p.bump_remap(K::IDENT);
+    } else {
+        p.error(E::ExpectedIdentifier);
+    }
+}
+
+/// ## m5-t16d: MariaDB's `SHOW EXPLAIN|ANALYZE [FORMAT = JSON] FOR n` tail: `FORMAT = JSON`
+/// (10.9+) then `FOR` and a whole number (the connection's id; the server takes an expression
+/// there: fail closed), the words `IDENT`s, `=` an `OP`, the number the `SHOW_STMT`'s token.
+fn explain_for(p: &mut Parser<'_>) {
+    if at_word(p, "FORMAT") {
+        let gate = super::mariadb_since(p, 10, 9, 0);
+        if matches!(gate, super::Gate::No | super::Gate::Older(..)) {
+            super::apply_gate(p, gate);
+        }
+        p.bump_remap(K::IDENT);
+        if at_op(p, "=") {
+            p.bump();
+        } else {
+            p.error(E::UnexpectedToken);
+        }
+        if at_word(p, "JSON") {
+            p.bump_remap(K::IDENT);
+        } else {
+            p.error(E::UnexpectedToken);
+        }
+    }
+    if p.at_kw(kw::FOR) {
+        p.bump_remap(K::IDENT);
+    } else {
+        p.error(E::ExpectedKeyword);
+    }
+    if p.at(K::NUMBER) && p.current_text().bytes().all(|b| b.is_ascii_digit()) {
+        p.bump();
+    } else {
+        p.error(E::UnexpectedToken);
+    }
 }
 
 /// What a `SHOW_FROM` holds.
