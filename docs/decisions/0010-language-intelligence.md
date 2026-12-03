@@ -8347,3 +8347,13 @@ there) and refused by Strict, so they count as agree-reject (were a server to re
 enter that line's we-reject listing, never the dangerous bucket). Predicted: mysql80 982 ‰
 (1806/1838), mysql84 982 ‰ (1807/1839), mariadb106 984 ‰ (1798/1827), mariadb1011 984 ‰
 (1798/1827), mariadb114 984 ‰ (1800/1829); dangerous 0 and unexplained 0 on every line.
+
+## m5-t16c-fr2 — re-review minor m1 (supersedes the m5-t16c-fr1 I2 point named below)
+
+`alter_order_by` (`## m5-t16c-fr1` I2) also reads the shared stop sets' words the server does
+not reserve as column names, the same exceptions as select and table aliases
+(`expr::unreserved_name_word`, an unreserved `FULL`): `ALTER TABLE t ORDER BY offset` and `ORDER BY
+returning` on MySQL, `ORDER BY window` on MariaDB, `ORDER BY full` on both (they were
+`MissingChild(SORT_ITEM)`). Pinned by four `ok` rows in `stmt_probes.txt`; they join the Task 20
+corpus. Like `ALTER TABLE t ORDER BY a` (the servers answered `OK` to it as `hv_ro`) they are
+expected to agree-accept with no listing row; the confirming run names any that moves.

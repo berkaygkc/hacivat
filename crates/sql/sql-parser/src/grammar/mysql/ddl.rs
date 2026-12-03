@@ -2281,7 +2281,11 @@ fn alter_order_by(p: &mut Parser<'_>) {
     loop {
         let item = p.start();
         let c = p.start();
-        let named = nth_is_name(p, 0) && !stops_name(p) && p.nth(1) != K::L_PAREN;
+        // ## m5-t16c-fr2: the stop sets' words the server does not reserve are column names here
+        // too (`offset`, `returning` on MySQL, `window` on MariaDB, `full` on both).
+        let unreserved =
+            super::expr::unreserved_name_word(p, 0) || (p.at_kw(kw::FULL) && !nth_reserved(p, 0));
+        let named = nth_is_name(p, 0) && (!stops_name(p) || unreserved) && p.nth(1) != K::L_PAREN;
         if named {
             qualified_name(p, 3, true);
             c.complete(p, K::COLUMN_REF);
