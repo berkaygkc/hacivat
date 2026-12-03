@@ -1036,12 +1036,45 @@ pub(crate) fn show_statement(p: &mut Parser<'_>) -> StmtKind {
                     missing_expr(p);
                 }
             } else if p.at_kw(kw::WHERE) {
+                // ## m5-t16d-fr1 (F1): a userstat form's `WHERE` holds no query (fail closed:
+                // the second opinion reads none of these forms, so a query there would be read by
+                // our walk alone).
+                if STATISTICS_SHOW_FORMS.contains(&kind) && query_word_ahead(p) {
+                    p.error(E::UnsupportedFeature);
+                }
                 expr_clause(p, K::WHERE_CLAUSE);
             }
         }
     }
     finish_statement(p);
     StmtKind::Show
+}
+
+/// ## m5-t16d-fr1 (F1): MariaDB's userstat `SHOW` forms, whose filter takes no query.
+const STATISTICS_SHOW_FORMS: &[ShowKind] = &[
+    ShowKind::TableStatistics,
+    ShowKind::IndexStatistics,
+    ShowKind::ClientStatistics,
+    ShowKind::UserStatistics,
+];
+
+/// ## m5-t16d-fr1 (F1): whether a word that starts a query (`SELECT`, `WITH`, `VALUES`, `TABLE`)
+/// follows before the statement's end.
+fn query_word_ahead(p: &Parser<'_>) -> bool {
+    let mut n = 1;
+    loop {
+        match p.nth(n) {
+            K::EOF | K::SEMICOLON => return false,
+            K::WORD
+                if [kw::SELECT, kw::WITH, kw::VALUES, kw::TABLE]
+                    .iter()
+                    .any(|k| p.nth_at_kw(n, *k)) =>
+            {
+                return true;
+            }
+            _ => n += 1,
+        }
+    }
 }
 
 /// ## m5-t16d: `SHOW PROFILE`'s tail (both products' `opt_profile_defs opt_profile_args

@@ -256,6 +256,13 @@ pub struct Parser<'t> {
     /// ## m5-t16c-fr1: the function body being read is MariaDB's stored aggregate function's
     /// (`CREATE AGGREGATE FUNCTION f(…) …`): only there does `FETCH GROUP NEXT ROW` stand.
     aggregate_function: bool,
+    /// ## m5-t16d-fr1 (F2): MySQL's/MariaDB's join chains: for each join operator, by its first
+    /// token's index, whether the servers' grammar hands that join a condition (one simulation
+    /// per chain, `grammar::mysql::select::simulate_join_chain`).
+    join_conditions: std::collections::HashMap<usize, bool>,
+    /// ## m5-t16d-fr1 (F2): the tokens those simulations stepped over (a cost check:
+    /// [`last_parse_join_scan`]).
+    join_scan: Cell<u64>,
     /// ## m5-t20-fr2: the next MySQL/MariaDB `INTERVAL expr unit` sits where the server's
     /// grammar has one (the right operand of `+`/`-`, the interval argument of `DATE_ADD` and its
     /// kin); set by that rule, taken by the `INTERVAL` it allows.
@@ -317,6 +324,8 @@ impl<'t> Parser<'t> {
             modifying_cte_base: Some(0),
             stored_program: None,
             aggregate_function: false,
+            join_conditions: std::collections::HashMap::new(),
+            join_scan: Cell::new(0),
             interval_ok: false,
             odku: false,
             max_events: input
@@ -465,6 +474,19 @@ impl<'t> Parser<'t> {
     /// ## m5-t16c-fr1: sets it (the function rule, around its body; restored after).
     pub fn set_aggregate_function(&mut self, aggregate: bool) {
         self.aggregate_function = aggregate;
+    }
+
+    /// ## m5-t16d-fr1 (F2): the recorded answer for the join whose operator starts at token
+    /// `at` (see the field), `None` when no simulation reached it.
+    pub fn join_condition(&self, at: usize) -> Option<bool> {
+        self.join_conditions.get(&at).copied()
+    }
+
+    /// ## m5-t16d-fr1 (F2): records a simulation's answers and the tokens it stepped over.
+    pub fn record_join_conditions(&mut self, answers: Vec<(usize, bool)>, scanned: usize) {
+        self.join_conditions.extend(answers);
+        self.join_scan
+            .set(self.join_scan.get().saturating_add(scanned as u64));
     }
 
     /// ## m5-t20-fr2: allows the next MySQL/MariaDB `INTERVAL` operand (see the field).
@@ -1054,6 +1076,15 @@ pub(crate) fn parse_fragment_with(
 
 thread_local! {
     static LAST_EVENTS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static LAST_JOIN_SCAN: Cell<u64> = const { Cell::new(0) };
+}
+
+/// ## m5-t16d-fr1 (F2): the tokens the last parse on this thread stepped over to simulate its
+/// MySQL/MariaDB join chains (linear in the chain: the `t16d.rs` cost test). Hidden: a test
+/// hook, not an API.
+#[doc(hidden)]
+pub fn last_parse_join_scan() -> u64 {
+    LAST_JOIN_SCAN.with(Cell::get)
 }
 
 /// The events and significant tokens of the last parse on this thread (the M-e corpus check
@@ -1095,6 +1126,7 @@ fn parse_entry(
     {
         resume_unwind(payload);
     }
+    LAST_JOIN_SCAN.with(|c| c.set(p.join_scan.get()));
     let (out, events) = p.finish();
     record_last_parse(out.stack);
     LAST_EVENTS.with(|c| c.set((events.len(), input.sig_len())));

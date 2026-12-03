@@ -9316,3 +9316,31 @@ effects, reasons and gate class, on an unknown version and on 10.6.28.
   of `## m5-t16c`'s "Left out" list stands.
 - **Controller:** the confirming `docker-full` run (the MySQL/MariaDB listings are predicted from
   run 46968950308's answers).
+
+## m5-t16d-fr1 — review minors (supersedes the m5-t16d points named below)
+
+(The approved review of `6ec90e9d`: three minors. Code `src/grammar/mysql/{utility,select}.rs`,
+`src/parser.rs` (two fields, one test hook); tests `tests/t16d.rs`
+(`statistics_show_filters_hold_no_query`, `join_chain_lookahead_is_linear`).)
+
+- **F1 (fail closed):** MariaDB's userstat `SHOW` forms (`TABLE_STATISTICS`, `INDEX_STATISTICS`,
+  `CLIENT_STATISTICS`, `USER_STATISTICS`) take `LIKE 'x'` or a `WHERE` that holds no query: a
+  `SELECT`, `WITH`, `VALUES` or `TABLE` word after their `WHERE` is `UnsupportedFeature` (the
+  second opinion reads none of these forms, so a query there would be read by our walk alone).
+  `SHOW INDEX_STATISTICS WHERE a IN (SELECT b FROM mysql.user)` is refused by Strict.
+- **F2 (linear join lookahead; supersedes `## m5-t16d`'s `condition_comes_back`, which ran up to
+  512 tokens for every join):** `simulate_join_chain` runs the servers' shift/reduce choice once
+  per join chain, at its first join operator, and records every join operator's answer by its
+  first token's index (`Parser::join_condition`); a join's answer depends only on what follows
+  it, so one pass is exact. Past 16,384 tokens the open joins are answered no (left-deep, fail
+  closed). The test hook `parser::last_parse_join_scan` counts the tokens stepped over: a
+  1,000-join chain without a condition costs at most 4.5 times a 250-join chain (pinned) and at
+  most four times its tokens.
+- **F3:** the `## m5-t16d` "MariaDB only" point that `SHOW USER_STATISTICS`/`CLIENT_STATISTICS`
+  stay unread is superseded by its "The `SHOW` reads Task 26's fix round 5 moved to its read
+  side" subsection: both are read now. And for the classifiers: these forms only closed the
+  parser gap. `SHOW EXPLAIN|ANALYZE [FORMAT=JSON] FOR n`, `SHOW ALL SLAVES STATUS`, `SHOW
+  USER_STATISTICS|CLIENT_STATISTICS`, `… FOR CHANNEL ch`, and MariaDB's `ANALYZE SELECT|WITH …`
+  and `ANALYZE FORMAT=JSON <dml>` stay `Unknown` (denied on read-only) in both classifiers, the
+  interim path and Task 26's switch (the review's finding). Reading them as reads is a
+  classifier decision (Task 26 or later), not this grammar's.

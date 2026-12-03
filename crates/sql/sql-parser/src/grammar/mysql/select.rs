@@ -647,13 +647,18 @@ pub(crate) fn from_item(p: &mut Parser<'_>) -> Option<CompletedMarker> {
 /// MariaDB line of Task 20's differential reads them, CI run 46968950308), its own joins read
 /// one nesting level deeper. An outer join's right operand nests whenever a join follows its
 /// table (it needs its condition after it). An inner join's nests only when the servers give
-/// that join a condition later ([`condition_comes_back`]); otherwise the servers re-associate
+/// that join a condition later ([`simulate_join_chain`]); otherwise the servers re-associate
 /// the conditionless join to the left (`add_cross_join`) and the tree stays left-deep, as
 /// before. Not nested (fail closed): a `NATURAL` join's or `STRAIGHT_JOIN`'s right operand (a
 /// table factor in MariaDB's grammar), and `USING` after a nested outer join's right operand
 /// (likewise).
 fn joins_after(p: &mut Parser<'_>, mut lhs: CompletedMarker) -> CompletedMarker {
     while at_join(p) {
+        // ## m5-t16d-fr1 (F2): one simulation per chain, its answers kept by token index.
+        let op_at = p.pos();
+        if p.join_condition(op_at).is_none() {
+            simulate_join_chain(p);
+        }
         let m = lhs.precede(p);
         let straight = p.at_kw(kw::STRAIGHT_JOIN);
         let (natural, outer) = join_type(p);
@@ -666,7 +671,7 @@ fn joins_after(p: &mut Parser<'_>, mut lhs: CompletedMarker) -> CompletedMarker 
             && !natural
             && !straight
             && at_join(p)
-            && (outer || condition_comes_back(p))
+            && (outer || p.join_condition(op_at).unwrap_or(false))
         {
             let _ = p.nest(|p| joins_after(p, r));
             nested = true;
@@ -703,50 +708,56 @@ fn joins_after(p: &mut Parser<'_>, mut lhs: CompletedMarker) -> CompletedMarker 
     lhs
 }
 
-/// ## m5-t16d: at a join operator right after an inner join's right table, whether the
-/// servers' grammar hands that join a condition later: a bounded run (512 tokens) of their
-/// shift/reduce choice over the rest of the join chain. Every join operator but a natural one
-/// opens a join that may take a condition; an `ON` or `USING (` closes the innermost open one
-/// (a natural join takes none); the answer is whether the first one (this join) is closed. The
-/// run stops at what ends the chain (`,`, `)`, a clause word, the end); a bracket group is one
-/// step. Out of budget, the answer is no (left-deep: a nested form then fails to parse, fail
-/// closed).
-fn condition_comes_back(p: &Parser<'_>) -> bool {
-    let mut open = 1usize;
+/// ## m5-t16d-fr1 (F2; supersedes `condition_comes_back`, which ran up to 512 tokens for every
+/// join): at a chain's first join operator, one run of the servers' shift/reduce choice over the
+/// whole chain, recording for every join operator (by its first token's index) whether the
+/// servers' grammar hands that join a condition. Every join operator but a natural one opens a
+/// join that may take a condition; an `ON` or `USING (` closes the innermost open one (a natural
+/// join takes none); what ends the chain (`,`, `)`, a clause word, the end) leaves the open ones
+/// conditionless; a bracket group is one step. A join's answer depends only on what follows it,
+/// so the run starts at the chain's first join and costs one pass over the chain. Past
+/// [`JOIN_CHAIN_BUDGET`] tokens the open joins are answered no (left-deep: a nested form then
+/// fails to parse, fail closed).
+fn simulate_join_chain(p: &mut Parser<'_>) {
+    let start = p.pos();
+    let mut answers: Vec<(usize, bool)> = Vec::new();
+    // The open joins, as indices into `answers`.
+    let mut open: Vec<usize> = Vec::new();
     let mut n = 0usize;
-    while n < 512 {
+    'chain: while n < JOIN_CHAIN_BUDGET {
         if let Some((len, natural)) = join_operator_at(p, n) {
             if !natural {
-                open += 1;
+                open.push(answers.len());
             }
+            answers.push((start + n, false));
             n += len;
         } else if condition_at(p, n) {
-            open -= 1;
-            if open == 0 {
-                return true;
+            match open.pop() {
+                Some(i) => answers[i].1 = true,
+                None => break,
             }
             n += 1;
         } else {
-            return false;
+            break;
         }
         // The table, the condition: up to the next join operator, `ON`, `USING (` or the end.
         loop {
-            if n >= 512 || join_operator_at(p, n).is_some() || condition_at(p, n) {
+            if n >= JOIN_CHAIN_BUDGET || join_operator_at(p, n).is_some() || condition_at(p, n) {
                 break;
             }
             match p.nth(n) {
-                K::EOF | K::SEMICOLON | K::COMMA | K::R_PAREN => return false,
+                K::EOF | K::SEMICOLON | K::COMMA | K::R_PAREN => break 'chain,
                 K::L_PAREN => {
                     let mut depth = 0usize;
                     loop {
                         match p.nth(n) {
                             K::L_PAREN => depth += 1,
                             K::R_PAREN => depth -= 1,
-                            K::EOF | K::SEMICOLON => return false,
+                            K::EOF | K::SEMICOLON => break 'chain,
                             _ => {}
                         }
                         n += 1;
-                        if depth == 0 || n >= 512 {
+                        if depth == 0 || n >= JOIN_CHAIN_BUDGET {
                             break;
                         }
                     }
@@ -764,7 +775,7 @@ fn condition_comes_back(p: &Parser<'_>) -> bool {
                         n += 3;
                         continue;
                     }
-                    return false;
+                    break 'chain;
                 }
                 K::WORD
                     if p.nth_kw(n).is_some_and(|k| {
@@ -773,14 +784,17 @@ fn condition_comes_back(p: &Parser<'_>) -> bool {
                                 .contains(&k)
                     }) =>
                 {
-                    return false;
+                    break 'chain;
                 }
                 _ => n += 1,
             }
         }
     }
-    false
+    p.record_join_conditions(answers, n);
 }
+
+/// ## m5-t16d-fr1 (F2): the tokens one join-chain simulation steps over at most.
+const JOIN_CHAIN_BUDGET: usize = 16_384;
 
 /// ## m5-t16d: whether a join condition starts at token `n` (`ON`, not `ON DUPLICATE KEY`;
 /// `USING (`).

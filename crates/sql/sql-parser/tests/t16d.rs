@@ -772,3 +772,71 @@ fn mariadb_analyze_statement() {
         rejects_in(text, mariadb());
     }
 }
+
+/// ## m5-t16d-fr1 (F1): a userstat `SHOW` form's `WHERE` holds no query (fail closed: the
+/// second opinion reads none of these forms); a plain filter still reads.
+#[test]
+fn statistics_show_filters_hold_no_query() {
+    for text in [
+        "SHOW INDEX_STATISTICS WHERE a IN (SELECT b FROM mysql.user)",
+        "SHOW TABLE_STATISTICS WHERE EXISTS (SELECT 1 FROM mysql.user)",
+        "SHOW USER_STATISTICS WHERE a = (WITH x AS (SELECT 1) SELECT * FROM x)",
+        "SHOW CLIENT_STATISTICS WHERE a IN (VALUES (1))",
+    ] {
+        rejects_in(text, mariadb());
+    }
+    accepts_in(
+        "SHOW INDEX_STATISTICS WHERE table_name = 't' AND rows_read > 1",
+        mariadb(),
+        S::Show,
+    );
+}
+
+/// ## m5-t16d-fr1 (F2): the join-chain simulation runs once per chain, so its cost grows
+/// linearly: a 1,000-join chain without a condition steps over about four times the tokens a
+/// 250-join chain does (the per-join scan of `## m5-t16d` grew it quadratically, capped at 512
+/// tokens a join), and the chains stay accepted.
+#[test]
+fn join_chain_lookahead_is_linear() {
+    fn scan(joins: usize) -> (u64, usize) {
+        let mut text = String::from("SELECT * FROM t0");
+        for i in 1..=joins {
+            text.push_str(&format!(" JOIN t{i}"));
+        }
+        big(move || {
+            let ctx = mysql();
+            let p = sql_parser::parse_statement(
+                &text,
+                &ctx,
+                sql_parser::ParseMode::Strict,
+                sql_parser::Limits::STRICT,
+            );
+            assert_eq!(sql_parser::validate_strict(&p, &ctx), Ok(S::Select));
+            let (_, tokens) = sql_parser::parser::last_parse_events();
+            (sql_parser::parser::last_parse_join_scan(), tokens)
+        })
+    }
+    let (small, small_tokens) = scan(250);
+    let (large, large_tokens) = scan(1000);
+    assert!(small > 0 && large > 0, "{small} {large}");
+    assert!(
+        large <= 4 * large_tokens as u64,
+        "{large} over {large_tokens} tokens"
+    );
+    assert!(
+        small <= 4 * small_tokens as u64,
+        "{small} over {small_tokens} tokens"
+    );
+    // Linear: four times the joins, at most 4.5 times the scan (quadratic would be ~16).
+    assert!(
+        large * 2 <= small * 9,
+        "250 joins: {small}; 1,000 joins: {large}"
+    );
+    // A nested form far along a long chain still reads.
+    let mut text = String::from("SELECT * FROM t0");
+    for i in 1..=300 {
+        text.push_str(&format!(" JOIN t{i}"));
+    }
+    text.push_str(" JOIN u JOIN v ON 1 ON 2");
+    accepts_in(&text, mysql(), S::Select);
+}
