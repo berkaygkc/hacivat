@@ -26,7 +26,6 @@ use hacivat_sql_editor::lint_config::{
     ProjectLintFile, SessionFacts, lint_config, read_project_file, user_layer,
 };
 use hacivat_ui_core::gpui_surface::{App, Global, SharedString};
-use sql_dialect::DialectId;
 
 use crate::AppState;
 use crate::console::{ConsoleId, Consoles};
@@ -111,20 +110,27 @@ pub(crate) fn attach(
     .detach();
 }
 
-/// The console's context probe answered (`sql_mode`: the MySQL/MariaDB `@@SESSION.sql_mode`
-/// it read; `None`: none or another dialect). The session's facts are set again.
+/// The console's context probe started, answered or could not run (`exec_ui::context`):
+/// the session's facts are set again. `sql_mode` is the MySQL/MariaDB `@@SESSION.sql_mode` the
+/// probe read; it counts only while the console's SQL context is `Known` (the context the
+/// probe's answer set), so the facts are unknown from the start of a probe until its answer is
+/// set, and stay unknown after an answer with no value (## m5-t40-fr1 I1). `read_only`: the
+/// session's state (`None`: no session).
 pub(crate) fn on_probe(
     console: ConsoleId,
-    dialect: DialectId,
     sql_mode: Option<&str>,
     read_only: Option<bool>,
     cx: &mut App,
 ) {
-    let facts = sql_mode
-        .map_or_else(SessionFacts::default, |m| {
-            SessionFacts::from_sql_mode(dialect, m)
-        })
-        .with_session(read_only);
+    let known = crate::exec_ui::console_exec(cx, console).and_then(|e| match e.context {
+        crate::exec_ui::context::SqlContext::Known(ctx) => Some(ctx.id),
+        _ => None,
+    });
+    let facts = match (known, sql_mode) {
+        (Some(dialect), Some(m)) => SessionFacts::from_sql_mode(dialect, m),
+        _ => SessionFacts::default(),
+    }
+    .with_session(read_only);
     cx.default_global::<LintWiring>()
         .per
         .entry(console)

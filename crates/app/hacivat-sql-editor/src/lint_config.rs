@@ -1,7 +1,6 @@
 // ## m5-t01b-seams
 //! Lint configuration (Task 40): Settings rows and a library's `.hacivat/sql.toml`, read
-//! only, as untrusted library content (R-M5-35; never written). Empty until Task 40: nothing
-//! is linted.
+//! only, as untrusted library content (R-M5-35; never written).
 // ## m5-t40-lint-config
 //!
 //! **Layers** (`alg/13` SQL-LINT-01 step 1; `sql_lint::LintConfig::layered`): each rule's
@@ -104,14 +103,14 @@ impl SessionFacts {
         }
     }
 
-    /// These facts with the connection's policy profile: a read-only session's
-    /// (`ReadOnlyPlusExplain`, what Run refuses beyond it, `suspicious.read-only-side-effect`)
-    /// or a read-write one's (`Admin`); `None`: no session, nothing known.
+    /// These facts with the connection's policy profile: a read-only session's (`ReadOnly`,
+    /// as Run's gate reads it: it refuses EXPLAIN there too; ## m5-t40-fr1 m1) or a
+    /// read-write one's (`Admin`); `None`: no session, nothing known.
     pub fn with_session(self, read_only: Option<bool>) -> SessionFacts {
         SessionFacts {
             connection_profile: read_only.map(|ro| {
                 if ro {
-                    Profile::ReadOnlyPlusExplain
+                    Profile::ReadOnly
                 } else {
                     Profile::Admin
                 }
@@ -216,7 +215,8 @@ pub fn parse_project_file(bytes: &[u8]) -> ProjectLintFile {
         out.diag(ProjectDiag::NotUtf8);
         return out;
     };
-    if nesting(text) > MAX_NESTING {
+    // ## m5-t40-fr1 (m3): the manifest's scanner (multi-line strings, comments, a BOM).
+    if hacivat_scripts::manifest::nesting_depth(text) > MAX_NESTING {
         out.diag(ProjectDiag::TooDeep);
         return out;
     }
@@ -288,42 +288,6 @@ fn known_name(name: &str) -> bool {
 /// An untrusted key as shown: escaped and cut.
 fn shown(key: &str) -> String {
     hacivat_scripts::names::escape_untrusted(key, KEY_SHOWN_CHARS)
-}
-
-/// The deepest `[`/`{` nesting outside strings and comments (a bound before the recursive
-/// TOML parser runs; a hostile file could otherwise exhaust a thread's stack).
-fn nesting(text: &str) -> usize {
-    let (mut depth, mut max) = (0usize, 0usize);
-    let mut chars = text.chars().peekable();
-    let mut quote: Option<char> = None;
-    while let Some(c) = chars.next() {
-        match quote {
-            Some(q) => {
-                if c == '\\' && q == '"' {
-                    chars.next();
-                } else if c == q || c == '\n' {
-                    quote = None;
-                }
-            }
-            None => match c {
-                '"' | '\'' => quote = Some(c),
-                '#' => {
-                    for c in chars.by_ref() {
-                        if c == '\n' {
-                            break;
-                        }
-                    }
-                }
-                '[' | '{' => {
-                    depth += 1;
-                    max = max.max(depth);
-                }
-                ']' | '}' => depth = depth.saturating_sub(1),
-                _ => {}
-            },
-        }
-    }
-    max
 }
 
 /// A shared, immutable configuration (what `FileConfig.lint` holds).
@@ -418,6 +382,26 @@ mod tests {
         assert_eq!(f.diags, vec![ProjectDiag::UnknownKey("a<U+202E>b".into())]);
     }
 
+    // ## m5-t40-fr1 (m3; the review's probe 3): a nesting hidden after a multi-line string is
+    // still counted, so a hostile file never reaches the recursive parser deep, even on a
+    // 512 KiB thread (a GCD worker's size).
+    #[test]
+    fn hidden_nesting_is_refused_on_a_small_stack() {
+        let depth = 79;
+        let text = format!(
+            "[lint.rules]\nx = [ \"\"\"a\n\"\"\", {}{} ]\n",
+            "[".repeat(depth),
+            "]".repeat(depth)
+        );
+        let f = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || parse_project_file(text.as_bytes()))
+            .unwrap()
+            .join()
+            .expect("no overflow");
+        assert_eq!(f.diags, vec![ProjectDiag::TooDeep]);
+    }
+
     #[test]
     fn the_project_layer_wins_and_facts_come_last() {
         let mut settings = LintSettings::default();
@@ -453,6 +437,25 @@ mod tests {
             (Some(true), true, Some(true))
         );
         assert_eq!(cfg.connection_profile, Some(Profile::ReadOnly));
+        // ## m5-t40-fr1 (I4c): the session's profile mapping.
+        assert_eq!(
+            SessionFacts::default()
+                .with_session(Some(true))
+                .connection_profile,
+            Some(Profile::ReadOnly)
+        );
+        assert_eq!(
+            SessionFacts::default()
+                .with_session(Some(false))
+                .connection_profile,
+            Some(Profile::Admin)
+        );
+        assert_eq!(
+            SessionFacts::default()
+                .with_session(None)
+                .connection_profile,
+            None
+        );
         // Not MySQL: no sql_mode facts.
         assert_eq!(
             SessionFacts::from_sql_mode(DialectId::Postgres, "ONLY_FULL_GROUP_BY"),

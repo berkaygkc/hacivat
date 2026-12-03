@@ -453,3 +453,143 @@ fn fix_waits_for_the_oracle_or_refuses(cx: &mut TestAppContext) {
     );
     stop_core_runtime_test(cx);
 }
+
+// ---- ## m5-t40-fr1 (I1, I4c): the session's facts follow the probe that read them ----------
+
+const MYSQL_HOST: &str = "10.0.0.3";
+
+fn exec_answer(
+    prefix: &'static str,
+    row: Option<&str>,
+    delay: Duration,
+) -> hacivat_driver::fake::FakeExec {
+    hacivat_driver::fake::FakeExec {
+        prefix,
+        result: Ok(hacivat_driver::ExecSummary {
+            rows: row.map_or_else(Vec::new, |v| vec![vec![Some(v.to_string())]]),
+            row_count: u64::from(row.is_some()),
+            ..hacivat_driver::ExecSummary::default()
+        }),
+        delay,
+        tx_after: None,
+        panics: false,
+    }
+}
+
+/// A MySQL console whose first `sql_mode` probe answers `ONLY_FULL_GROUP_BY` and strict mode,
+/// and whose second answers no value, 1.5 s late; its fake.
+fn mysql_console(
+    cx: &mut TestAppContext,
+) -> (&'static mut VisualTestContext, ConsoleId, Arc<FakeDriver>) {
+    // The session's own context read (`SELECT @@SESSION.sql_mode, DATABASE()`) comes first in
+    // the script, so it never takes the console probe's answers (a prefix match).
+    let mut exec: Vec<hacivat_driver::fake::FakeExec> = (0..16)
+        .map(|_| hacivat_driver::fake::FakeExec {
+            prefix: "SELECT @@SESSION.sql_mode, DATABASE()",
+            result: Ok(hacivat_driver::ExecSummary {
+                rows: vec![vec![Some(String::new()), Some("orders".to_string())]],
+                row_count: 1,
+                ..hacivat_driver::ExecSummary::default()
+            }),
+            delay: Duration::ZERO,
+            tx_after: None,
+            panics: false,
+        })
+        .collect();
+    exec.extend([
+        exec_answer(
+            "SELECT @@SESSION.sql_mode",
+            Some("ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES"),
+            Duration::ZERO,
+        ),
+        exec_answer(
+            "SELECT @@SESSION.sql_mode",
+            None,
+            Duration::from_millis(1500),
+        ),
+    ]);
+    exec.extend((0..32).map(|_| hacivat_driver::fake::FakeExec {
+        prefix: "SELECT DATABASE()",
+        result: Ok(hacivat_driver::ExecSummary {
+            rows: vec![vec![
+                Some("orders".to_string()),
+                Some("deploy@%".to_string()),
+            ]],
+            row_count: 1,
+            ..hacivat_driver::ExecSummary::default()
+        }),
+        delay: Duration::ZERO,
+        tx_after: None,
+        panics: false,
+    }));
+    let fake = FakeDriver::new(DbmsKind::MySql)
+        .tracks_transactions()
+        .exec(exec);
+    let (vcx, fakes) = shell_with_routes(cx, "en", vec![(DbmsKind::MySql, MYSQL_HOST, fake)]);
+    let mut p = test_profile("orders-my", Some(EnvTag::Dev), MYSQL_HOST);
+    p.engine = DbmsKind::MySql;
+    p.database = Some("orders".to_string());
+    add_profile(vcx, p);
+    in_window(vcx, |window, _| window.activate_window());
+    connect(vcx, "orders-my");
+    let active = |vcx: &VisualTestContext| {
+        let tab = with_ws(vcx, |ws, _, _| ws.active_tab())?;
+        vcx.cx.read(|cx| Consoles::by_tab(cx, tab))
+    };
+    wait_until(vcx, "a MySQL console with its SQL context", |vcx| {
+        active(vcx).is_some_and(|c| {
+            vcx.cx
+                .read(|cx| Consoles::get(cx, c).is_some_and(|s| s.sql.is_some()))
+        })
+    });
+    let id = active(vcx).expect("a console");
+    (vcx, id, fakes[0].clone())
+}
+
+fn facts(vcx: &VisualTestContext, id: ConsoleId) -> (bool, Option<bool>, Option<bool>) {
+    let svc = service_of(vcx, id);
+    let c = svc.lint_config(doc_of(vcx, id));
+    (c.sql_mode_known, c.only_full_group_by, c.strict_mode)
+}
+
+fn probes(fake: &FakeDriver) -> usize {
+    fake.executed()
+        .iter()
+        .filter(|s| s.trim() == "SELECT @@SESSION.sql_mode")
+        .count()
+}
+
+/// The probe's answer reaches the lint (it fails when `lint_wiring::on_probe` is not called);
+/// a re-probe after `SET sql_mode` makes the facts unknown at once, and an answer with no value
+/// leaves them unknown (never the previous probe's).
+#[gpui::test]
+fn sql_mode_facts_never_outlive_their_probe(cx: &mut TestAppContext) {
+    let (vcx, id, fake) = mysql_console(cx);
+    wait_until(vcx, "the first probe's facts", |vcx| {
+        facts(vcx, id) == (true, Some(true), Some(true))
+    });
+    // A read-write session: Admin.
+    let svc = service_of(vcx, id);
+    assert!(
+        svc.lint_config(doc_of(vcx, id))
+            .connection_profile
+            .is_some()
+    );
+    set_text(vcx, id, "SET sql_mode = ''");
+    assert!(run(vcx, "editor.run"));
+    wait_until(vcx, "the re-probe started", |_| probes(&fake) == 2);
+    // Before it answers (1.5 s late): unknown.
+    assert_eq!(
+        facts(vcx, id),
+        (false, None, None),
+        "stale facts while re-probing: {:?}",
+        fake.executed()
+    );
+    wait_until(vcx, "the re-probe's answer (no value)", |vcx| {
+        vcx.cx
+            .read(|cx| Consoles::get(cx, id).is_some_and(|s| s.sql.is_none()))
+    });
+    vcx.run_until_parked();
+    assert_eq!(facts(vcx, id), (false, None, None));
+    stop_core_runtime_test(cx);
+}

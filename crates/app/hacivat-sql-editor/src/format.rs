@@ -1,6 +1,6 @@
 // ## m5-t01b-seams
 //! Format wiring (Task 40): `editor.reformat`, keyword case, fixes verified before they
-//! apply. Empty until Task 40: nothing is formatted and no fix is applied.
+//! apply.
 // ## m5-t40-format
 //!
 //! The jobs behind `LanguageService::{format, keyword_case, apply_fix}`. Each runs as a point
@@ -147,7 +147,12 @@ pub(crate) fn format_job(
     let picked = selected(a, file, &ranges, scope)?;
     let mut out = FormatAnswer::default();
     let mut left = 0u32;
-    for run in runs(&picked) {
+    for (k, run) in runs(&picked).into_iter().enumerate() {
+        // ## m5-t40-fr1 (I3): a cancelled request (a newer one, or its timeout) stops between
+        // runs, so it frees its pool thread (salsa answers `Cancelled` once it is cancelled).
+        if k > 0 {
+            a.statement_count(file)?;
+        }
         let mut parses = Vec::with_capacity(run.len());
         for i in run.clone() {
             let Some(p) = a.parse(file, i as u32)? else {
@@ -165,15 +170,14 @@ pub(crate) fn format_job(
         let cover = TextRange::new(ranges[run.start].start(), ranges[run.end - 1].end());
         let result = format_range(&text, &stmts, cover, opts, &ctx);
         for (r, reason) in result.skipped {
-            let pos = picked
+            // ## m5-t40-fr1 (m4): a range no selected statement holds is index 0 ("a
+            // statement"), never "statement 1".
+            let index = picked
                 .iter()
                 .position(|&i| ranges[i] == r || ranges[i].contains_range(r))
-                .unwrap_or(0);
+                .map_or(0, |pos| u32::try_from(pos + 1).unwrap_or(u32::MAX));
             match skip_kind(reason) {
-                Some(kind) => out.skipped.push(SkippedUnit {
-                    index: u32::try_from(pos + 1).unwrap_or(u32::MAX),
-                    kind,
-                }),
+                Some(kind) => out.skipped.push(SkippedUnit { index, kind }),
                 None => left += 1,
             }
         }
@@ -203,6 +207,10 @@ fn keyword_answer(edits: Vec<(Range<usize>, Arc<str>)>, changed: u32) -> FormatA
 
 /// Re-cases the keywords of the statements `scope` selects (FMT-03); `formatted` counts the
 /// statements that changed. On a big stack (a pool job).
+///
+/// ## m5-t40-fr1 (I3): one `normalize_keywords` per run of neighbouring statements, over the
+/// run's cover (it splits the whole text once per call, so one call per statement was
+/// O(statements x size)), and a cancelled request stops between runs.
 pub(crate) fn keyword_case_job(
     a: &Analysis,
     file: FileId,
@@ -217,12 +225,24 @@ pub(crate) fn keyword_case_job(
         return Ok(FormatAnswer::default());
     };
     let ranges = a.statement_ranges(file)?;
-    let mut edits = Vec::new();
+    let picked = selected(a, file, &ranges, scope)?;
+    let mut edits: Vec<(Range<usize>, Arc<str>)> = Vec::new();
     let mut changed = 0u32;
-    for i in selected(a, file, &ranges, scope)? {
-        let found = normalize_keywords(&text, ranges[i], case, &ctx);
-        if !found.is_empty() {
-            changed += 1;
+    for (k, run) in runs(&picked).into_iter().enumerate() {
+        if k > 0 {
+            a.statement_count(file)?;
+        }
+        let cover = TextRange::new(ranges[run.start].start(), ranges[run.end - 1].end());
+        let found = normalize_keywords(&text, cover, case, &ctx);
+        // The statements of the run that changed (the edits are sorted).
+        let mut last: Option<usize> = None;
+        for e in &found {
+            let at = e.delete.start();
+            let i = run.start + ranges[run.clone()].partition_point(|r| r.end() < at);
+            if i < run.end && ranges[i].contains_inclusive(at) && last != Some(i) {
+                changed += 1;
+                last = Some(i);
+            }
         }
         edits.extend(
             found
@@ -230,7 +250,7 @@ pub(crate) fn keyword_case_job(
                 .map(|e| (range_of(e.delete), Arc::<str>::from(e.insert))),
         );
     }
-    edits.sort_by_key(|(r, _): &(Range<usize>, Arc<str>)| (r.start, r.end));
+    edits.sort_by_key(|(r, _)| (r.start, r.end));
     Ok(keyword_answer(edits, changed))
 }
 

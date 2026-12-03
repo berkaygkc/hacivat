@@ -306,3 +306,21 @@ pub(crate) fn script_editor(vcx: &VisualTestContext, tab: TabId) -> Entity<Edito
             .expect("the script tab's editor")
     })
 }
+
+/// ## m5-t40-fr1 (I2; the review's probe 1): the real formatter coalesces a re-cased keyword
+/// with the blank run after it into one edit of another length; a caret inside the keyword
+/// stays inside it.
+#[gpui::test]
+fn a_caret_in_a_keyword_next_to_collapsed_blanks_stays_in_the_word(cx: &mut TestAppContext) {
+    let (vcx, id) = pg_console(cx);
+    let editor = editor_of(vcx, id);
+    let before = "select   a from t";
+    // "sel|ect"
+    set_text(vcx, &editor, before, 3);
+    assert!(run(vcx, "editor.reformat"));
+    wait_clocked(vcx, "the format landed", |vcx| text(vcx, &editor) != before);
+    let after = text(vcx, &editor);
+    assert!(after.starts_with("SELECT a"), "{after}");
+    assert_eq!(caret(vcx, &editor), 3, "{after}");
+    stop_core_runtime_test(cx);
+}

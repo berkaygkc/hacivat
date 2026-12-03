@@ -400,7 +400,9 @@ fn create_in_place(h: &Dir, bytes: &[u8]) -> Result<(), WriteError> {
 ///
 /// Table headers count too (`[[a]]` is 2). Unbalanced text is fine: the parser refuses it. A
 /// bump of `toml_parser` must re-check these rules (the `deeply_nested…` test pins them).
-pub(crate) fn nesting_depth(text: &str) -> usize {
+// ## m5-t40-fr1 (m3, named exception): public, so the project lint file is bounded by the
+// same scanner (`hacivat_sql_editor::lint_config`).
+pub fn nesting_depth(text: &str) -> usize {
     const ATOM_END: &[u8] = b".=,[]{} \t#\r\n";
     // Re-review n1: the lexer skips one leading BOM (`Lexer::new`), so this does too; a
     // second BOM is an atom for both.

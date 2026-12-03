@@ -5999,3 +5999,18 @@ hv-format-keyword-case = { $n ->
     }
 # Review: PO
 hv-format-sqlite-note = SQLite için henüz biçimlendirici yok; yalnızca anahtar sözcüklerin harfi değişir.
+
+## m5-t40-fr1
+# Review: PO
+hv-format-nothing = Burada biçimlendirilecek ifade yok
+# Review: PO
+hv-format-left-as-is-unplaced = Bir ifade olduğu gibi bırakıldı
+# Review: PO
+hv-format-verify-note-none = Biçimlendirme ifadenin yaptığı işi değiştirecekti, bu yüzden hiçbir şey değişmedi.
+# Review: PO
+hv-format-skipped-count = { $n ->
+        [one] 1 ifade atlandı
+       *[other] { $n } ifade atlandı
+    }
+# Review: PO
+hv-settings-fmt-on-save-later = Daha sonra gelecek. Hacivat dosyaları kaydederken henüz biçimlendirmiyor.

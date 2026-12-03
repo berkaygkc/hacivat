@@ -6193,3 +6193,25 @@ hv-format-keyword-case = { $n ->
 # The format toast's second line on SQLite, which has no formatter yet.
 # Review: PO
 hv-format-sqlite-note = SQLite has no formatter yet; only keyword case changes.
+
+## m5-t40-fr1
+# The status bar's short message when a reformat found no statement to format (the caret between statements, or a region marked -- hacivat-format: off).
+# Review: PO
+hv-format-nothing = No statement to format here
+# The format toast's title when a statement was left unformatted because formatting would have changed what it does, and its place is not known.
+# Review: PO
+hv-format-left-as-is-unplaced = A statement was left as it was
+# The format toast's second line under hv-format-left-as-is when no statement was formatted.
+# Review: PO
+hv-format-verify-note-none = Formatting would have changed what it does, so nothing changed.
+# The format toast's second line when statements were skipped and the first one's place is not known.
+# Variables:
+#   $n (Number) - the statements skipped, e.g. 1.
+# Review: PO
+hv-format-skipped-count = { $n ->
+        [one] 1 statement skipped
+       *[other] { $n } statements skipped
+    }
+# Settings › Formatting: in place of the Format on save choices until formatting on save exists.
+# Review: PO
+hv-settings-fmt-on-save-later = Coming later. Hacivat does not format files when they are saved yet.

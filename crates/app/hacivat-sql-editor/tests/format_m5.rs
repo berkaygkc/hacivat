@@ -245,3 +245,135 @@ fn a_fix_overtakes_queued_diagnostics_jobs(cx: &mut TestAppContext) {
         "the fix waited for the diagnostics jobs: {left} left"
     );
 }
+
+// ## m5-t40-fr1 ------------------------------------------------------------------------------
+
+/// A diagnostics reader: one `lint.correctness.null-comparison` on each `= NULL`, with two
+/// candidate fixes (a Safe rule's diagnostic the user must pick from: never one click).
+fn two_fix_diagnostics(
+    a: &sql_sema::Analysis,
+    f: sql_sema::FileId,
+    _range: sql_text::TextRange,
+) -> Result<Vec<Diag>, sql_sema::Cancelled> {
+    let text = a.text(f)?.unwrap_or_else(|| Arc::from(""));
+    let mut out = Vec::new();
+    for (at, _) in text.match_indices("= NULL") {
+        let r = sql_text::TextRange::new(
+            sql_text::TextSize::from(at as u32),
+            sql_text::TextSize::from(at as u32 + 1),
+        );
+        let fix = |words: &str| sql_syntax::Fix {
+            code: Arc::from("null-comparison.is-null"),
+            edits: vec![sql_text::TextEdit {
+                delete: r,
+                insert: words.to_owned(),
+            }],
+        };
+        out.push(Diag {
+            range: r,
+            severity: sql_syntax::Severity::Warning,
+            source: sql_syntax::DiagSource::Lint,
+            code: Arc::from(NULL_CMP),
+            args: Default::default(),
+            fixes: [fix("IS"), fix("IS NOT")].into_iter().collect(),
+        });
+    }
+    Ok(out)
+}
+
+/// I4a: a Safe rule's diagnostic with several candidate fixes gets no one-click id.
+#[gpui::test]
+fn a_diagnostic_with_several_candidate_fixes_gets_no_id(cx: &mut TestAppContext) {
+    let host = private_host();
+    let d = LDoc::open(cx, &host, "SELECT * FROM t WHERE a = NULL;", pg());
+    d.svc.set_readers(hacivat_sql_editor::Readers {
+        diagnostics: two_fix_diagnostics,
+        ..hacivat_sql_editor::Readers::default()
+    });
+    cx.update(|cx| d.svc.refresh(d.doc, cx));
+    let diag = lint_diag(cx, &d, NULL_CMP);
+    assert_eq!(diag.fixes.len(), 2);
+    assert!(d.svc.fix_ids(d.doc, d.version(), &diag).is_empty());
+    // As the editor draws it: no Apply fix.
+    let drawn = d
+        .svc
+        .editor_diagnostics(d.doc, d.version(), 0..usize::MAX, &|x| {
+            x.code.to_string().into()
+        });
+    assert!(!drawn.is_empty());
+    assert!(drawn.iter().all(|e| e.fixes.is_empty()), "{drawn:?}");
+}
+
+/// I4d (data half): the editor's diagnostics carry the one-click fix of a Safe diagnostic and
+/// none of an Unsafe one, and the id they carry applies as verified edits.
+#[gpui::test]
+fn editor_diagnostics_carry_exactly_the_one_click_fixes(cx: &mut TestAppContext) {
+    let host = private_host();
+    let text = "WITH u AS (SELECT 1) SELECT * FROM t WHERE a = NULL;";
+    let d = LDoc::open(cx, &host, text, pg());
+    lint_diag(cx, &d, NULL_CMP);
+    lint_diag(cx, &d, "lint.suspicious.unused-cte");
+    let drawn = d
+        .svc
+        .editor_diagnostics(d.doc, d.version(), 0..usize::MAX, &|x| {
+            x.code.to_string().into()
+        });
+    let of = |code: &str| {
+        drawn
+            .iter()
+            .find(|e| e.code.as_deref() == Some(code))
+            .unwrap_or_else(|| panic!("{code} in {drawn:?}"))
+            .clone()
+    };
+    let null = of(NULL_CMP);
+    assert_eq!(null.fixes.len(), 1);
+    assert_eq!(null.source, hacivat_ui_editor::DiagSource::Lint);
+    assert!(of("lint.suspicious.unused-cte").fixes.is_empty());
+    match fix(cx, &d, null.fixes[0]) {
+        FixOutcome::Edits { edits, .. } => assert_eq!(
+            applied(text, &edits),
+            "WITH u AS (SELECT 1) SELECT * FROM t WHERE a IS NULL;"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// I4b (C-M5-9, the second line of defence): at an unchanged version, a fix whose diagnostic
+/// text is not the remembered one is refused by the job's own text check.
+#[gpui::test]
+fn the_fix_job_rechecks_the_diagnostic_text(cx: &mut TestAppContext) {
+    let host = private_host();
+    let d = LDoc::open(cx, &host, "SELECT * FROM t WHERE a = NULL;", pg());
+    let diag = lint_diag(cx, &d, NULL_CMP);
+    let id = d.svc.fix_ids(d.doc, d.version(), &diag)[0];
+    d.svc.set_fix_expected_text(d.doc, id, "<>");
+    assert_eq!(fix(cx, &d, id), FixOutcome::Refused(Refusal::Stale));
+}
+
+/// I3: keyword case over the whole document (and a SQLite reformat, which is keyword case) is
+/// linear in the statements: 4x the statements may cost at most 10x the time (one
+/// `normalize_keywords` per statement was quadratic: about 16x).
+#[gpui::test]
+fn keyword_case_scales_linearly(cx: &mut TestAppContext) {
+    let host = private_host();
+    let mut took = Vec::new();
+    for n in [500usize, 2000] {
+        let text: String = (0..n)
+            .map(|i| format!("select c{i} from t where a = {i};\n"))
+            .collect();
+        let d = LDoc::open(cx, &host, &text, sqlite());
+        let t0 = std::time::Instant::now();
+        let o = format(cx, &d, FormatScope::Document, false);
+        let sqlite_took = t0.elapsed();
+        assert_eq!(o.formatted as usize, n);
+        let d = LDoc::open(cx, &host, &text, pg());
+        let t0 = std::time::Instant::now();
+        let o = format(cx, &d, FormatScope::Document, true);
+        let pg_took = t0.elapsed();
+        assert_eq!(o.formatted as usize, n);
+        took.push((sqlite_took, pg_took));
+    }
+    let ratio = |a: Duration, b: Duration| b.as_secs_f64() / a.as_secs_f64().max(1e-3);
+    let (s, p) = (ratio(took[0].0, took[1].0), ratio(took[0].1, took[1].1));
+    assert!(s < 10.0 && p < 10.0, "sqlite x{s:.1}, pg x{p:.1}: {took:?}");
+}

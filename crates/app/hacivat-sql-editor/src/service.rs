@@ -254,6 +254,8 @@ enum ReqKind {
     // ## m5-t40-format
     Format,
     Fix,
+    // ## m5-t40-fr1 (m10): a keyword-case request never cancels a reformat's (nor the reverse).
+    KeywordCase,
 }
 
 /// A request in flight: cancelling the ticket stops its read; dropping the task drops its
@@ -1775,6 +1777,58 @@ impl SqlLanguageService {
         SmallVec::from_buf([id])
     }
 
+    // ## m5-t40-fr1 (I4d)
+    /// The diagnostics of `doc` that touch `range` at the editor's `version`, as the editor
+    /// draws them: severity and source mapped, `message` rendered by the caller (Fluent, the
+    /// app's), and **`fixes` filled from [`Self::fix_ids`]** — so the hover card and the
+    /// problems panel offer Apply fix for exactly the one-click fixes, and for no mapped
+    /// diagnostic. `LanguageService::diagnostics` (Task 39) returns these.
+    pub fn editor_diagnostics(
+        &self,
+        doc: DocId,
+        version: u64,
+        range: Range<usize>,
+        message: &dyn Fn(&Diag) -> hacivat_ui_core::gpui_surface::SharedString,
+    ) -> Vec<hacivat_ui_editor::EditorDiagnostic> {
+        use hacivat_ui_editor::{DiagSource as Src, Severity as Sev};
+        self.analysis_diagnostics(doc, version, range)
+            .iter()
+            .map(|d| hacivat_ui_editor::EditorDiagnostic {
+                range: usize::from(d.range.start())..usize::from(d.range.end()),
+                severity: match d.severity {
+                    sql_syntax::Severity::Info => Sev::Info,
+                    sql_syntax::Severity::Warning => Sev::Warning,
+                    sql_syntax::Severity::Error => Sev::Error,
+                },
+                source: match d.source {
+                    sql_syntax::DiagSource::Parse | sql_syntax::DiagSource::PgOracle => Src::Parse,
+                    sql_syntax::DiagSource::Resolve => Src::Semantic,
+                    sql_syntax::DiagSource::Lint => Src::Lint,
+                    sql_syntax::DiagSource::Execution => Src::Execution,
+                },
+                message: message(d),
+                code: Some(hacivat_ui_core::gpui_surface::SharedString::from(
+                    d.code.to_string(),
+                )),
+                fixes: self.fix_ids(doc, version, d),
+                stale: false,
+            })
+            .collect()
+    }
+
+    // ## m5-t40-fr1 (I4b)
+    /// Test hook: the text fix `fix` remembers for its diagnostic's range becomes `text`, so a
+    /// test reaches `fix_job`'s second line of defence (C-M5-9: the range's text in the asked
+    /// version must still be the remembered one) without changing the version.
+    #[cfg(feature = "test-support")]
+    pub fn set_fix_expected_text(&self, doc: DocId, fix: FixId, text: &str) {
+        if let Some(sh) = self.shared_of(doc)
+            && let Some((_, ask)) = sh.lang.borrow_mut().fixes.get_mut(&fix)
+        {
+            ask.expected = Arc::from(text);
+        }
+    }
+
     /// Test hook: while on, format and fix jobs run as if libpg_query's thread could not be
     /// reached (`sql_oracle_pg::stack::simulate_unavailable_on_this_thread` on the pool job):
     /// a PostgreSQL fix must be refused, and a statement whose fingerprint cannot be checked is
@@ -1879,12 +1933,17 @@ impl SqlLanguageService {
         } else {
             "format"
         };
+        let kind = if keyword_case {
+            ReqKind::KeywordCase
+        } else {
+            ReqKind::Format
+        };
         self.point_job(
             &sh,
             &host,
             file,
             version,
-            ReqKind::Format,
+            kind,
             entry,
             read,
             FORMAT_TIMEOUT,

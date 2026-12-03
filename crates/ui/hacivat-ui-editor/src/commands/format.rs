@@ -90,7 +90,18 @@ fn landed(v: &mut EditorView, asked: u64, outcome: FormatOutcome, cx: &mut Conte
     let mut applied = false;
     if current && !outcome.edits.is_empty() && !v.config.read_only {
         let edits: Vec<(Range<usize>, Arc<str>)> = outcome.edits.to_vec();
-        let selection = mapped_selection(v.model.selection(), &edits);
+        let buffer = v.model.buffer();
+        let olds: Vec<String> = edits
+            .iter()
+            .map(|(r, _)| {
+                if r.end <= buffer.len_bytes() {
+                    buffer.slice(r.clone()).into_owned()
+                } else {
+                    String::new()
+                }
+            })
+            .collect();
+        let selection = mapped_selection(v.model.selection(), &edits, &olds);
         v.model.seal_history();
         applied = super::change(
             v,
@@ -105,8 +116,15 @@ fn landed(v: &mut EditorView, asked: u64, outcome: FormatOutcome, cx: &mut Conte
         let text = super::message(cx, "hv-format-not-applied", &[]);
         v.announce(text, cx);
     } else if outcome.edits.is_empty() && outcome.skipped.is_empty() {
-        // Nothing to change: the status bar says so (NOTES surface 8: no toast).
-        let text = super::message(cx, "hv-format-already", &[]);
+        // Nothing to change: the status bar says so (NOTES surface 8: no toast). ## m5-t40-fr1
+        // (m5): "Already formatted" only when a statement was formatted; with none in the scope
+        // (a caret between statements, a `-- hacivat-format: off` region) it says so instead.
+        let id = if outcome.formatted > 0 {
+            "hv-format-already"
+        } else {
+            "hv-format-nothing"
+        };
+        let text = super::message(cx, id, &[]);
         super::say(v, text, cx);
     }
     cx.emit(EditorEvent::Formatted { outcome, applied });
@@ -114,23 +132,33 @@ fn landed(v: &mut EditorView, asked: u64, outcome: FormatOutcome, cx: &mut Conte
 
 /// `set` after `edits` (sorted, not overlapping, offsets of the text before them), each caret
 /// kept by its anchor (module docs).
-fn mapped_selection(set: &SelectionSet, edits: &[(Range<usize>, Arc<str>)]) -> SelectionSet {
+fn mapped_selection(
+    set: &SelectionSet,
+    edits: &[(Range<usize>, Arc<str>)],
+    olds: &[String],
+) -> SelectionSet {
     let ranges: Vec<SelectionRange> = set
         .ranges()
         .iter()
         .map(|r| {
-            let anchor = map_offset(r.anchor, edits);
-            let head = map_offset(r.head, edits);
+            let anchor = map_offset(r.anchor, edits, olds);
+            let head = map_offset(r.head, edits, olds);
             SelectionRange::new(anchor, head)
         })
         .collect();
     SelectionSet::normalized(ranges, set.main_index())
 }
 
-/// Offset `p` of the old text in the new one.
-pub(crate) fn map_offset(p: usize, edits: &[(Range<usize>, Arc<str>)]) -> usize {
+/// Offset `p` of the old text in the new one; `olds[i]` is the old text `edits[i]` replaces.
+///
+/// ## m5-t40-fr1 (I2): inside a replaced range the caret keeps its anchor by the count of
+/// non-blank characters before it in that range. A formatter edit only re-cases words and
+/// re-flows blanks, and the real one coalesces a re-cased keyword with the blank run next to
+/// it into one edit of another length (`select   a` → `SELECT a`), so a column or "the end
+/// of the new text" would move a caret out of the word.
+pub(crate) fn map_offset(p: usize, edits: &[(Range<usize>, Arc<str>)], olds: &[String]) -> usize {
     let mut delta: isize = 0;
-    for (range, text) in edits {
+    for (i, (range, text)) in edits.iter().enumerate() {
         let new_len = text.len();
         if range.end < p || (range.end == p && range.start < p) {
             // Wholly before `p` (an insertion exactly at `p` stays after it).
@@ -138,19 +166,34 @@ pub(crate) fn map_offset(p: usize, edits: &[(Range<usize>, Arc<str>)]) -> usize 
             continue;
         }
         if range.start < p && p < range.end {
-            // Inside a replaced range: the same column in a same-length rewrite (a re-cased
-            // word), else the end of the new text.
             let start = (range.start as isize + delta).max(0) as usize;
-            let offset = p - range.start;
-            return if new_len == range.len() {
-                start + offset
-            } else {
-                start + new_len
-            };
+            let old = olds.get(i).map_or("", String::as_str);
+            let before = old
+                .get(..p - range.start)
+                .map_or(0, |b| b.chars().filter(|c| !c.is_whitespace()).count());
+            return start + after_nonblank(text, before);
         }
         break;
     }
     (p as isize + delta).max(0) as usize
+}
+
+/// The byte offset in `text` just after its `n`-th non-blank character (0: its start; past
+/// its last: its end).
+fn after_nonblank(text: &str, n: usize) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    let mut seen = 0;
+    for (i, c) in text.char_indices() {
+        if !c.is_whitespace() {
+            seen += 1;
+            if seen == n {
+                return i + c.len_utf8();
+            }
+        }
+    }
+    text.len()
 }
 
 #[cfg(test)]
@@ -161,17 +204,40 @@ mod tests {
         (r, Arc::from(t))
     }
 
+    fn map(p: usize, edits: &[(Range<usize>, Arc<str>)], old: &str) -> usize {
+        let olds: Vec<String> = edits
+            .iter()
+            .map(|(r, _)| old[r.clone()].to_owned())
+            .collect();
+        map_offset(p, edits, &olds)
+    }
+
     #[test]
-    fn a_caret_keeps_its_column_in_a_recased_word() {
+    fn a_caret_keeps_its_anchor_in_a_recased_word() {
         // "select  a" -> "SELECT a": the caret in "sel|ect" stays there.
+        let old = "select  a";
         let edits = [e(0..6, "SELECT"), e(6..8, " ")];
-        assert_eq!(map_offset(3, &edits), 3);
-        assert_eq!(map_offset(9, &edits), 8);
-        // In the blanks: their end.
-        assert_eq!(map_offset(7, &edits), 7);
+        assert_eq!(map(3, &edits, old), 3);
+        assert_eq!(map(9, &edits, old), 8);
+        // In the blanks: after the word before them.
+        assert_eq!(map(7, &edits, old), 6);
         // An insertion at the caret stays after it.
         let ins = [e(4..4, "\n  ")];
-        assert_eq!(map_offset(4, &ins), 4);
-        assert_eq!(map_offset(5, &ins), 8);
+        assert_eq!(map(4, &ins, "abcdefgh"), 4);
+        assert_eq!(map(5, &ins, "abcdefgh"), 8);
+    }
+
+    /// ## m5-t40-fr1 (I2; the review's probe 1): the real formatter's coalesced edit (keyword
+    /// and the blank run after it, another length) keeps a caret inside the keyword.
+    #[test]
+    fn a_coalesced_keyword_and_blank_edit_keeps_the_caret_in_the_word() {
+        let old = "select   a from t";
+        let edits = [e(0..9, "SELECT "), e(11..15, "FROM")];
+        assert_eq!(map(3, &edits, old), 3);
+        assert_eq!(map(13, &edits, old), 11);
+        // A line break in the new text: "select a\n    from t" -> "SELECT a\nFROM t".
+        let old = "select a\n    from t";
+        let edits = [e(0..6, "SELECT"), e(8..18, "\nFROM")];
+        assert_eq!(map(16, &edits, old), 12);
     }
 }

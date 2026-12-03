@@ -9213,3 +9213,81 @@ returning` on MySQL, `ORDER BY window` on MariaDB, `ORDER BY full` on both (they
 `MissingChild(SORT_ITEM)`). Pinned by four `ok` rows in `stmt_probes.txt`; they join the Task 20
 corpus. Like `ALTER TABLE t ORDER BY a` (the servers answered `OK` to it as `hv_ro`) they are
 expected to agree-accept with no listing row; the confirming run names any that moves.
+
+## m5-t40-fr1 — review fix round 1 (supersedes the m5-t40 points named below)
+
+(Strict review of `3dadaec8`: REQUEST CHANGES, four Important findings, two rulings, minors.
+`m5` at `6c503c82` was merged first; both sides of the ADR appends are kept. The reviewer's
+probes are now tests: probe 1 and 1b → `a_caret_in_a_keyword_next_to_collapsed_blanks_stays_in_the_word`
+(app) and `a_coalesced_keyword_and_blank_edit_keeps_the_caret_in_the_word` (editor unit);
+probe 2 → `keyword_case_scales_linearly`; probe 3 → `hidden_nesting_is_refused_on_a_small_stack`;
+probe 4 → `sql_mode_facts_never_outlive_their_probe`.)
+
+- **I1 (security): the `sql_mode` facts never outlive their probe.** Supersedes `## m5-t40`'s
+  "The app passes the raw value its context probe read".
+  - `exec_ui::context::probe` sets the facts to unknown when a probe starts (and when it cannot
+    run: no profile, no session), and calls `lint_wiring::on_probe` again **after**
+    `set(console, ctx)` (m2) with the row of a `Value` answer, or `None` after `NoValue`. A
+    `Gone` answer leaves them unknown (they were reset at the start).
+  - `on_probe(console, sql_mode, read_only)` takes the dialect and the knownness from the
+    console's `SqlContext` as set: `Known(ctx)` with a row → `SessionFacts::from_sql_mode`;
+    anything else → unknown. So between a `SET sql_mode` and its re-probe's answer, and after
+    an answer with no value, `only_full_group_by`, `sql_mode_known` and `strict_mode` are
+    unknown, never the previous probe's.
+  - Test `sql_mode_facts_never_outlive_their_probe` (app, MySQL fake): the first probe's facts
+    land (it fails when the `on_probe` calls are removed: I4c); after `SET sql_mode = ''` the
+    re-probe (answering no value 1.5 s late) makes them unknown at once and they stay unknown.
+- **I2: carets keep their anchor by non-blank characters.** Supersedes `## m5-t40` (ADR 0007)
+  "Carets kept by anchors". The real formatter coalesces a re-cased keyword with the blank run
+  next to it into one edit of another length (`select   a` → `SELECT a`), so the column rule
+  sent a caret in `sel|ect` to the end of the edit. Inside a replaced range the caret now goes
+  after the same number of non-blank characters in the new text (ADR 0007 `## m5-t40-fr1`).
+- **I3: keyword case is linear and cancellable.** `keyword_case_job` makes one
+  `normalize_keywords` call per run of neighbouring statements, over the run's cover range
+  (each call splits the whole text, so one per statement was O(statements × size)); the
+  statements that changed are counted from the edits. `keyword_case_job` and `format_job` call
+  a salsa query (`statement_count`) between runs, so a request that was cancelled (a newer one,
+  or its timeout, which cancels the ticket and with it the snapshot) ends there and frees its
+  pool thread. Test `keyword_case_scales_linearly`: 500 → 2,000 statements may cost at most
+  10× (SQLite reformat and PostgreSQL keyword case).
+- **I4: tests that would catch the failures.**
+  - (a) `a_diagnostic_with_several_candidate_fixes_gets_no_id` (a fake reader's Safe-rule
+    diagnostic with two fixes).
+  - (b) **C-M5-9 wording (supersedes `## m5-t40`):** the version check is the first line of
+    defence (a fix id belongs to one version; any edit makes it `Stale`); `fix_job`'s re-read
+    of the diagnostic's text in the asked version is the **second**, for a remembered text that
+    does not match at the same version. `the_fix_job_rechecks_the_diagnostic_text` reaches it
+    through the test hook `set_fix_expected_text` (`test-support` only).
+  - (c) `with_session`'s mapping (unit test) and the probe → facts wiring (I1's app test).
+  - (d) **The data half of Apply fix:** `SqlLanguageService::editor_diagnostics(doc, version,
+    range, message)` maps the analysis' diagnostics to `EditorDiagnostic`s (severity, source:
+    `Parse`/`PgOracle` → `Parse`, `Resolve` → `Semantic`, `Lint`, `Execution`; the code; the
+    caller's rendered message) and fills **`fixes` from `fix_ids`**.
+    `editor_diagnostics_carry_exactly_the_one_click_fixes`: the Safe diagnostic carries one id
+    that applies as verified edits, the Unsafe one none. **Blocking carry (T39):** the trait's
+    `LanguageService::diagnostics` (T39's, with its Fluent messages) returns
+    `editor_diagnostics(…)`; then the hover card (Task 8's Apply fix, one `input.apply_fix`
+    undo group) and the problems panel show the button. No `LanguageService::diagnostics` exists
+    on this branch, so the end-to-end hover test is T39's.
+- **R-M5-97 (controller ruling):** the toolbar's Format button and Explain ▾ menu (R-M5-67)
+  move to **Task 44**: they change every console shot. Supersedes `## m5-t40`'s carry of them.
+- **`format.on_save` (controller ruling):** the Settings row offers no choice until on-save
+  formatting exists: it says "Coming later. Hacivat does not format files when they are saved
+  yet." (`hv-settings-fmt-on-save-later`, EN and TR). The key keeps its value (off by default,
+  D-060).
+- **Minors.**
+  - m1: a read-only session's profile is `Profile::ReadOnly` (Run's gate refuses EXPLAIN on a
+    read-only session too), supersedes `ReadOnlyPlusExplain` in `## m5-t40`.
+  - m3: the project file's nesting bound is `hacivat_scripts::manifest::nesting_depth` (public
+    now, named exception), which reads multi-line strings; the hand-rolled scanner is gone.
+  - m4: a skipped range no selected statement holds is `index 0`; the toast says "A statement
+    was left as it was" / "N statements skipped", never "statement 1".
+  - m5: "Already formatted" only when a statement was formatted; with none in the scope the
+    status says "No statement to format here" (`hv-format-nothing`).
+  - m6: the verification note says the other statements were formatted only when some were
+    (`hv-format-verify-note-none` otherwise).
+  - m7: the toast's lines are Fluent at render time (re-localised), and a toast with no second
+    line puts its one line in the body (no empty body).
+  - m9: the stale "Empty until Task 40" / "still decline" docs are corrected.
+  - m10: keyword case has its own `ReqKind::KeywordCase`, so a reformat and a keyword-case
+    request never drop each other's replies.

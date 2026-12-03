@@ -98,10 +98,15 @@ pub(crate) fn probe(
     cx: &mut App,
     set: impl FnOnce(ConsoleId, SqlContext, &mut App) + 'static,
 ) {
+    // ## m5-t40-fr1 (I1, named lines): the lint's session facts never outlive the probe that
+    // read them: unknown from the start of every probe until its answer is set, and unknown
+    // when it answers nothing or cannot run (`lint_wiring::on_probe`).
     let Some(profile) = profile_of(cx, console) else {
+        crate::console::lint_wiring::on_probe(console, None, None, cx);
         return;
     };
     let Some(session) = live_session(cx, console) else {
+        crate::console::lint_wiring::on_probe(console, None, None, cx);
         return;
     };
     let kind = profile.engine;
@@ -115,9 +120,10 @@ pub(crate) fn probe(
     // ## m5-t40-lint-config (named lines): the session's facts for the lint (its read-only
     // state; below, the `sql_mode` the probe reads).
     let read_only = Some(session.state().borrow().read_only);
+    crate::console::lint_wiring::on_probe(console, None, read_only, cx);
     let Some(sql) = probe_sql(kind) else {
-        crate::console::lint_wiring::on_probe(console, base.id, None, read_only, cx);
         set(console, SqlContext::Known(base), cx);
+        crate::console::lint_wiring::on_probe(console, None, read_only, cx);
         return;
     };
     // ## m3a-f1-followups: one path for read-write and read-only sessions (F1-c).
@@ -131,22 +137,18 @@ pub(crate) fn probe(
                     e.probe = None;
                 }
             });
-            let ctx = match answer {
-                Answer::Value(row) => {
-                    // ## m5-t40-lint-config (named line)
-                    crate::console::lint_wiring::on_probe(
-                        console,
-                        base.id,
-                        row.as_deref(),
-                        read_only,
-                        cx,
-                    );
-                    SqlContext::Known(dialect_ctx(kind, version.as_ref(), row.as_deref()))
-                }
-                Answer::NoValue => SqlContext::Unknown(base),
+            let (ctx, row) = match answer {
+                Answer::Value(row) => (
+                    SqlContext::Known(dialect_ctx(kind, version.as_ref(), row.as_deref())),
+                    row,
+                ),
+                Answer::NoValue => (SqlContext::Unknown(base), None),
+                // The facts stay unknown (reset when this probe started).
                 Answer::Gone => return,
             };
             set(console, ctx, cx);
+            // ## m5-t40-fr1 (I1, m2, named line): after the context is set, from it.
+            crate::console::lint_wiring::on_probe(console, row.as_deref(), read_only, cx);
         });
     })
     .detach();
