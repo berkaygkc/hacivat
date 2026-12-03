@@ -8225,3 +8225,17 @@ dangerous rows each, MariaDB 1 on every line, all from Task 16b's forms. Named e
 - Task 45 carry: after the reference is deleted, `old` comes from the golden (no `writes` or
   `dest_targets`), so `false_denial` rows and `reason_refined` rows with a remaining pattern
   fail closed.
+
+## m5-t26-fr6 — fix round 6 (the record is ADR 0005 `## m5-t26`, "Fix round 6")
+
+- `sqlparser` 0.64 nests MySQL/MariaDB joins without `ON` (`parse_joins` recurses once per
+  join, outside its recursion limit). Its parse overflowed the 16 MiB classifier stack at 281
+  joins in debug and 2,418 in release, which aborts the process. Our own parser reads the same
+  text.
+- `MAX_JOIN_CHAIN = 128` joins per statement (any form, with or without `ON`) is checked
+  before `sqlparser` runs: at L0, in both backends and in `second_opinion::read`. Past it the
+  statement is `TooComplex` and denied.
+- The public `second_opinion::opinion` runs on a classifier stack. On a 2 MiB caller stack it
+  overflowed at 18 nested parentheses.
+- Tests and the measurement: `sql-safety/tests/deep_inputs.rs` (child processes, debug and
+  release). The fuzz dictionary is `fuzz/dictionaries/classify_switch_monotone.dict`.

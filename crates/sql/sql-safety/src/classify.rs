@@ -15,7 +15,9 @@
 //!    ## m5-t26: L0 stays in front of the own backend, the T16b carry) a
 //!    chain of more than [`MAX_OPERATOR_CHAIN`] infix operators in one expression, or more
 //!    than [`MAX_CLONING_WORK`] of `sqlparser`'s left-operand cloning in one statement, →
-//!    `TooComplex` before `sqlparser` sees the text (fix round 1, C1).
+//!    `TooComplex` before `sqlparser` sees the text (fix round 1, C1); ## m5-t26 (fix round 6):
+//!    so do more than [`MAX_JOIN_CHAIN`] joins in one statement (`sqlparser`'s nested-join
+//!    recursion overflowed the classifier stack).
 //! 2. **Pre-pass.** Any client command (psql `\cmd`, mysql `DELIMITER`, sqlite3 `.cmd`) or
 //!    `COPY … FROM STDIN` data → `ClientCommand`: those bytes are never what Run sends. A
 //!    template variable (`${x}`, `%x%`, `<x>`, SQL-PARAM-02) → `TemplateVariable`.
@@ -1204,6 +1206,18 @@ pub const MAX_OPERATOR_CHAIN: u32 = 1_024;
 /// 1,024 → 87–99 ms; 131,072 (a plain chain of ~360) stays near 15 ms, a ~3x margin to 50 ms.
 pub const MAX_CLONING_WORK: u64 = 131_072;
 
+// ## m5-t26 (fix round 6; ADR 0005 `## m5-t26`, "Fix round 6")
+/// The most `JOIN`s one statement may hold before `sqlparser` reads it (every join form, with
+/// or without `ON`, in any subquery: they count together; a script's statements apart).
+/// `sqlparser` 0.64 reads a MySQL/MariaDB chain of joins without `ON`
+/// (`t0 JOIN t1 JOIN t2 …`) as joins nested inside each other (`parse_joins` calls itself for
+/// a join followed by `JOIN`/`INNER`/`LEFT`/`RIGHT`/`FULL`, outside its recursion limit), so its
+/// parse recurses once per join: on the 16 MiB classifier stack a debug build overflowed at
+/// 281 joins and a release build at 2,418 (measured, `tests/deep_inputs.rs`
+/// `measure_the_crash_sizes`); a stack overflow aborts the process. 128 is more than twice
+/// below the smallest (debug) crash, and twice the 61 tables MySQL itself joins at most.
+pub const MAX_JOIN_CHAIN: u32 = 128;
+
 /// Words that are infix operators in some interim dialect (counted with every `Op` token).
 const INFIX_WORDS: [&str; 27] = [
     "AND",
@@ -1264,12 +1278,14 @@ pub(crate) fn chains_exceed(text: &str, lexed: &Lexed, d: DialectId) -> bool {
 /// Operator-chain counters (`MAX_OPERATOR_CHAIN`, `MAX_CLONING_WORK`): one count per open
 /// bracket (an expression inside brackets is a chain of its own; after the closing bracket the
 /// outer chain goes on), reset at a comma; the statement's totals reset at a top-level `;`.
+/// ## m5-t26 (fix round 6): and the statement's `JOIN`s (`MAX_JOIN_CHAIN`).
 struct Chains {
     cloning: &'static [&'static str],
     frames: Vec<u32>,
     current: u32,
     tokens: u64,
     work: u64,
+    joins: u32,
     over: bool,
 }
 
@@ -1281,6 +1297,7 @@ impl Chains {
             current: 0,
             tokens: 0,
             work: 0,
+            joins: 0,
             over: false,
         }
     }
@@ -1308,12 +1325,18 @@ impl Chains {
                     self.current = 0;
                     self.tokens = 0;
                     self.work = 0;
+                    self.joins = 0;
                 }
                 return;
             }
             TokenKind::Op => (true, false),
             TokenKind::Word => {
                 let w = token_text(sql, lexed, i);
+                // `JOIN` and MySQL's `STRAIGHT_JOIN`, any case (a quoted name is no `Word`).
+                if w.eq_ignore_ascii_case("JOIN") || w.eq_ignore_ascii_case("STRAIGHT_JOIN") {
+                    self.joins = self.joins.saturating_add(1);
+                    self.over |= self.joins > MAX_JOIN_CHAIN;
+                }
                 if w.len() > 9 || !INFIX_WORDS.iter().any(|k| w.eq_ignore_ascii_case(k)) {
                     return;
                 }

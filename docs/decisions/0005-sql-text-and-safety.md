@@ -2802,3 +2802,79 @@ gate; no product code changes. T26 still waits for T16d (R-M5-94).
   - add those columns to the golden before deleting the reference (an ADR-named golden change,
     with the frozen-id record renewed); or
   - accept that `relaxed.toml` admits no row after the deletion.
+
+### Fix round 6 (a crash on user SQL: `sqlparser`'s nested-join recursion)
+
+`classify` aborted the whole process: the `hacivat-classify-scoped` thread overflowed its 16 MiB
+stack on a MySQL `SELECT * FROM t0 JOIN t1 … JOIN t300` (joins without `ON`). The interim path
+and the own backend crashed the same way, because both call the second opinion. The fault
+predates T26 and is on main today, but it must land with the switch. It fails closed now.
+
+- **The cause.** `sqlparser` 0.64 reads a MySQL/MariaDB join that is followed by
+  `JOIN`/`INNER`/`LEFT`/`RIGHT`/`FULL` as a join nested in the one before it: `parse_joins`
+  calls itself once per join. That recursion is outside its recursion limit, and the parse
+  itself overflows (the parse alone crashes; the walk and the drop add nothing). SQLite reads
+  joins left-associatively, and a join with `ON` ends the nesting, so neither crashes. Our own
+  parser reads the same text on the same stack.
+- **The measurement** (`sql-safety/tests/deep_inputs.rs` `measure_the_crash_sizes`).
+  - Method: each size runs in a child process. A ladder of sizes (×1.25 up to 4,096) is
+    followed by bisection.
+  - Shapes: 21 of them, on MySQL and SQLite, through four paths: `classify`, the interim
+    reference, the public `second_opinion::opinion`, and `sqlparser` alone on a 16 MiB
+    big-stack thread.
+    - join chains: `JOIN`, `JOIN … ON`, `INNER`, `CROSS`, `NATURAL`, `STRAIGHT_JOIN`,
+      `LEFT … ON`, commas, `t JOIN (t JOIN (…))`;
+    - nested parentheses: in `FROM` and in an expression;
+    - nested scalar subqueries and nested derived tables;
+    - `CASE`: nested and flat;
+    - `UNION`: plain and parenthesized;
+    - `NOT` and unary `-` chains, an `AND` chain, a chain of CTEs.
+  - Results: only the MySQL join chains without `ON` (`JOIN` and `INNER JOIN`) crash on the
+    classifier stack:
+
+    | Path | Debug | Release |
+    |---|---|---|
+    | `sqlparser` alone, 16 MiB | 281 joins | 2,418 joins |
+    | `classify`, interim reference | 281 joins | none ≤ 4,096 (the 1,024 operator-chain cap, which counts `JOIN`, stops it first) |
+    | public `opinion`, caller's 2 MiB test thread | 34 joins; 18 nested `FROM` parentheses; 20 nested derived tables | 299 joins |
+
+    Every other shape and path answered up to 4,096, under `sqlparser`'s recursion limit (50),
+    step 1's nesting cap (256) and the operator-chain caps.
+- **The fix.**
+  - `MAX_JOIN_CHAIN = 128` (`classify.rs`, exported). It counts every `JOIN` and
+    `STRAIGHT_JOIN` in a statement, of any join form, with or without `ON`, across its
+    subqueries; a script's statements count apart.
+  - It sits in the operator-chain counter (`Chains`). That counter runs at step 1 (L0) and
+    before `sqlparser` in the interim and own backends, on every executable-comment reading.
+    Past the bound the statement is `TooComplex`, unparsed, and denied everywhere.
+  - Why 128: it is more than 2× below the smallest crash (281, debug) and about 19× below the
+    release one. It is still twice the 61 tables MySQL joins at most, so no statement a server
+    runs is lost to it.
+  - `backend::second_opinion::read` checks the same bounds itself, so no path reaches
+    `sqlparser` past them; the public `opinion` was the one path that skipped L0.
+  - `second_opinion::opinion` now runs on a classifier stack (`on_classifier_stack`, as
+    `classify` does). If that thread cannot start or panics, the opinion is an unparsed
+    `EffectsUnknown`.
+- **Is the big stack needed or enough?** Both are needed.
+  - `classify` already ran on the 16 MiB `hacivat-classify-scoped` thread, and that stack was
+    not enough: a debug build overflowed at 281 joins. The bound is the fix.
+  - The public `opinion` ran on its caller's stack and overflowed far earlier (18–34). It needs
+    the big stack too, since even below the bound a small stack is not safe.
+- **Tests** (`tests/deep_inputs.rs`, every run in a child process so a crash fails the test
+  instead of aborting the run):
+  - `deep_and_long_shapes_answer_and_join_chains_are_denied`:
+    - every shape at 300 and 1,000 on MySQL, MariaDB and SQLite;
+    - through `classify` from a small stack (the scoped thread) and the public `opinion`;
+    - the join shapes also through the interim reference and on a `spawn_classifier_thread`
+      thread;
+    - every run answers; every join chain, with and without `ON`, is `TooComplex` and denied
+      in all 15 cells; the second opinion never parses one.
+  - `the_join_bound_is_exact`:
+    - 128 joins are read, 129 are `TooComplex` (every join form, every dialect, both paths);
+    - two subqueries of 65 joins count together, while a script's statements count apart;
+    - the 128-join chain inside 1–49 nested derived tables still answers.
+  - Both pass in debug and in release (`cargo test --release --test deep_inputs`).
+- **Fuzz.** `fuzz/dictionaries/classify_switch_monotone.dict` holds the shapes' tokens. The
+  nightly `m5-fuzz-switch` job adds it to the three grammars' dictionaries and seeds each shape
+  past its bound: joins at 129 and 300 with and without `ON` and under 20 derived tables;
+  parentheses, subqueries, `CASE` and `UNION` at depth or length 300.

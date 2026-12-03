@@ -1366,12 +1366,24 @@ jobs:
                   else:
                       head = text.split("\n----\n")[0]
                       texts.append("\n".join(l for l in head.splitlines() if not l.startswith("-- ")))
+          # ## m5-t26 (fix round 6): the shapes that drove sqlparser's recursion past the
+          # classifier stack, past their bounds (sql-safety/tests/deep_inputs.rs).
+          for n in (129, 300):
+              joins = "".join(f" JOIN t{i}" for i in range(1, n + 1))
+              texts.append("SELECT * FROM t0" + joins)
+              texts.append("SELECT * FROM t0" + "".join(f" JOIN t{i} ON 1 = 1" for i in range(1, n + 1)))
+              texts.append("SELECT * FROM " + "(SELECT * FROM " * 20 + "t0" + joins + ") x" * 20)
+          for n in (300,):
+              texts.append("SELECT * FROM " + "(" * n + "t" + ")" * n)
+              texts.append("SELECT " + "(SELECT " * n + "1" + ")" * n)
+              texts.append("SELECT " + "CASE WHEN 1 THEN " * 100 + "1" + " END" * 100)
+              texts.append("SELECT 1" + " UNION SELECT 1" * n)
           for t in texts:
               b = t.encode()
               (out / ("seed-" + hashlib.sha1(b).hexdigest())).write_bytes(b)
           print(len(texts), "seeds")
           EOF
-          cat fuzz/dictionaries/parse_pg.dict fuzz/dictionaries/parse_mysql.dict fuzz/dictionaries/parse_sqlite.dict > fuzz/switch.dict
+          cat fuzz/dictionaries/parse_pg.dict fuzz/dictionaries/parse_mysql.dict fuzz/dictionaries/parse_sqlite.dict fuzz/dictionaries/classify_switch_monotone.dict > fuzz/switch.dict
       - name: Run the switch target for 20 minutes
         working-directory: fuzz
         run: |

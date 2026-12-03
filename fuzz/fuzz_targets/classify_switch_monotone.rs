@@ -8,7 +8,8 @@
 //! script. `relaxed.toml` admits no fuzz input: any weakening is a finding. The seeded PR form is
 //! `sql-safety/tests/switch_props.rs` (`switch_is_monotone_on_the_full_report`) and
 //! `tests/mutation_props.rs` (`mutation_props_hold_after_the_switch`); the run uses the
-//! dialects' parser dictionaries.
+//! dialects' parser dictionaries and `dictionaries/classify_switch_monotone.dict` (## m5-t26 fix
+//! round 6: the shapes that drive `sqlparser`'s recursion, seeded past their bounds).
 
 #![no_main]
 
