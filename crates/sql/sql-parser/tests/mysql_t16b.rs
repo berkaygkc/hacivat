@@ -361,6 +361,8 @@ fn fuzzed_json_tables_keep_strict_honest() {
     const PATHS: &[(&str, bool)] = &[
         ("'$[*]'", true),
         ("\"$\"", true),
+        // ## m5-t16d: MySQL's table path is a `text_literal` (Task 20's differential; MariaDB
+        // answers 1064): valid as the table's path on MySQL only (`mysql_only`).
         ("'$' '[*]'", false),
         ("(SELECT '$')", false),
         ("N'$'", false),
@@ -381,6 +383,8 @@ fn fuzzed_json_tables_keep_strict_honest() {
         ("DECIMAL(5, 2)", true),
         ("INT UNSIGNED", true),
         ("CHAR(3) CHARACTER SET latin1", true),
+        // ## m5-t16d: MySQL reads an `ENUM` column (Task 20's differential; MariaDB answers 1064):
+        // valid on MySQL only (`mysql_only`).
         ("ENUM('a')", false),
         ("POINT", false),
         ("FOO", false),
@@ -445,6 +449,10 @@ fn fuzzed_json_tables_keep_strict_honest() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(3_000);
+    // ## m5-t16d: the pieces valid on MySQL only, where the comment says (named exception;
+    // server evidence, Task 20's differential, CI run 46968950308).
+    let mysql_only =
+        |piece: &str, mariadb: bool| !mariadb && (piece == "ENUM('a')" || piece == "'$' '[*]'");
     let mut rng = Rng(seed);
     let mut accepted = 0;
     for i in 0..iters {
@@ -456,7 +464,9 @@ fn fuzzed_json_tables_keep_strict_honest() {
             let col = match rng.next(6) {
                 0 => "id FOR ORDINALITY".to_string(),
                 1 => {
-                    let ty = rng.pick(TYPES, &mut valid);
+                    let mut ty_ok = true;
+                    let ty = rng.pick(TYPES, &mut ty_ok);
+                    valid &= ty_ok || mysql_only(ty, mariadb_ctx);
                     let path = rng.pick(PATHS, &mut valid);
                     // No response after EXISTS PATH on MariaDB; ## m5-t16c: MySQL reads one
                     // (Task 20's differential, CI run 46968950308).
@@ -477,7 +487,9 @@ fn fuzzed_json_tables_keep_strict_honest() {
                     )
                 }
                 _ => {
-                    let ty = rng.pick(TYPES, &mut valid);
+                    let mut ty_ok = true;
+                    let ty = rng.pick(TYPES, &mut ty_ok);
+                    valid &= ty_ok || mysql_only(ty, mariadb_ctx);
                     let path = rng.pick(PATHS, &mut valid);
                     let resp = rng.pick(RESPONSES, &mut valid);
                     format!("c{} {ty} PATH {path}{resp}", rng.next(4))
@@ -486,7 +498,9 @@ fn fuzzed_json_tables_keep_strict_honest() {
             cols.push(col);
         }
         let doc = rng.pick(DOCS, &mut valid);
-        let path = rng.pick(PATHS, &mut valid);
+        let mut path_ok = true;
+        let path = rng.pick(PATHS, &mut path_ok);
+        valid &= path_ok || mysql_only(path, mariadb_ctx);
         let tail = rng.pick(TAILS, &mut valid);
         let text = format!(
             "SELECT * FROM JSON_TABLE({doc}, {path} COLUMNS ({})){tail}",

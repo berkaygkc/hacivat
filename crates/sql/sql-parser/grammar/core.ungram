@@ -343,10 +343,13 @@ JoinExpr =
   rhs:FromItem
   JoinConstraint?
 
+// ## m5-t16d (shared-rule change): SQLite's comma is a join operator when `ON` or `USING`
+// follows its table (`FROM t, u ON …`): `JoinType { ',' }`.
 JoinType =
   'NATURAL'?
   ('INNER' | 'CROSS' | ('LEFT' | 'RIGHT' | 'FULL') 'OUTER'?)?
   ('JOIN' | 'STRAIGHT_JOIN')
+| ','
 
 JoinConstraint =
   OnConstraint
@@ -686,7 +689,10 @@ Literal =
 | 'USER'
 | 'CURRENT_CATALOG'
 | 'CURRENT_SCHEMA'
-| Introducer
+// ## m5-t16d (shared-rule change): MySQL's `_cs'a' 'b'` continues an introduced string; the ODBC
+// escapes `{d '…'}`, `{t '…'}`, `{ts '…'}` (MySQL, MariaDB) are one literal.
+| Introducer 'string'*
+| '{' 'ident' 'string' '}'
 
 // MySQL `_utf8mb4'…'`, `N'…'`.
 Introducer =
@@ -820,8 +826,10 @@ ExistsExpr =
 SubqueryExpr =
   '(' SelectStmt ')'
 
+// ## m5-t16d (shared-rule change): SQLite's `x IN [schema.]table` and `x IN [schema.]f(args)`,
+// the table a `TableRef`, the table-valued function a `FunctionRef`.
 InExpr =
-  Expr 'NOT'? 'IN' ('(' (Expr (',' Expr)*)? ')' | SubqueryExpr)
+  Expr 'NOT'? 'IN' ('(' (Expr (',' Expr)*)? ')' | SubqueryExpr | TableRef | FunctionRef)
 
 BetweenExpr =
   Expr 'NOT'? 'BETWEEN' 'SYMMETRIC'? Expr 'AND' Expr
@@ -862,8 +870,10 @@ FieldExpr =
   (ParenExpr | IndexExpr) '.' (NameRef | Star) ('.' (NameRef | Star))*
 
 // Flat (## m5-t04b): `x COLLATE c COLLATE d` is one node.
+// ## m5-t16d (shared-rule change): the collation may be a string (SQLite `COLLATE 'nocase'`,
+// MySQL/MariaDB `COLLATE 'utf8mb4_bin'`).
 CollateExpr =
-  Expr 'COLLATE' QualifiedName ('COLLATE' QualifiedName)*
+  Expr 'COLLATE' (QualifiedName | 'string') ('COLLATE' (QualifiedName | 'string'))*
 
 AtTimeZoneExpr =
   Expr 'AT' ('TIME' 'ZONE' Expr | 'LOCAL')
@@ -1553,6 +1563,9 @@ ShowStmt =
 | 'SHOW' 'ident' 'ident'* (QualifiedName | UserName)? ShowFrom* ('LIKE' Expr | WhereClause)?
   LimitClause?
 | 'SHOW' ShowCount 'ident'
+// ## m5-t16d (shared-rule change): MySQL's/MariaDB's `SHOW PROFILE [type [, type] …] [FOR QUERY
+// n] [LIMIT n [OFFSET m]]`, its words `IDENT`s.
+| 'SHOW' 'ident' ('ident' | ',')* 'number'? LimitClause?
 
 // PG `EXPLAIN [(options)] stmt`, `EXPLAIN ANALYZE VERBOSE stmt`; MySQL `EXPLAIN|DESCRIBE|DESC
 // [FORMAT=…] [ANALYZE] stmt` and `DESCRIBE t`; SQLite `EXPLAIN [QUERY PLAN] stmt`.

@@ -287,7 +287,9 @@ fn query_primary(p: &mut Parser<'_>, level: Level) -> Option<(CompletedMarker, b
 /// `VALUES_STMT { 'VALUES' VALUES_ROW (',' VALUES_ROW)* }` at `VALUES` (or `VALUE` in an
 /// INSERT). A query's rows are `ROW(…)` on MySQL (the manual: "ROW() is required" outside
 /// INSERT) and `(…)` on MariaDB, never empty; an INSERT's (`insert`) take either form on MySQL,
-/// may be empty (`VALUES ()`) and hold `DEFAULT`.
+/// may be empty (`VALUES ()`) and hold `DEFAULT`. ## m5-t16d: MySQL's `ROW()` may be empty in a
+/// query too (`VALUES ROW()` answers 3942 after the parse on MySQL 8.0 and 8.4 in Task 20's
+/// differential, CI run 46968950308: `opt_values` is empty in the grammar).
 pub(crate) fn values(p: &mut Parser<'_>, insert: bool) -> CompletedMarker {
     let m = p.start();
     values_children(p, insert);
@@ -313,7 +315,7 @@ fn values_children(p: &mut Parser<'_>, insert: bool) {
             let _ = p.nest(|p| {
                 p.bump(); // (
                 if p.at(K::R_PAREN) {
-                    if !insert {
+                    if !insert && !row_kw {
                         p.error(E::ExpectedExpression);
                     }
                 } else {
@@ -523,16 +525,18 @@ fn star(p: &mut Parser<'_>) {
 
 /// A select item's alias: `ALIAS { 'AS'? (NAME | 'string') }` (MySQL's `select_alias`: an
 /// identifier or a string, with or without `AS`; a reserved word is an error after `AS` too).
+/// ## m5-t16d: the string is a plain `'…'`/`"…"` one (`TEXT_STRING_sys`): an `N'…'` string is
+/// no alias on either product (`SELECT _utf8mb4'a' N'b'` is an error, not an alias).
 fn select_alias(p: &mut Parser<'_>) {
     let has_as = p.at_kw(kw::AS);
-    if !has_as && !(p.at(K::STRING) || nth_name_ok(p, 0)) {
+    if !has_as && !(super::expr::plain_string(p, 0) || nth_name_ok(p, 0)) {
         return;
     }
     let m = p.start();
     if has_as {
         p.bump();
     }
-    if p.at(K::STRING) {
+    if super::expr::plain_string(p, 0) {
         p.bump();
     } else if has_as
         && !(nth_is_name(p, 0) && !stops_name(p))
@@ -628,17 +632,53 @@ fn at_join(p: &Parser<'_>) -> bool {
 
 /// A `FromItem` with its joins: `JOIN_EXPR { lhs JOIN_TYPE rhs JoinConstraint? }`, left-deep.
 /// An outer join needs a condition, a natural join takes none, an inner join (`JOIN`,
-/// `INNER`, `CROSS`, `STRAIGHT_JOIN`) may have one. MySQL's right-nested form (`a JOIN b JOIN c
-/// ON … ON …`) is not read (fail closed).
+/// `INNER`, `CROSS`, `STRAIGHT_JOIN`) may have one. ## m5-t16d: the servers' right-nested
+/// joins (`t JOIN u JOIN v ON c1 ON c2` is `t JOIN (u JOIN v ON c1) ON c2`; see
+/// [`joins_after`]).
 pub(crate) fn from_item(p: &mut Parser<'_>) -> Option<CompletedMarker> {
-    let mut lhs = from_primary(p)?;
+    let lhs = from_primary(p)?;
+    Some(joins_after(p, lhs))
+}
+
+/// The joins after `lhs`. ## m5-t16d: both products' grammars shift a join operator that
+/// follows a join's right table (`%left CONDITIONLESS_JOIN` below the join words), so the right
+/// operand of `JOIN`, `INNER JOIN`, `CROSS JOIN` and `LEFT|RIGHT [OUTER] JOIN` is itself a join
+/// then (`t JOIN u JOIN v ON c1 ON c2`, `t LEFT JOIN u JOIN v ON c1 ON c2`: every MySQL and
+/// MariaDB line of Task 20's differential reads them, CI run 46968950308), its own joins read
+/// one nesting level deeper. An outer join's right operand nests whenever a join follows its
+/// table (it needs its condition after it). An inner join's nests only when the servers give
+/// that join a condition later ([`condition_comes_back`]); otherwise the servers re-associate
+/// the conditionless join to the left (`add_cross_join`) and the tree stays left-deep, as
+/// before. Not nested (fail closed): a `NATURAL` join's or `STRAIGHT_JOIN`'s right operand (a
+/// table factor in MariaDB's grammar), and `USING` after a nested outer join's right operand
+/// (likewise).
+fn joins_after(p: &mut Parser<'_>, mut lhs: CompletedMarker) -> CompletedMarker {
     while at_join(p) {
         let m = lhs.precede(p);
+        let straight = p.at_kw(kw::STRAIGHT_JOIN);
         let (natural, outer) = join_type(p);
-        if from_primary(p).is_none() {
+        let rhs = from_primary(p);
+        if rhs.is_none() {
             p.error(E::ExpectedIdentifier);
         }
-        let constrained = if p.at_kw(kw::ON) {
+        let mut nested = false;
+        if let Some(r) = rhs
+            && !natural
+            && !straight
+            && at_join(p)
+            && (outer || condition_comes_back(p))
+        {
+            let _ = p.nest(|p| joins_after(p, r));
+            nested = true;
+        }
+        if nested && outer && p.at_kw(kw::USING) {
+            p.error(E::UnsupportedFeature);
+        }
+        // ## m5-t16d: a natural join takes no condition; an `ON` after its table is the
+        // enclosing join's (`t RIGHT JOIN u NATURAL JOIN v ON c`) or an error.
+        let constrained = if natural {
+            false
+        } else if p.at_kw(kw::ON) {
             let c = p.start();
             p.bump();
             expr_or_missing(p);
@@ -655,15 +695,124 @@ pub(crate) fn from_item(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         } else {
             false
         };
-        if natural && constrained {
-            p.error(E::UnexpectedToken);
-        }
         if outer && !natural && !constrained {
             p.expect_kw(kw::ON);
         }
         lhs = m.complete(p, K::JOIN_EXPR);
     }
-    Some(lhs)
+    lhs
+}
+
+/// ## m5-t16d: at a join operator right after an inner join's right table, whether the
+/// servers' grammar hands that join a condition later: a bounded run (512 tokens) of their
+/// shift/reduce choice over the rest of the join chain. Every join operator but a natural one
+/// opens a join that may take a condition; an `ON` or `USING (` closes the innermost open one
+/// (a natural join takes none); the answer is whether the first one (this join) is closed. The
+/// run stops at what ends the chain (`,`, `)`, a clause word, the end); a bracket group is one
+/// step. Out of budget, the answer is no (left-deep: a nested form then fails to parse, fail
+/// closed).
+fn condition_comes_back(p: &Parser<'_>) -> bool {
+    let mut open = 1usize;
+    let mut n = 0usize;
+    while n < 512 {
+        if let Some((len, natural)) = join_operator_at(p, n) {
+            if !natural {
+                open += 1;
+            }
+            n += len;
+        } else if condition_at(p, n) {
+            open -= 1;
+            if open == 0 {
+                return true;
+            }
+            n += 1;
+        } else {
+            return false;
+        }
+        // The table, the condition: up to the next join operator, `ON`, `USING (` or the end.
+        loop {
+            if n >= 512 || join_operator_at(p, n).is_some() || condition_at(p, n) {
+                break;
+            }
+            match p.nth(n) {
+                K::EOF | K::SEMICOLON | K::COMMA | K::R_PAREN => return false,
+                K::L_PAREN => {
+                    let mut depth = 0usize;
+                    loop {
+                        match p.nth(n) {
+                            K::L_PAREN => depth += 1,
+                            K::R_PAREN => depth -= 1,
+                            K::EOF | K::SEMICOLON => return false,
+                            _ => {}
+                        }
+                        n += 1;
+                        if depth == 0 || n >= 512 {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                K::WORD if p.nth_at_kw(n, kw::FOR) => {
+                    // An index hint's `FOR JOIN|ORDER BY|GROUP BY`; any other `FOR` ends it.
+                    if p.nth_at_kw(n + 1, kw::JOIN) {
+                        n += 2;
+                        continue;
+                    }
+                    if (p.nth_at_kw(n + 1, kw::ORDER) || p.nth_at_kw(n + 1, kw::GROUP))
+                        && p.nth_at_kw(n + 2, kw::BY)
+                    {
+                        n += 3;
+                        continue;
+                    }
+                    return false;
+                }
+                K::WORD
+                    if p.nth_kw(n).is_some_and(|k| {
+                        CLAUSE_KWS.contains(k)
+                            || [kw::INTO, kw::SET, kw::RETURNING, kw::LOCK, kw::PROCEDURE]
+                                .contains(&k)
+                    }) =>
+                {
+                    return false;
+                }
+                _ => n += 1,
+            }
+        }
+    }
+    false
+}
+
+/// ## m5-t16d: whether a join condition starts at token `n` (`ON`, not `ON DUPLICATE KEY`;
+/// `USING (`).
+fn condition_at(p: &Parser<'_>, n: usize) -> bool {
+    (p.nth_at_kw(n, kw::ON) && !nth_word(p, n + 1, "DUPLICATE"))
+        || (p.nth_at_kw(n, kw::USING) && p.nth(n + 1) == K::L_PAREN)
+}
+
+/// ## m5-t16d: the join operator at token `n` (`[NATURAL] [LEFT|RIGHT [OUTER] | INNER | CROSS]
+/// JOIN`, `STRAIGHT_JOIN`): its length and whether it is natural. `LEFT (`/`RIGHT (` are calls.
+fn join_operator_at(p: &Parser<'_>, n: usize) -> Option<(usize, bool)> {
+    let mut i = n;
+    let natural = p.nth_at_kw(i, kw::NATURAL);
+    if natural {
+        i += 1;
+    }
+    if !natural && p.nth_at_kw(i, kw::STRAIGHT_JOIN) {
+        return Some((1, false));
+    }
+    if (p.nth_at_kw(i, kw::LEFT) || p.nth_at_kw(i, kw::RIGHT)) && p.nth(i + 1) != K::L_PAREN {
+        i += 1;
+        if p.nth_at_kw(i, kw::OUTER) {
+            i += 1;
+        }
+    } else if p.nth_at_kw(i, kw::INNER) || (!natural && p.nth_at_kw(i, kw::CROSS)) {
+        i += 1;
+    }
+    if p.nth_at_kw(i, kw::JOIN) {
+        Some((i + 1 - n, natural))
+    } else {
+        None
+    }
 }
 
 /// `JOIN_TYPE { … }`; answers (natural, outer).
@@ -810,7 +959,7 @@ fn json_table(p: &mut Parser<'_>) -> CompletedMarker {
         p.bump(); // (
         expr_or_missing(p);
         p.expect(K::COMMA, E::UnexpectedToken);
-        json_string(p);
+        json_table_path(p);
         if p.expect_kw(kw::COLUMNS) {
             json_table_columns(p);
         }
@@ -907,6 +1056,16 @@ const JSON_COLUMN_TYPES_NOT_READ: &[&str] = &[
 /// `UnsupportedFeature` there), without the types [`JSON_COLUMN_TYPES_NOT_READ`] lists. A
 /// `COLLATE` or `BINARY` after the type is not read (MySQL's grammar may take them: a gap).
 fn json_column_type(p: &mut Parser<'_>) {
+    // ## m5-t16d: MySQL's `jt_column` takes a full data type, `ENUM`/`SET` included (`v ENUM('a',
+    // 'b') PATH '$'` reads on MySQL 8.0 and 8.4 in Task 20's differential, CI run 46968950308;
+    // MariaDB answers 1064).
+    let enum_or_set = p.at(K::WORD)
+        && (p.current_text().eq_ignore_ascii_case("ENUM")
+            || p.current_text().eq_ignore_ascii_case("SET"));
+    if enum_or_set && !is_mariadb(p) {
+        super::ddl::data_type(p);
+        return;
+    }
     if p.at(K::WORD)
         && JSON_COLUMN_TYPES_NOT_READ
             .iter()
@@ -985,6 +1144,25 @@ fn json_column_path(p: &mut Parser<'_>) {
         || p.nth_at_kw(1, kw::COLUMNS);
     if plain && follows {
         p.bump();
+    } else {
+        json_string(p);
+    }
+}
+
+/// ## m5-t16d: the table's path: MySQL's is a `text_literal`, so plain strings continue it (`'$'
+/// '[*]'` reads on MySQL 8.0 and 8.4 in Task 20's differential, CI run 46968950308; MariaDB
+/// answers 1064): `LITERAL { 'string' 'string'+ }`; anything else as [`json_string`] reads it.
+fn json_table_path(p: &mut Parser<'_>) {
+    let mut run = 0;
+    while super::expr::plain_string(p, run) {
+        run += 1;
+    }
+    if run > 1 && !is_mariadb(p) {
+        let l = p.start();
+        for _ in 0..run {
+            p.bump();
+        }
+        l.complete(p, K::LITERAL);
     } else {
         json_string(p);
     }
@@ -1135,44 +1313,15 @@ fn group_by(p: &mut Parser<'_>) {
             }
         }
         if p.at_kw(kw::WITH) && p.nth_at_kw(1, kw::ROLLUP) {
-            // ## m5-t20-fr3: MariaDB refuses `WITH ROLLUP` with an `ORDER BY` of the same
-            // query (ER_WRONG_USAGE, 1221, on 10.6, 10.11 and 11.4 in Task 20's differential, CI
-            // run 46892724060; a refusal its twin cannot see). MySQL 8.0.12+ reads it.
-            if is_mariadb(p) && order_by_follows(p, 2) {
-                p.error(E::UnsupportedFeature);
-            }
+            // ## m5-t16d (supersedes ## m5-t20-fr3): MariaDB's grammar reads `WITH ROLLUP` with
+            // an `ORDER BY` of the same query and refuses it after its parse (ER_WRONG_USAGE,
+            // 1221, its twin answering 1064 on 10.6, 10.11 and 11.4 in Task 20's differential,
+            // CI run 46968950308): a read the server never runs. MySQL 8.0.12+ runs it.
             p.bump();
             p.bump();
         }
     }
     m.complete(p, K::GROUP_BY_CLAUSE);
-}
-
-/// ## m5-t20-fr3: whether an `ORDER BY` of the same query level follows from token `from` on (a
-/// bounded look ahead that stops at the level's end, a set operator or the statement's end).
-fn order_by_follows(p: &Parser<'_>, from: usize) -> bool {
-    let mut depth = 0u32;
-    for n in from..from + 256 {
-        match p.nth(n) {
-            K::EOF | K::SEMICOLON => return false,
-            K::L_PAREN => depth += 1,
-            K::R_PAREN if depth == 0 => return false,
-            K::R_PAREN => depth -= 1,
-            K::WORD if depth == 0 => {
-                if [kw::UNION, kw::EXCEPT, kw::INTERSECT]
-                    .iter()
-                    .any(|k| p.nth_at_kw(n, *k))
-                {
-                    return false;
-                }
-                if p.nth_at_kw(n, kw::ORDER) && p.nth_at_kw(n + 1, kw::BY) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
 }
 
 /// `WINDOW_CLAUSE { 'WINDOW' NAMED_WINDOW (',' NAMED_WINDOW)* }`, each `NAMED_WINDOW { NAME

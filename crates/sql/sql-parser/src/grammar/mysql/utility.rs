@@ -605,6 +605,13 @@ pub enum ShowKind {
     Contributors,
     /// ## m5-t16b: MariaDB `SHOW LOCALES` (the LOCALES plugin's table).
     Locales,
+    /// ## m5-t16d: `SHOW PROFILE [types] [FOR QUERY n] [LIMIT …]` (`SHOW PROFILES` is
+    /// [`ShowKind::Profiles`]).
+    Profile,
+    /// ## m5-t16d: MariaDB `SHOW TABLE_STATISTICS` (the userstat table).
+    TableStatistics,
+    /// ## m5-t16d: MariaDB `SHOW INDEX_STATISTICS` (the userstat table).
+    IndexStatistics,
 }
 
 /// What follows a `SHOW` form's words.
@@ -632,6 +639,8 @@ enum After {
     Events,
     /// An engine's name, then `STATUS | MUTEX | LOGS`.
     EngineName,
+    /// ## m5-t16d: `[type [, type] …] [FOR QUERY n] [LIMIT [o,] n | LIMIT n OFFSET o]`.
+    Profile,
 }
 
 /// One `SHOW` form: its words (`|` alternatives, a `?` suffix an optional word), its kind and
@@ -738,10 +747,26 @@ const SHOW_FORMS: &[ShowForm] = &[
     (&["PLUGINS"], ShowKind::Plugins, After::Nothing),
     (&["PRIVILEGES"], ShowKind::Privileges, After::Nothing),
     (&["PROFILES"], ShowKind::Profiles, After::Nothing),
+    // ## m5-t16d: both products (`SHOW PROFILE` and `SHOW PROFILE CPU FOR QUERY 1` read on every
+    // MySQL and MariaDB line of Task 20's differential, CI run 46968950308).
+    (&["PROFILE"], ShowKind::Profile, After::Profile),
     // ## m5-t16b: MariaDB only (`MARIADB_ONLY_SHOW_FORMS`); no filter follows them.
     (&["AUTHORS"], ShowKind::Authors, After::Nothing),
     (&["CONTRIBUTORS"], ShowKind::Contributors, After::Nothing),
     (&["LOCALES"], ShowKind::Locales, After::Nothing),
+    // ## m5-t16d: MariaDB only, the userstat tables with an optional filter (`SHOW
+    // TABLE_STATISTICS`, `SHOW INDEX_STATISTICS` read on MariaDB 10.6, 10.11 and 11.4 in Task
+    // 20's differential, CI run 46968950308; `IDENT_sys wild_and_where` in its grammar).
+    (
+        &["TABLE_STATISTICS"],
+        ShowKind::TableStatistics,
+        After::Filter,
+    ),
+    (
+        &["INDEX_STATISTICS"],
+        ShowKind::IndexStatistics,
+        After::Filter,
+    ),
 ];
 
 /// ## m5-t20-fr2: the `SHOW` forms one product or version has, at the form's first word (server
@@ -773,8 +798,13 @@ fn show_product_gates(p: &mut Parser<'_>, words: &[&str]) {
 /// CONTRIBUTORS", "SHOW LOCALES"; MySQL removed the first two in 5.6.8 and never had the third):
 /// `UnsupportedFeature` on MySQL. `SHOW LOCALES` needs MariaDB's LOCALES plugin; without it the
 /// server answers a syntax error (no effect), so reading it is the plugin's server's verdict.
-const MARIADB_ONLY_SHOW_FORMS: &[ShowKind] =
-    &[ShowKind::Authors, ShowKind::Contributors, ShowKind::Locales];
+const MARIADB_ONLY_SHOW_FORMS: &[ShowKind] = &[
+    ShowKind::Authors,
+    ShowKind::Contributors,
+    ShowKind::Locales,
+    ShowKind::TableStatistics,
+    ShowKind::IndexStatistics,
+];
 
 /// ## m5-t16b: `SHOW COUNT(*) WARNINGS | ERRORS` starts here: `COUNT` touching its `(` (the
 /// server reads `COUNT` as the function word only when `(` follows at once; with `IGNORE_SPACE`,
@@ -909,6 +939,7 @@ pub(crate) fn show_statement(p: &mut Parser<'_>) -> StmtKind {
                 limit_clause(p, true);
             }
         }
+        After::Profile => show_profile_tail(p),
         After::Events => {
             if p.at_kw(kw::IN) {
                 show_from(p, ShowFromValue::String);
@@ -955,6 +986,57 @@ pub(crate) fn show_statement(p: &mut Parser<'_>) -> StmtKind {
     }
     finish_statement(p);
     StmtKind::Show
+}
+
+/// ## m5-t16d: `SHOW PROFILE`'s tail (both products' `opt_profile_defs opt_profile_args
+/// opt_limit_clause`): `type [, type] …` (`ALL`, `BLOCK IO`, `CONTEXT SWITCHES`, `CPU`, `IPC`,
+/// `MEMORY`, `PAGE FAULTS`, `SOURCE`, `SWAPS`), then `FOR QUERY n` (a whole number), then a
+/// `LIMIT_CLAUSE`; the words and `n` are the `SHOW_STMT`'s own tokens (`IDENT`s, commas, the
+/// number).
+fn show_profile_tail(p: &mut Parser<'_>) {
+    const ONE: &[&str] = &["ALL", "CPU", "IPC", "MEMORY", "SOURCE", "SWAPS"];
+    const TWO: &[(&str, &str)] = &[("BLOCK", "IO"), ("CONTEXT", "SWITCHES"), ("PAGE", "FAULTS")];
+    let profile_type = |p: &mut Parser<'_>| -> bool {
+        if ONE.iter().any(|w| at_word(p, w)) {
+            p.bump_remap(K::IDENT);
+            return true;
+        }
+        if let Some((_, second)) = TWO.iter().find(|(first, _)| at_word(p, first)) {
+            p.bump_remap(K::IDENT);
+            if at_word(p, second) {
+                p.bump_remap(K::IDENT);
+            } else {
+                p.error(E::ExpectedKeyword);
+            }
+            return true;
+        }
+        false
+    };
+    if profile_type(p) {
+        while p.at(K::COMMA) {
+            p.bump();
+            if !profile_type(p) {
+                p.error(E::ExpectedKeyword);
+                break;
+            }
+        }
+    }
+    if p.at_kw(kw::FOR) {
+        p.bump_remap(K::IDENT);
+        if at_word(p, "QUERY") {
+            p.bump_remap(K::IDENT);
+        } else {
+            p.error(E::ExpectedKeyword);
+        }
+        if p.at(K::NUMBER) && p.current_text().bytes().all(|b| b.is_ascii_digit()) {
+            p.bump();
+        } else {
+            p.error(E::UnexpectedToken);
+        }
+    }
+    if p.at_kw(kw::LIMIT) {
+        limit_clause(p, true);
+    }
 }
 
 /// What a `SHOW_FROM` holds.

@@ -286,17 +286,35 @@ fn target(p: &mut Parser<'_>, returning: bool) {
     m.complete(p, K::TARGET);
 }
 
-/// Whether a bare alias (`id`) may start here: an `id` that is not a clause, join or operator
-/// word (stricter than the server, which also reads some of them as aliases: fail closed).
+/// Whether a bare alias (`as ::= ids`, `ids ::= ID | STRING`) may start here: a string, or an
+/// `id` that is not a clause, join or operator word (stricter than the server, which also reads
+/// some of them as aliases: fail closed). ## m5-t16d: the words SQLite's tokenizer reads as
+/// keywords only in their own places are aliases elsewhere (`tokenize.c`'s
+/// `analyzeOverKeyword`/`analyzeFilterKeyword`/`analyzeWindowKeyword`): `OVER` and `FILTER`
+/// unless a `(` follows (the server reads `OVER` as a keyword only after `)` before `(` or a
+/// name, `FILTER` after `)` before `(`; an alias before `(` is a syntax error either way),
+/// `WINDOW` unless `name AS` follows (fail closed: the server also wants a name there), and
+/// `END` (a keyword that falls back to a name, no `CASE` being open at an alias).
 fn bare_alias_ok(p: &Parser<'_>) -> bool {
-    nth_is_id(p, 0)
-        && !p
-            .nth_kw(0)
-            .is_some_and(|k| CLAUSE_KWS.contains(k) || ALIAS_STOP.contains(k))
+    if p.at(K::STRING) {
+        return true;
+    }
+    if !nth_is_id(p, 0) {
+        return false;
+    }
+    match p.nth_kw(0) {
+        Some(k) if k == kw::END => true,
+        Some(k) if k == kw::OVER || k == kw::FILTER => p.nth(1) != K::L_PAREN,
+        Some(k) if k == kw::WINDOW => !p.nth_at_kw(2, kw::AS),
+        Some(k) => !(CLAUSE_KWS.contains(k) || ALIAS_STOP.contains(k)),
+        None => true,
+    }
 }
 
-/// `ALIAS { 'AS'? NAME }` when one is here: `AS nm`, or a bare `id` unless `as_only` (a DML
-/// target, `xfullname ::= nm AS nm`). SQLite has no column alias lists.
+/// `ALIAS { 'AS'? (NAME | 'string') }` when one is here: `AS nm`, or a bare `ids` unless
+/// `as_only` (a DML target, `xfullname ::= nm AS nm`). SQLite has no column alias lists.
+/// ## m5-t16d: `nm` and `ids` take a string (`SELECT a AS 'x'`, `SELECT a 'x'`, `FROM t 'x'`):
+/// the `ALIAS`'s own `STRING` token, a name, never an expression.
 pub(crate) fn opt_alias(p: &mut Parser<'_>, as_only: bool) {
     let has_as = p.at_kw(kw::AS);
     if !has_as && (as_only || !bare_alias_ok(p)) {
@@ -305,6 +323,10 @@ pub(crate) fn opt_alias(p: &mut Parser<'_>, as_only: bool) {
     let m = p.start();
     if has_as {
         p.bump();
+    }
+    if p.at(K::STRING) {
+        p.bump();
+    } else if has_as {
         expect_nm(p, K::NAME);
     } else {
         nm_node(p, K::NAME);
@@ -320,19 +342,118 @@ pub(crate) fn expr_clause(p: &mut Parser<'_>, kind: K) {
     m.complete(p, kind);
 }
 
-/// `FROM_CLAUSE { 'FROM' FromItem (',' FromItem)* }`.
+/// `FROM_CLAUSE { 'FROM' FromItem (',' FromItem)* }`. ## m5-t16d: SQLite's comma is a join
+/// operator (`joinop ::= COMMA | JOIN`), so `ON` or `USING` may follow the table after it (`FROM
+/// t, u ON t.a = u.a`): then the comma is that join's `JOIN_TYPE { ',' }` (`JOIN_EXPR { lhs
+/// JOIN_TYPE rhs JoinConstraint }`, the joins after it continuing the item); a plain comma list
+/// stays one.
 pub(crate) fn from_clause(p: &mut Parser<'_>) {
     let m = p.start();
     p.bump(); // FROM
-    loop {
-        if from_item(p).is_none() {
-            p.err_recover(E::ExpectedIdentifier, &LIST_TOKENS, &CLAUSE_KWS);
+    let mut last = from_item(p);
+    if last.is_none() {
+        p.err_recover(E::ExpectedIdentifier, &LIST_TOKENS, &CLAUSE_KWS);
+    }
+    while p.at(K::COMMA) {
+        if let Some(lhs) = last
+            && constraint_after_comma(p)
+        {
+            let j = lhs.precede(p);
+            let t = p.start();
+            p.bump(); // ,
+            t.complete(p, K::JOIN_TYPE);
+            if from_primary(p).is_none() {
+                p.error(E::ExpectedIdentifier);
+            }
+            join_constraint(p);
+            let joined = j.complete(p, K::JOIN_EXPR);
+            last = Some(joins_after(p, joined));
+            continue;
         }
-        if !p.eat(K::COMMA) {
-            break;
+        p.bump(); // ,
+        last = from_item(p);
+        if last.is_none() {
+            p.err_recover(E::ExpectedIdentifier, &LIST_TOKENS, &CLAUSE_KWS);
         }
     }
     m.complete(p, K::FROM_CLAUSE);
+}
+
+/// ## m5-t16d: at `,`, whether `ON` or `USING (` follows the table after it (a bounded look
+/// ahead over the table: a bracket group, or `[schema.]name` with a table function's
+/// arguments; then at most four words or strings, its alias and `INDEXED BY i` / `NOT
+/// INDEXED`). A miss reads the comma as a list separator (the constraint is then an error:
+/// fail closed).
+fn constraint_after_comma(p: &Parser<'_>) -> bool {
+    let mut n = 1;
+    if p.nth(n) == K::L_PAREN {
+        match skip_group(p, n) {
+            Some(after) => n = after,
+            None => return false,
+        }
+    } else if nth_is_nm(p, n) {
+        n += 1;
+        if p.nth(n) == K::DOT && nth_is_nm(p, n + 1) {
+            n += 2;
+        }
+        if p.nth(n) == K::L_PAREN {
+            match skip_group(p, n) {
+                Some(after) => n = after,
+                None => return false,
+            }
+        }
+    } else {
+        return false;
+    }
+    for _ in 0..5 {
+        if p.nth_at_kw(n, kw::ON) || (p.nth_at_kw(n, kw::USING) && p.nth(n + 1) == K::L_PAREN) {
+            return true;
+        }
+        // An alias (`AS`, a name or a string) and `INDEXED BY i` / `NOT INDEXED` are words; a
+        // clause or a join operator ends the table.
+        let word = match p.nth(n) {
+            K::WORD => !p.nth_kw(n).is_some_and(|k| {
+                CLAUSE_KWS.contains(k)
+                    || [
+                        kw::JOIN,
+                        kw::INNER,
+                        kw::LEFT,
+                        kw::RIGHT,
+                        kw::FULL,
+                        kw::CROSS,
+                        kw::NATURAL,
+                    ]
+                    .contains(&k)
+            }),
+            K::QUOTED_IDENT | K::UNICODE_QUOTED_IDENT | K::STRING => true,
+            _ => false,
+        };
+        if !word {
+            return false;
+        }
+        n += 1;
+    }
+    false
+}
+
+/// The token after the bracket group opening at `n` (balanced, at most 4,096 tokens ahead), or
+/// `None`.
+fn skip_group(p: &Parser<'_>, n: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for i in n..n + 4096 {
+        match p.nth(i) {
+            K::L_PAREN => depth += 1,
+            K::R_PAREN => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            K::EOF | K::SEMICOLON => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether a join operator starts here (`JOIN`, or a join keyword).
@@ -350,7 +471,12 @@ fn at_join(p: &Parser<'_>) -> bool {
 /// A from-item with its joins: `JOIN_EXPR { lhs JOIN_TYPE rhs JoinConstraint? }`, left-deep (a
 /// loop through `precede`).
 fn from_item(p: &mut Parser<'_>) -> Option<CompletedMarker> {
-    let mut lhs = from_primary(p)?;
+    let lhs = from_primary(p)?;
+    Some(joins_after(p, lhs))
+}
+
+/// The joins after `lhs` (left-deep).
+fn joins_after(p: &mut Parser<'_>, mut lhs: CompletedMarker) -> CompletedMarker {
     while at_join(p) {
         let m = lhs.precede(p);
         join_type(p);
@@ -360,7 +486,7 @@ fn from_item(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         join_constraint(p);
         lhs = m.complete(p, K::JOIN_EXPR);
     }
-    Some(lhs)
+    lhs
 }
 
 /// `ON expr` or `USING (names)`, on any join (SQLite needs none).
@@ -441,6 +567,25 @@ fn from_primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     opt_alias(p, false);
     opt_indexed_by(p);
     Some(m.complete(p, K::TABLE_REF))
+}
+
+/// ## m5-t16d: the operand of `x [NOT] IN [schema.]table` (`expr in_op nm dbnm
+/// paren_exprlist`): `TABLE_REF { QUALIFIED_NAME }`, a relation the statement reads, or
+/// `FUNCTION_REF { CALL_EXPR { QUALIFIED_NAME ARG_LIST } }` for a table-valued function (its
+/// arguments may be empty). At a name ([`nth_is_nm`]; a string names a table there on the
+/// server, not read: fail closed).
+pub(crate) fn in_table(p: &mut Parser<'_>) {
+    let m = p.start();
+    let call = p.start();
+    qualified_nm(p);
+    if p.at(K::L_PAREN) {
+        arg_list(p);
+        call.complete(p, K::CALL_EXPR);
+        m.complete(p, K::FUNCTION_REF);
+    } else {
+        call.abandon(p);
+        m.complete(p, K::TABLE_REF);
+    }
 }
 
 /// `ARG_LIST { '(' (ARG (',' ARG)*)? ')' }` of a table-valued function (`exprlist`, may be

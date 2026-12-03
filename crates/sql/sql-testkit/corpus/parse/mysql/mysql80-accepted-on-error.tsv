@@ -71,6 +71,7 @@ known_gaps:mysql-lock-in-share-mode	1146	SELECT * FROM customers LOCK IN SHARE M
 known_gaps:mysql-mod-operator	1146	SELECT n FROM numbers WHERE n MOD 2 = 0
 known_gaps:mysql-table-statement	1146	TABLE customers
 probe:sql-parser/tests/golden/mysql/probes.txt	1054	SELECT CAST(a AS CHAR), CAST(a AS BINARY(4)), CAST(a AS DATE), CAST(a AS TIME(3))
+probe:sql-parser/tests/golden/mysql/probes.txt	1054	SELECT CAST(a AS POINT)
 probe:sql-parser/tests/golden/mysql/probes.txt	1054	SELECT CONVERT(a USING utf8mb4), CONVERT(a, DECIMAL(5, 2))
 probe:sql-parser/tests/golden/mysql/probes.txt	1109	DELETE HISTORY FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1142	DELETE /*+ SET_VAR(foreign_key_checks = OFF) */ FROM t
@@ -132,6 +133,7 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a CROSS JOIN b
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a FULL JOIN b ON a.x = b.x
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a INNER JOIN b USING (x)
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a JOIN b
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a JOIN b JOIN c ON b.x = c.x ON a.x = b.x
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a JOIN b ON a.x = b.x
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a LEFT JOIN b ON a.x = b.x
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a LEFT OUTER JOIN b USING (x, y)
@@ -199,6 +201,7 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a 'x' FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a <=> NULL, a DIV b, a MOD b, a XOR b FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a AS 'x' FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a AS `select` FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a COLLATE 'utf8mb4_bin' FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a COLLATE `binary` FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t FOR SHARE
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t FOR SHARE OF t SKIP LOCKED
@@ -243,6 +246,7 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT * FROM t INTO OUTFILE
 probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT a FROM t LIMIT 1 INTO DUMPFILE '/tmp/x'
 probe:sql-parser/tests/golden/mysql/probes.txt	1248	SELECT * FROM (SELECT 1)
 probe:sql-parser/tests/golden/mysql/probes.txt	3667	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$'))
+probe:sql-parser/tests/golden/mysql/probes.txt	3942	VALUES ROW()
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1044	CREATE TEMPORARY TABLE t (a INT)
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1044	SET PASSWORD FOR 'u'@'%' = 'pw'
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1044	SET PASSWORD FOR u = 'new' REPLACE 'old' RETAIN CURRENT PASSWORD
@@ -356,6 +360,9 @@ sql-testkit/corpus/parse/mariadb/mariadb.sql	1146	SELECT vector FROM t
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1370	SELECT NEXTVAL(hv_t20_s), LASTVAL(hv_t20_s)
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1370	SELECT SETVAL(hv_t20_s, 10)
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM (t JOIN u ON t.a = u.a)
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM t JOIN u JOIN v ON v.a = u.a ON u.a = t.a
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM t LEFT JOIN u JOIN v ON v.a = u.a ON u.a = t.a
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT CAST(a AS POINT) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT FIRST_VALUE(a) IGNORE NULLS OVER (ORDER BY a) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT LAG(a) RESPECT NULLS OVER (ORDER BY a) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT MID(a FROM 2 FOR 3) FROM t

@@ -14,20 +14,15 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1142 [supported]	INSERT INTO t (t
 probe:sql-parser/tests/golden/mysql/probes.txt	1142 [supported]	UPDATE t FOR PORTION OF p FROM '2020-01-01' TO '2021-01-01' SET a = 1
 probe:sql-parser/tests/golden/mysql/probes.txt	1146 [supported]	SELECT * FROM (a, b)
 probe:sql-parser/tests/golden/mysql/probes.txt	1146 [supported]	SELECT * FROM (a, b) JOIN c ON a.x = c.x
-probe:sql-parser/tests/golden/mysql/probes.txt	1146 [supported]	SELECT * FROM a JOIN b JOIN c ON b.x = c.x ON a.x = b.x
 probe:sql-parser/tests/golden/mysql/probes.txt	1146 [supported]	SELECT * FROM t FOR SYSTEM_TIME ALL
-probe:sql-parser/tests/golden/mysql/probes.txt	1146 [supported]	SELECT a COLLATE 'utf8mb4_bin' FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146 [supported]	SELECT a FROM t GROUP BY a DESC
 probe:sql-parser/tests/golden/mysql/probes.txt	1146 [supported]	SELECT a FROM t PROCEDURE ANALYSE()
 probe:sql-parser/tests/golden/mysql/probes.txt	1221 [supported]	SELECT SQL_CACHE SQL_NO_CACHE a FROM t
-probe:sql-parser/tests/golden/mysql/probes.txt	1221 [supported]	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
 probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT ((SELECT 1) UNION (SELECT 2))
 probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT 1 /*!50000 , (SELECT 1) */
 probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT 1 UNION SELECT 2 INTO @x
 probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT @`quoted`
 probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT INTERVAL(5, 1, 10)
-probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT _latin1'a' 'b'
-probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT {d '2020-01-01'}
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142 [supported]	CREATE TABLE t (a INT KEY)
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142 [supported]	CREATE TABLE t (a INT SERIAL DEFAULT VALUE)
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142 [supported]	CREATE TABLE t (a INT) /*!50100 PARTITION BY HASH(a) */
@@ -57,7 +52,6 @@ probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	GRANT PROXY
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	IF 1 THEN SELECT 1; END IF
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SET STATEMENT max_statement_time = 1 FOR SELECT 1
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SHOW EXPLAIN FOR 1
-probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SHOW PROFILE CPU FOR QUERY 1
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	START SLAVE
 probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('["a"]', '$[*]' COLUMNS (v VARCHAR(10) COLLATE utf8mb4_bin PATH '$')) AS jt
 probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' /*!, x INT PATH '$' */)) AS jt
@@ -82,8 +76,6 @@ sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	GET DIAGNOSTICS CO
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW ALL SLAVES STATUS
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW CLIENT_STATISTICS
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW EXPLAIN FORMAT=JSON FOR 1
-sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW INDEX_STATISTICS
-sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW TABLE_STATISTICS
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK [unsupported]	SHOW USER_STATISTICS
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1142 [supported]	DELETE FROM t FOR PORTION OF p FROM '2020-01-01' TO '2021-01-01'
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1142 [supported]	DELETE FROM t.*, u.* USING t JOIN u ON t.a = u.a
@@ -93,8 +85,6 @@ sql-testkit/corpus/parse/mysql/gaps_t15.sql	1142 [supported]	INSERT INTO t (db.t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT * FROM (t, u)
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT * FROM (t, u) JOIN v ON v.a = t.a
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT * FROM t FOR SYSTEM_TIME AS OF TIMESTAMP '2020-01-01 00:00:00'
-sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT * FROM t JOIN u JOIN v ON v.a = u.a ON u.a = t.a
-sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT * FROM t LEFT JOIN u JOIN v ON v.a = u.a ON u.a = t.a
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT CAST(a AS CHAR ASCII) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT CAST(a AS CHAR BYTE) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT CAST(a AS CHAR UNICODE) FROM t
@@ -102,9 +92,6 @@ sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT INTERVAL(a, 
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT a FROM t GROUP BY a ASC WITH ROLLUP
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT @'quoted', @"quoted"
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT @`quoted var`
-sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT _utf8mb4'a' 'b'
-sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT {t '12:00:00'}
-sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT {ts '2020-01-01 00:00:00'}
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	CREATE TABLE hv_t20_g (a CHAR(1) ASCII)
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	CREATE TABLE hv_t20_g (a CHAR(1) BINARY)
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	CREATE TABLE hv_t20_g (a CHAR(1) UNICODE)
@@ -151,7 +138,6 @@ sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	GRANT PROXY ON 'a'@
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	LOAD INDEX INTO CACHE t IGNORE LEAVES
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	REVOKE PROXY ON 'a'@'%' FROM 'b'@'%'
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	SHOW ANALYZE FOR 1
-sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	SHOW PROFILE
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	START REPLICA
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	STOP REPLICA
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	WHILE 0 DO SELECT 1; END WHILE
