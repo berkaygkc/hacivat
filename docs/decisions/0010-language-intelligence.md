@@ -9091,3 +9091,256 @@ returning` on MySQL, `ORDER BY window` on MariaDB, `ORDER BY full` on both (they
 `MissingChild(SORT_ITEM)`). Pinned by four `ok` rows in `stmt_probes.txt`; they join the Task 20
 corpus. Like `ALTER TABLE t ORDER BY a` (the servers answered `OK` to it as `hv_ro`) they are
 expected to agree-accept with no listing row; the confirming run names any that moves.
+
+## m5-t16d — the plain reads the classifier switch denied (R-M5-94)
+
+(Task 16d, controller-ruled (R-M5-94: Task 26's switch must not deny a plain read the interim
+path allowed), on Task 16c's tip `eaa48988`. Worklist: the read rows of Task 26's pinned
+`switch_false_denials.tsv` (branch `m5-t26`) that a trial merge with Task 16c leaves: 16 MySQL,
+14 MariaDB, 16 SQLite. Code `src/grammar/sqlite/{mod,select,expr}.rs`,
+`src/grammar/core/atom.rs`, `src/expr.rs` (`COLLATE`), `src/grammar/mysql/{expr,select,utility}.rs`;
+grammar `core.ungram` (regenerated with `cargo xtask gen-syntax`; `xtask/src/gen_syntax.rs`
+learns the `'{'`/`'}'` token literals); tests `sql-parser/tests/t16d.rs` (new),
+`sql-resolve/tests/touched.rs` (`sqlite_t16d_reads`); the probe rows, test assertions and pinned
+listings named below.)
+
+### What the grammar reads now (each from the server's answer)
+
+- **SQLite (3.54.1, the bundled server; its differential runs in every `cargo test`):**
+  - a string alias (`as ::= AS nm | ids`, both taking a `STRING`): `SELECT a AS 'x'`, `SELECT a
+    'x'`, `SELECT 1 'alias'`, `FROM t 'x'`, `FROM t AS 'x'`, a `RETURNING` target's: the
+    `ALIAS`'s own `STRING` token (`Alias = 'AS'? (Name | 'string')`, MySQL's shape), a name and
+    never an expression;
+  - the tokenizer-context words as bare aliases (`tokenize.c`'s `analyze*Keyword`): `OVER` and
+    `FILTER` unless `(` follows, `WINDOW` unless `name AS` follows, `END` (it falls back to a
+    name): `SELECT a end`, `FROM t over`, `FROM t filter`, `FROM t window`;
+  - 3.44's aggregate `ORDER BY` (`idj LP distinct exprlist ORDER BY sortlist RP`) after at least
+    one argument expression: an `ORDER_BY_CLAUSE` inside the call's `ARG_LIST` (the node PG and
+    MySQL already use), its sort expressions walked like any other (a subquery there is a
+    `SUBQUERY_EXPR`); `string_agg`, `count(DISTINCT a ORDER BY a)` and a `FILTER` after it read;
+    an `OVER` after it is `UnsupportedFeature` (the server refuses it after its parse: fail
+    closed); 3.43 and older: `VersionGate` at `ORDER`;
+  - a string collation (`expr COLLATE ids`): `COLLATE 'nocase'`, the `COLLATE_EXPR`'s own token;
+  - `x [NOT] IN [schema.]table` and `x IN [schema.]f(args)` (`expr in_op nm dbnm
+    paren_exprlist`): the operand a `TABLE_REF { QUALIFIED_NAME }` (a relation read: Task 22's
+    `touched_objects` lists it among the reads, pinned) or a `FUNCTION_REF { CALL_EXPR }` (the
+    call walked as any call); a string names a table there on the server, not read (fail
+    closed);
+  - a comma as a join operator (`joinop ::= COMMA | JOIN`): `FROM t, u ON …` and `FROM t, u
+    USING (a)` are `JOIN_EXPR { lhs JOIN_TYPE { ',' } rhs constraint }` (a bounded look ahead
+    over the next table decides; a plain comma list stays one);
+  - R-M5-88 for SQLite: an unknown version reads `RETURNING` (3.35) and `UPDATE … FROM` (3.33)
+    (Task 17 marked them `classifier_unsupported`, so Strict refused every `RETURNING` and
+    `UPDATE … FROM` of a connection whose version it did not know, and the switch lost their DML
+    confirmation); a known older version stays a `VersionGate`. The trees were already the
+    classifier's: the `RETURNING` list a `TARGET_LIST` of walked expressions, `UPDATE … FROM`'s
+    sources a `FROM_CLAUSE` beside the written target (the statement's first `TABLE_REF`),
+    pinned in `t16d.rs` and `touched.rs`.
+- **Both MySQL products:** a string collation in an expression (`collation_name:
+  ident_or_text`: a plain `'…'`/`"…"` string, the `COLLATE_EXPR`'s token; a column's or `SET
+  NAMES`'s `COLLATE 'x'` is a `COLLATE_CONSTRAINT` that holds a name and stays unread); the
+  right-nested joins (below); the ODBC escapes `{d '…'}`, `{t '…'}`, `{ts '…'}` as one `LITERAL {
+  '{' IDENT 'string' '}' }` (the servers take any word and expression there; only these three
+  words with one plain string are read, so the escape holds no expression); plain strings
+  continuing an introduced one (`_latin1'a' 'b'`: `LITERAL { INTRODUCER 'string'* }`, supersedes
+  `## m5-t35-fr1`'s `NotModelled` for it); `SHOW PROFILE [type [, type] …] [FOR QUERY n] [LIMIT
+  …]` (`ShowKind::Profile`; `SHOW PROFILES` was read).
+- **MySQL only:** the spatial cast types (`CAST(a AS POINT|LINESTRING|POLYGON|MULTIPOINT|
+  MULTILINESTRING|MULTIPOLYGON|GEOMETRYCOLLECTION)`, 8.0.24+; a known older server is a
+  `VersionGate`, MariaDB `UnsupportedFeature`); `VALUES ROW()` (an empty row in a query: 3942
+  after the parse; MariaDB has no `ROW` there); `JSON_TABLE`'s table path as a `text_literal`
+  (`'$' '[*]'`: `LITERAL { 'string' 'string'+ }`; a column's path stays one string) and an
+  `ENUM`/`SET` column type.
+- **MariaDB only:** `WITH ROLLUP` with an `ORDER BY` of the same query (its grammar reads it, the
+  1221 comes after its parse: supersedes `## m5-t20-fr3`'s refusal); `SHOW TABLE_STATISTICS` and
+  `SHOW INDEX_STATISTICS` with an optional `LIKE`/`WHERE` (`ShowKind::TableStatistics |
+  IndexStatistics`; `SHOW USER_STATISTICS`/`CLIENT_STATISTICS` stay unread: the interim path
+  denied them too, they show other accounts' activity).
+
+**The right-nested joins.** Both products' grammars shift a join operator that follows a join's
+right table (`%left CONDITIONLESS_JOIN` below the join words), so `t JOIN u JOIN v ON c1 ON c2`
+is `t JOIN (u JOIN v ON c1) ON c2`; a join left without a condition is re-associated to the left
+(`add_cross_join`). The tree follows: an outer join's right operand nests whenever a join follows
+its table (it needs its condition after it); an inner join's nests only when a bounded run (512
+tokens) of the servers' shift/reduce choice over the rest of the chain hands that join a
+condition (`condition_comes_back`); otherwise the chain stays left-deep as before (`t JOIN u JOIN
+v ON c` keeps its tree). The nested chain is one nesting level deeper (`Parser::nest`). Not nested
+(fail closed): a `NATURAL` join's or `STRAIGHT_JOIN`'s right operand, and `USING` after a nested
+outer join's right operand (MariaDB's grammar takes a table factor in those places). A natural
+join no longer takes the `ON` after its table (it is the enclosing join's, or an error as
+before).
+
+**Tightenings (forms the servers refuse; no corpus verdict moved):** MySQL's select alias string
+is a plain `'…'`/`"…"` one (`SELECT a N'x'` was an alias); a `_charset` word is never a
+collation's name (`COLLATE _utf8mb4` was one: the servers lex it as the introducer token).
+
+### Shared-rule changes (named exceptions, `## m5-t16d`)
+
+`core.ungram`: `Literal` (`Introducer 'string'*`, `'{' 'ident' 'string' '}'`), `CollateExpr`
+(`'string'` beside `QualifiedName`), `InExpr` (`TableRef | FunctionRef`), `JoinType` (`','`),
+`ShowStmt` (the `SHOW PROFILE` alternative: words, commas, a number, a limit). No new node kind,
+so no `VisitExhaustive`, walker or diagnostics arm is needed; the generated accessors gain
+`JoinType::comma_token`, `Literal::{l_brace_token, ident_token, r_brace_token}`,
+`InExpr::{table_ref, function_ref}`, `CollateExpr::string_token`, `ShowStmt::{comma_token,
+number_token}`. `xtask/src/gen_syntax.rs`: the `'{'`/`'}'` token literals (`L_BRACE`/`R_BRACE`).
+`sql-safety` is untouched.
+
+Probe and assertion changes (named exceptions, each with this evidence): `probes.txt` (`VALUES
+ROW()` split `ok mysql`/`err mariadb`; `COLLATE 'utf8mb4_bin'`, the nested join, `{d …}`,
+`_latin1'a' 'b'`, `CAST(a AS POINT)`, MariaDB's `WITH ROLLUP … ORDER BY` → `ok`),
+`stmt_probes.txt` (`SHOW PROFILE CPU FOR QUERY 1` → `ok`), `t16b_probes.txt` (the two
+`JSON_TABLE` rows → `ok my`), SQLite's `probes.txt` (five `gap` rows → `ok Select`);
+`tests/core_grammar.rs` (`SQLITE_DML_READS`), `tests/sqlite.rs` (`returning_gated_by_version`,
+`update_from_gated_by_3_33`: an unknown version reads; `what_sqlite_does_not_have_is_an_error`
+loses the three forms read now), `tests/mysql_query.rs` (`t17_carries_are_errors`,
+`t4b_carries_are_read`, `mysql_queries_parse`), `tests/mysql_utility.rs`
+(`show_forms_have_kinds`), `tests/mysql_t16b.rs` (the fuzz model's MySQL-only `ENUM` column and
+table path), `hacivat-exec/tests/m5_t17_review_hostile.rs` (the gate checks: an unknown version
+reads, a known older one stays refused), `hacivat-exec/tests/docker_m5_parse_oracle.rs`
+(`corpora_hold_every_input`: the gap-probe minimums 40 → 35 for the MySQL family and 10 → 6 for
+SQLite, the closed gaps being `ok` now).
+
+### The rates (recomputed as in `## m5-t16c`)
+
+MySQL/MariaDB: no server ran (no Docker); a throw-away harness (not committed) rebuilt every
+corpus statement's server verdict from the pinned listings plus the Strict verdicts at
+`eaa48988` (it reproduced every pinned listing and Task 16c's rates), ran `Report::build` over
+this branch's Strict verdicts at each line's version, and rewrote the listings
+(`HACIVAT_DIFFERENTIAL_WRITE=1`). Every verdict that moved is a we-reject → agree-accept move (a
+statement the server read that Strict now accepts); nothing moved the other way; the post-parse
+answers entered `<line>-accepted-on-error.tsv` (1146 missing table, 1054 missing column, 3942
+empty row, 1221 rollup with order). The corpus is unchanged (the split `VALUES ROW()` and
+`ANALYZE SELECT 1` rows keep their first source).
+
+| line | before (`eaa48988`) | after (predicted) | dangerous | unexplained |
+|---|---|---|---|---|
+| mysql80 (8.0.46) | 982 ‰ (1810/1842) | **983 ‰** (1826/1857) | 0 | 0 |
+| mysql84 (8.4.13) | 982 ‰ (1811/1843) | **983 ‰** (1827/1858) | 0 | 0 |
+| mariadb106 (10.6.28) | 984 ‰ (1802/1831) | **984 ‰** (1818/1846) | 0 | 0 |
+| mariadb1011 (10.11.19) | 984 ‰ (1802/1831) | **984 ‰** (1818/1846) | 0 | 0 |
+| mariadb114 (11.4.13) | 984 ‰ (1804/1833) | **984 ‰** (1820/1848) | 0 | 0 |
+
+The we-reject listings lose 18 rows per MySQL line, 21 on MariaDB 10.6 and 25 on 10.11 and 11.4
+(the `ANALYZE SELECT …` and `SHOW` rows of the two subsections below among them; 1227 answers
+entered the MySQL accepted-on-error listings). SQLite (the live
+differential, `sqlite_dangerous_bucket_is_empty_and_pinned`): 17 rows left
+`sqlite-we-reject.tsv`, two entered `sqlite-accepted-on-name-error.tsv` (`1 IN t`, `a NOT IN
+main.u`: "sub-select returns 2 columns", a check after the parse), dangerous 0; the rate is
+998 ‰ over 745 (997 ‰ over 740 in `## m5-t20`).
+
+
+### MariaDB's `ANALYZE statement` (the controller's addition: a Task 26 merge blocker)
+
+Task 26's `docker-full` run (CI 47029445392) failed `docker_m3b_matrix::
+explain_analyze_dml_is_rolled_back`: `ANALYZE DELETE FROM t WHERE a > 0` on MariaDB 10.6 under the
+production profile answered `deny`, not `confirm` (the test's fix-round-1 ruling: MariaDB's
+`ANALYZE <dml>` runs its statement and is gated exactly like the bare DML). Our grammar kept the
+form `NotModelled` (`## m5-t35-fr1`), so after the switch it was an own-parser gap.
+
+Now MariaDB's `ANALYZE [FORMAT=JSON] SELECT|WITH|INSERT|REPLACE|UPDATE|DELETE …` (the Knowledge
+Base's "ANALYZE Statement": it runs the statement and reports its plan with real counts) is read
+as **the inner statement's own node and kind**: `DELETE_STMT { EXPLAIN_OPTIONS { EXPLAIN_FLAG {
+'ANALYZE' } EXPLAIN_FLAG { 'FORMAT' '=' NAME }? } 'DELETE' … }` (`SELECT_STMT`, `INSERT_STMT`,
+`UPDATE_STMT` alike; `analyze_statement_run`, the inner statement parsed by its own row). Why not
+an `EXPLAIN_STMT` with an `ANALYZE` flag (`EXPLAIN ANALYZE`'s shape): Task 26's second opinion
+reads `ANALYZE <dml>` as the inner statement's kind (`own.rs` `second_reading`), so an `Explain`
+kind from our side would be a `ParserDisagreement` (a denial), and the ruling wants the bare
+DML's gate; the inner kind with its own effects is that gate. The analyze flag stays in the tree
+(the leading `EXPLAIN_OPTIONS { EXPLAIN_FLAG { ANALYZE } }`) for a classifier that wants to mark it;
+Task 26's walk visits `EXPLAIN_OPTIONS` as structure and reads only an `EXPLAIN_STMT`'s flag, so
+the report is the bare statement's. Only `FORMAT=JSON` is read (fail closed); MySQL's `ANALYZE`
+stays `ANALYZE TABLE` (the statement form is `UnsupportedFeature` there); `ANALYZE TABLE` is
+unchanged on both. `core.ungram` (named exception): `SelectStmt`, `InsertStmt`, `UpdateStmt`,
+`DeleteStmt` start with an optional `ExplainOptions` (accessor `explain_options()`); the MySQL
+`ANALYZE` row lists the five statement kinds beside `Analyze`. Pinned by `t16d.rs`
+(`mariadb_analyze_statement`: kinds, the tree, `ANALYZE TABLE`, the near misses) and the
+dispatch table's example list (`grammar/mod.rs`); `sql-ide/tests/diagnostics.rs`
+(`vendor_statements_we_do_not_read_are_notes_never_errors`, named exception: `ANALYZE SELECT 1`
+is read now, MariaDB 11.4's `ANALYZE TABLE t PERSISTENT FOR ALL` stands in). Corpus: `stmt_probes.txt`'s `gap mariadb
+ANALYZE SELECT 1` is `ok mariadb` (with `err mysql` beside it); it and `gaps_t16.sql`'s `ANALYZE
+SELECT * FROM t` and `ANALYZE FORMAT=JSON SELECT * FROM t` (1146 after the parse) left the three
+MariaDB we-reject listings (counted in the rates above).
+
+### The `SHOW` reads Task 26's fix round 5 moved to its read side
+
+Task 26's fix round 5 (`eeb47b4a`: rows split by side, `read` = the interim path allowed the
+statement read-only) put 17 more pinned rows on the read side. The plain reads among them are
+read now, each from the server's answer (Task 20's listings): MariaDB's `SHOW ALL SLAVES STATUS`
+(`ShowKind::ReplicaStatus`), `SHOW CLIENT_STATISTICS` and `SHOW USER_STATISTICS` (like
+`TABLE_STATISTICS`: with an optional filter), `SHOW EXPLAIN [FORMAT=JSON] FOR n` and `SHOW ANALYZE
+[FORMAT=JSON] FOR n` (`ShowKind::Explain|Analyze`; another connection's plan; `FORMAT` and `SHOW
+ANALYZE` are 10.9's, 1064 on 10.6: version gates; the connection a whole number, the server's
+expression not read), and `FOR CHANNEL ch` after `SHOW REPLICA|SLAVE STATUS` and `SHOW RELAYLOG
+EVENTS …` (MySQL, 1227 after the parse; MariaDB 10.7+, 1064 on 10.6: a version gate). `core.ungram`
+(named exception): two more `ShowStmt` alternatives (`'SHOW' 'ident' ('ident' 'op' 'ident')?
+'ident' 'number'`; `… 'ident' 'ident' ('ident' | 'string')` after the limit). Pinned by `t16d.rs`
+(`replication_and_session_show_forms`); `stmt_probes.txt`'s `gap mariadb SHOW EXPLAIN FOR 1` is `ok
+mariadb` (`err mysql` beside it); `sql-ide/tests/diagnostics.rs` (named exception: `SHOW SLAVE 'c'
+STATUS` stands in for `SHOW EXPLAIN FOR 1` as an unread vendor statement); `corpora_hold_every_input`'s
+MySQL-family gap minimum stays 35 (36 stay). Not read, left for the PO list (not plain reads,
+whatever the interim path did): MariaDB's `EXECUTE IMMEDIATE '…'` and `EXECUTE IMMEDIATE
+CONCAT(…)` (dynamic SQL: it runs whatever its string holds, a write included; the interim path's
+read-only allowance looks wrong) and `CREATE SERVER s FOREIGN DATA WRAPPER …` on both products (a
+server definition, DDL).
+
+### The trial merge with Task 26 (R-M5-94)
+
+`git merge --no-commit m5-t26` (tip `eeb47b4a`) over this branch, `cargo xtask gen-syntax`, then
+`cargo test -p sql-safety --test switch_props` (aborted after, never committed):
+`HV-FACT t26 switch_false_denials read: mysql=1 mariadb=3 sqlite=0; write: mysql=38 mariadb=23
+sqlite=11`. The four read rows left are the PO-list ones above (`CREATE SERVER` on each product,
+MariaDB's two `EXECUTE IMMEDIATE`); every plain read is gone (the Task 16c trial left 46 on
+`a1259fbc`'s split, 63 on `eeb47b4a`'s). `switch_false_denials_are_pinned` names 115 pinned rows as
+fixed (96 read, 19 write: Task 16c's writes and these reads), no new row; Task 26 removes them
+at its merge. Its ignored merge gates: `t16c_forms_are_read_by_our_grammar` passes;
+`no_read_false_denials_remain` fails on exactly the four PO-list rows;
+`convert_forms_are_read_by_our_grammar` (MariaDB's `ALTER TABLE … CONVERT`, DDL, "Task 16d or
+later") still fails (carry below). `cargo test -p hacivat-exec --test docker_m3b_matrix --no-run`
+compiles on the merge (Docker itself is the controller's CI). The MariaDB `ANALYZE <dml>` fix,
+checked on the merge with `classify` (a throw-away test, not committed): `ANALYZE DELETE FROM t
+WHERE a > 0`, `ANALYZE UPDATE …` and `ANALYZE INSERT …` report the bare statement's kind, class,
+effects, reasons and gate class, on an unknown version and on 10.6.28.
+
+### Carries
+
+- **Task 26:** remove the 115 fixed rows of `switch_false_denials.tsv` at the merge (re-run
+  `gen-syntax`); the four PO-list read rows (`CREATE SERVER`, `EXECUTE IMMEDIATE`) keep
+  `no_read_false_denials_remain` failing until the PO rules on them; the SQLite `RETURNING` and
+  `UPDATE … FROM` hand probes (`INSERT INTO t DEFAULT VALUES RETURNING *`, `DELETE FROM t WHERE a
+  = 1 RETURNING *`, `UPDATE t SET a = 1 FROM u`) now reach the classifier as their DML kinds at
+  an unknown version; a SQLite `IN t`'s `TABLE_REF` and a `FUNCTION_REF` operand, an aggregate's
+  `ORDER_BY_CLAUSE` in an `ARG_LIST`, `JOIN_TYPE { ',' }`, a `COLLATE_EXPR` string and the
+  `{d '…'}` `LITERAL` are new shapes of existing nodes (the own walk visits them as before).
+- **A later grammar task:** MariaDB's `ALTER TABLE … CONVERT` subcommands (Task 26's
+  `convert_forms_are_read_by_our_grammar`); a column's and `SET NAMES`'s `COLLATE 'x'`; the rest
+  of `## m5-t16c`'s "Left out" list stands.
+- **Controller:** the confirming `docker-full` run (the MySQL/MariaDB listings are predicted from
+  run 46968950308's answers).
+
+## m5-t16d-fr1 — review minors (supersedes the m5-t16d points named below)
+
+(The approved review of `6ec90e9d`: three minors. Code `src/grammar/mysql/{utility,select}.rs`,
+`src/parser.rs` (two fields, one test hook); tests `tests/t16d.rs`
+(`statistics_show_filters_hold_no_query`, `join_chain_lookahead_is_linear`).)
+
+- **F1 (fail closed):** MariaDB's userstat `SHOW` forms (`TABLE_STATISTICS`, `INDEX_STATISTICS`,
+  `CLIENT_STATISTICS`, `USER_STATISTICS`) take `LIKE 'x'` or a `WHERE` that holds no query: a
+  `SELECT`, `WITH`, `VALUES` or `TABLE` word after their `WHERE` is `UnsupportedFeature` (the
+  second opinion reads none of these forms, so a query there would be read by our walk alone).
+  `SHOW INDEX_STATISTICS WHERE a IN (SELECT b FROM mysql.user)` is refused by Strict.
+- **F2 (linear join lookahead; supersedes `## m5-t16d`'s `condition_comes_back`, which ran up to
+  512 tokens for every join):** `simulate_join_chain` runs the servers' shift/reduce choice once
+  per join chain, at its first join operator, and records every join operator's answer by its
+  first token's index (`Parser::join_condition`); a join's answer depends only on what follows
+  it, so one pass is exact. Past 16,384 tokens the open joins are answered no (left-deep, fail
+  closed). The test hook `parser::last_parse_join_scan` counts the tokens stepped over: a
+  1,000-join chain without a condition costs at most 4.5 times a 250-join chain (pinned) and at
+  most four times its tokens.
+- **F3:** the `## m5-t16d` "MariaDB only" point that `SHOW USER_STATISTICS`/`CLIENT_STATISTICS`
+  stay unread is superseded by its "The `SHOW` reads Task 26's fix round 5 moved to its read
+  side" subsection: both are read now. And for the classifiers: these forms only closed the
+  parser gap. `SHOW EXPLAIN|ANALYZE [FORMAT=JSON] FOR n`, `SHOW ALL SLAVES STATUS`, `SHOW
+  USER_STATISTICS|CLIENT_STATISTICS`, `… FOR CHANNEL ch`, and MariaDB's `ANALYZE SELECT|WITH …`
+  and `ANALYZE FORMAT=JSON <dml>` stay `Unknown` (denied on read-only) in both classifiers, the
+  interim path and Task 26's switch (the review's finding). Reading them as reads is a
+  classifier decision (Task 26 or later), not this grammar's.

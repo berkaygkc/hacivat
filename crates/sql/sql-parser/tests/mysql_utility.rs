@@ -76,9 +76,14 @@ fn show_forms_have_kinds() {
     assert_eq!(show_kind(&stmt("SELECT 1", mysql())), None);
     // A form the grammar does not list fails closed.
     // ## m5-t16b: `SHOW COUNT(*) WARNINGS` is read now (`mysql_t16b.rs`).
-    for text in ["SHOW FOO", "SHOW PROFILE CPU FOR QUERY 1"] {
-        rejects(text);
-    }
+    // ## m5-t16d (named exception; server evidence, Task 20's differential): so is `SHOW
+    // PROFILE …` (`t16d.rs`).
+    rejects("SHOW FOO");
+    accepts("SHOW PROFILE CPU FOR QUERY 1", S::Show);
+    assert_eq!(
+        show_kind(&stmt("SHOW PROFILE CPU FOR QUERY 1", mysql())),
+        Some(ShowKind::Profile)
+    );
 }
 
 /// The admin heads (`KILL`, `FLUSH`, `RESET`, `PURGE`, `INSTALL`, `UNINSTALL`) are read for their

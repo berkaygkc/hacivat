@@ -123,6 +123,7 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a CROSS JOIN b
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a FULL JOIN b ON a.x = b.x
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a INNER JOIN b USING (x)
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a JOIN b
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a JOIN b JOIN c ON b.x = c.x ON a.x = b.x
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a JOIN b ON a.x = b.x
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a LEFT JOIN b ON a.x = b.x
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT * FROM a LEFT OUTER JOIN b USING (x, y)
@@ -180,6 +181,7 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a 'x' FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a <=> NULL, a DIV b, a MOD b, a XOR b FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a AS 'x' FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a AS `select` FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a COLLATE 'utf8mb4_bin' FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a COLLATE `binary` FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t GROUP BY a WITH ROLLUP
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT a FROM t LIMIT 1 INTO @x
@@ -205,6 +207,7 @@ probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT rank FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT rank_col FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT t.* FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1146	SELECT t.select FROM t
+probe:sql-parser/tests/golden/mysql/probes.txt	1221	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
 probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/x'
 probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/x' FIELDS TERMINATED BY ','
 probe:sql-parser/tests/golden/mysql/probes.txt	1227	SELECT * FROM t INTO OUTFILE '/tmp/x' LINES TERMINATED BY '\n'
@@ -350,6 +353,8 @@ sql-testkit/corpus/parse/mariadb/mariadb.sql	1792	SELECT NEXTVAL(hv_t20_s), LAST
 sql-testkit/corpus/parse/mariadb/mariadb.sql	1792	SELECT SETVAL(hv_t20_s, 10)
 sql-testkit/corpus/parse/mariadb/mariadb.sql	4091	SELECT PREVIOUS VALUE FOR hv_t20_s
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM (t JOIN u ON t.a = u.a)
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM t JOIN u JOIN v ON v.a = u.a ON u.a = t.a
+sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM t LEFT JOIN u JOIN v ON v.a = u.a ON u.a = t.a
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT * FROM t LOCK IN SHARE MODE WAIT 5
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT MID(a FROM 2 FOR 3) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146	SELECT SUBSTR(a FROM 2) FROM t
@@ -365,6 +370,8 @@ sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT) K
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT) STATS_PERSISTENT = 1
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT, SPATIAL INDEX (a))
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a SERIAL)
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1146	ANALYZE FORMAT=JSON SELECT * FROM t
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1146	ANALYZE SELECT * FROM t
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1415	CREATE TRIGGER hv_t20_tr BEFORE INSERT ON t FOR EACH ROW SELECT 1
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1096	SELECT * FROM DUAL
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	DELETE FROM db.t WHERE 1 = 0

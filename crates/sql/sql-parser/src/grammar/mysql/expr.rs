@@ -53,8 +53,31 @@ pub(crate) fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         K::L_PAREN => Some(atom::paren(p)),
         K::QUOTED_IDENT | K::UNICODE_QUOTED_IDENT => Some(name_or_call(p)),
         K::WORD => word(p),
+        K::L_BRACE => odbc_escape(p),
         _ => None,
     }
+}
+
+/// ## m5-t16d: an ODBC date or time escape, `LITERAL { '{' IDENT 'string' '}' }`: `{d '…'}`,
+/// `{t '…'}`, `{ts '…'}` (both products' `'{' ident expr '}'`; every MySQL and MariaDB line of
+/// Task 20's differential reads them, CI run 46968950308). The servers take any word and any
+/// expression there (a word other than these three passes the expression through); only the
+/// three words with one plain string are read (fail closed), so the escape holds no
+/// expression to walk.
+fn odbc_escape(p: &mut Parser<'_>) -> Option<CompletedMarker> {
+    let word = p.nth(1) == K::WORD
+        && ["D", "T", "TS"]
+            .iter()
+            .any(|w| p.nth_text(1).eq_ignore_ascii_case(w));
+    if !(word && plain_string(p, 2) && p.nth(3) == K::R_BRACE) {
+        return None;
+    }
+    let m = p.start();
+    p.bump(); // {
+    p.bump_remap(K::IDENT);
+    p.bump(); // the string
+    p.bump(); // }
+    Some(m.complete(p, K::LITERAL))
 }
 
 /// ## m5-t20-fr2: at a hex string token: `X'…'` with an odd number of digits is the servers'
@@ -69,6 +92,13 @@ fn odd_hex_string(p: &mut Parser<'_>) {
     if quoted && (t.len() - 3) % 2 == 1 {
         p.error(E::LexError);
     }
+}
+
+/// ## m5-t16d: whether the token `n` ahead is a plain `'…'` or `"…"` string (the servers'
+/// `TEXT_STRING`: no `N'…'` prefix; with `ANSI_QUOTES` a `"…"` is an identifier, never a
+/// `STRING`).
+pub(crate) fn plain_string(p: &Parser<'_>, n: usize) -> bool {
+    p.nth(n) == K::STRING && matches!(p.nth_text(n).as_bytes().first(), Some(b'\'' | b'"'))
 }
 
 /// `LITERAL { 'string' 'string'* }`: adjacent strings are one string (the manual: "quoted
@@ -131,10 +161,12 @@ fn word(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         odd_hex_string(p);
         p.bump();
         i.complete(p, K::INTRODUCER);
-        if p.at(K::STRING) {
-            // `_latin1'a' 'b'` continues the string on the server; the tree has no place for
-            // it (it would read as an alias): not read (fail closed).
-            p.error(E::NotModelled);
+        // ## m5-t16d: `text_literal TEXT_STRING_literal`: plain strings continue an introduced
+        // one (`_latin1'a' 'b'` reads on every MySQL and MariaDB line of Task 20's
+        // differential, CI run 46968950308), `LITERAL { INTRODUCER 'string'* }`. An `N'…'` or
+        // another introduced string does not (it is left to the caller: an error).
+        while plain_string(p, 0) {
+            p.bump();
         }
         return Some(m.complete(p, K::LITERAL));
     }
@@ -837,6 +869,17 @@ fn match_expr(p: &mut Parser<'_>) -> CompletedMarker {
 /// MariaDB's adds `INT`/`INTEGER`): `TYPE_REF { QUALIFIED_NAME 'ident'* TYPE_MODIFIERS?
 /// CHARACTER_SET_CLAUSE? }` or the `DOUBLE PRECISION` keywords. Any other name is
 /// `UnsupportedFeature` (fail closed: the server's grammar has no place for it).
+/// ## m5-t16d: MySQL 8.0.24's spatial cast types (the manual's `CAST`; no `GEOMETRY`).
+const SPATIAL_CAST_TYPES: &[&str] = &[
+    "POINT",
+    "LINESTRING",
+    "POLYGON",
+    "MULTIPOINT",
+    "MULTILINESTRING",
+    "MULTIPOLYGON",
+    "GEOMETRYCOLLECTION",
+];
+
 pub(crate) fn cast_type(p: &mut Parser<'_>) {
     const TYPES: &[&str] = &[
         "BINARY", "CHAR", "NCHAR", "SIGNED", "UNSIGNED", "DATE", "YEAR", "TIME", "DATETIME",
@@ -857,6 +900,22 @@ pub(crate) fn cast_type(p: &mut Parser<'_>) {
     // ## m5-t20-fr2: MariaDB's cast types have no `DOUBLE PRECISION`, `JSON`, `REAL`, `YEAR`
     // and no `FLOAT(n)` (each answers 1064 on MariaDB 10.6, 10.11 and 11.4 in Task 20's
     // differential; MySQL 8.0 and 8.4 read them).
+    // ## m5-t16d: MySQL 8.0.24's spatial cast types (`CAST(a AS POINT)` reads on MySQL 8.0 and
+    // 8.4 in Task 20's differential, CI run 46968950308; MariaDB answers 1064): no modifiers.
+    if listed(SPATIAL_CAST_TYPES, &w) {
+        let gate = super::mysql_since(p, 8, 0, 24);
+        if matches!(gate, super::Gate::No | super::Gate::Older(..)) {
+            super::apply_gate(p, gate);
+        }
+        let q = p.start();
+        name_node(p, K::NAME_REF, false);
+        q.complete(p, K::QUALIFIED_NAME);
+        if p.at(K::L_PAREN) {
+            p.error(E::UnexpectedToken);
+        }
+        m.complete(p, K::TYPE_REF);
+        return;
+    }
     let maria_no = is_mariadb(p)
         && ((nth_word(p, 1, "PRECISION") && w.eq_ignore_ascii_case("DOUBLE"))
             || ["JSON", "REAL", "YEAR"]
@@ -965,15 +1024,18 @@ pub(crate) fn no_is_distinct(p: &mut Parser<'_>) {
 
 /// ## m5-t15: MySQL's collation after `COLLATE`: one name (an identifier or a non-reserved word;
 /// `m5-t20-fr2`: not the bare word `binary`), never a dotted name and never a clause word (`SELECT 1 COLLATE FROM t` is an
-/// error, not a collation named `FROM`). A string (`COLLATE 'utf8mb4_bin'`) is not read (fail
-/// closed). Answers whether one was read.
+/// error, not a collation named `FROM`). A string (`COLLATE 'utf8mb4_bin'`) is not read here
+/// (fail closed; ## m5-t16d: an expression's `COLLATE` reads one before it calls this). Answers
+/// whether one was read.
 #[inline(never)]
 pub(crate) fn collation(p: &mut Parser<'_>) -> bool {
     let ok = match p.current() {
         K::QUOTED_IDENT | K::UNICODE_QUOTED_IDENT => true,
         // ## m5-t20-fr2: an unquoted `binary` is the reserved word there (`a COLLATE binary`
         // answers 1064 on every MySQL and MariaDB line of Task 20; a quoted name reads).
-        K::WORD => super::nth_name_ok(p, 0),
+        // ## m5-t16d: `_utf8mb4` and every other `_charset` word is the servers' introducer
+        // token (`UNDERSCORE_CHARSET`, whatever follows), never a collation's name.
+        K::WORD => super::nth_name_ok(p, 0) && !is_introducer(p.current_text()),
         _ => false,
     };
     if !ok {

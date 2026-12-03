@@ -4,19 +4,15 @@ generated:collate-chain-60000	1436 [unsupported]	<1200010 bytes, fnv1a64 e87b478
 known_gaps:mysql-checksum-and-help	OK [unsupported]	CHECKSUM TABLE customers
 known_gaps:mysql-explain-for-connection	1295 [unsupported]	EXPLAIN FOR CONNECTION 3
 probe:sql-parser/tests/golden/mysql/probes.txt	1054 [supported]	SELECT CAST(a AS CHAR ASCII)
-probe:sql-parser/tests/golden/mysql/probes.txt	1054 [supported]	SELECT CAST(a AS POINT)
 probe:sql-parser/tests/golden/mysql/probes.txt	1142 [supported]	DELETE FROM t.* USING t
 probe:sql-parser/tests/golden/mysql/probes.txt	1142 [supported]	DELETE t.* FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1142 [supported]	INSERT INTO t (t.a) VALUES (1)
 probe:sql-parser/tests/golden/mysql/probes.txt	1142 [supported]	INSERT INTO t SELECT 1 INTO @x
 probe:sql-parser/tests/golden/mysql/probes.txt	1146 [supported]	SELECT * FROM (a, b)
 probe:sql-parser/tests/golden/mysql/probes.txt	1146 [supported]	SELECT * FROM (a, b) JOIN c ON a.x = c.x
-probe:sql-parser/tests/golden/mysql/probes.txt	1146 [supported]	SELECT * FROM a JOIN b JOIN c ON b.x = c.x ON a.x = b.x
-probe:sql-parser/tests/golden/mysql/probes.txt	1146 [supported]	SELECT a COLLATE 'utf8mb4_bin' FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1221 [supported]	SELECT ALL DISTINCT a FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1327 [supported]	SELECT * INTO t2 FROM t
 probe:sql-parser/tests/golden/mysql/probes.txt	1327 [supported]	SELECT 1 INTO x
-probe:sql-parser/tests/golden/mysql/probes.txt	3942 [supported]	VALUES ROW()
 probe:sql-parser/tests/golden/mysql/probes.txt	3953 [supported]	SELECT 1 INTO @a INTO @b
 probe:sql-parser/tests/golden/mysql/probes.txt	3954 [supported]	SELECT * FROM t WHERE a IN (SELECT a INTO @x FROM u)
 probe:sql-parser/tests/golden/mysql/probes.txt	3954 [supported]	SELECT 1 INTO @x UNION SELECT 2
@@ -24,8 +20,6 @@ probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT ((SELECT 1)
 probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT 1 /*!50000 , (SELECT 1) */
 probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT @`quoted`
 probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT INTERVAL(5, 1, 10)
-probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT _latin1'a' 'b'
-probe:sql-parser/tests/golden/mysql/probes.txt	OK [supported]	SELECT {d '2020-01-01'}
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142 [supported]	CREATE TABLE t (a INT KEY)
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142 [supported]	CREATE TABLE t (a INT SERIAL DEFAULT VALUE)
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142 [supported]	CREATE TABLE t (a INT) /*!50100 PARTITION BY HASH(a) */
@@ -55,10 +49,7 @@ probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [supported]	CREATE USER u
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	GRANT PROXY ON u TO v
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SET DEFAULT ROLE r TO u
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SET ROLE r
-probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	SHOW PROFILE CPU FOR QUERY 1
 probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('["a"]', '$[*]' COLUMNS (v VARCHAR(10) COLLATE utf8mb4_bin PATH '$')) AS jt
-probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('[1]', '$' '[*]' COLUMNS (v INT PATH '$')) AS jt
-probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v ENUM('a', 'b') PATH '$')) AS jt
 probe:sql-parser/tests/golden/mysql/t16b_probes.txt	OK [supported]	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' /*!, x INT PATH '$' */)) AS jt
 safe06:mysql.toml#M1	1142 [unsupported]	/*!50000 INSERT INTO hv_t23_bypass VALUES (50) */
 safe06:mysql.toml#M1	OK [supported]	SELECT 1 /*!50000 , (SELECT GET_LOCK('hv_t23_m1', 0)) */
@@ -71,18 +62,12 @@ sql-testkit/corpus/parse/mysql/gaps_t15.sql	1142 [supported]	DELETE t.* FROM t J
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1142 [supported]	INSERT INTO t (db.t.a) VALUES (1)
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT * FROM (t, u)
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT * FROM (t, u) JOIN v ON v.a = t.a
-sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT * FROM t JOIN u JOIN v ON v.a = u.a ON u.a = t.a
-sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT * FROM t LEFT JOIN u JOIN v ON v.a = u.a ON u.a = t.a
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT CAST(a AS CHAR ASCII) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT CAST(a AS CHAR BYTE) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT CAST(a AS CHAR UNICODE) FROM t
-sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT CAST(a AS POINT) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	1146 [supported]	SELECT INTERVAL(a, 1, 2, 3) FROM t
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT @'quoted', @"quoted"
 sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT @`quoted var`
-sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT _utf8mb4'a' 'b'
-sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT {t '12:00:00'}
-sql-testkit/corpus/parse/mysql/gaps_t15.sql	OK [supported]	SELECT {ts '2020-01-01 00:00:00'}
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	CREATE TABLE hv_t20_g (a CHAR(1) ASCII)
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	CREATE TABLE hv_t20_g (a CHAR(1) BINARY)
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	CREATE TABLE hv_t20_g (a CHAR(1) UNICODE)
@@ -105,8 +90,6 @@ sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	CREATE TABLE hv_t20
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	CREATE TABLE hv_t20_g (a TEXT, FULLTEXT ft (a))
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	CREATE TABLE hv_t20_g (a VARCHAR(10) COLLATE 'utf8mb4_bin')
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	EXPLAIN ANALYZE UPDATE t SET a = 1
-sql-testkit/corpus/parse/mysql/gaps_t16.sql	1227 [supported]	SHOW RELAYLOG EVENTS FOR CHANNEL 'c'
-sql-testkit/corpus/parse/mysql/gaps_t16.sql	1227 [supported]	SHOW REPLICA STATUS FOR CHANNEL 'c'
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1227 [unsupported]	SET RESOURCE GROUP rg FOR 1
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 [supported]	CREATE TABLE hv_t20_g (a INT) START TRANSACTION
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1295 [unsupported]	ALTER LOGFILE GROUP g ADD UNDOFILE 'x'
@@ -140,7 +123,6 @@ sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	REVOKE IF EXISTS SE
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	REVOKE PROXY ON 'a'@'%' FROM 'b'@'%'
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	SET DEFAULT ROLE hv_t20_r TO 'hv_t20_u'@'%'
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	SET ROLE hv_t20_r
-sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	SHOW PROFILE
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	START REPLICA
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [unsupported]	STOP REPLICA
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1146 [supported]	SELECT a INTO @`quoted` FROM t
