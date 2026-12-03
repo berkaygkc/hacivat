@@ -256,8 +256,9 @@ IntoDumpfile =
 IntoVars =
   ('var' | NameRef) (',' ('var' | NameRef))*
 
+// ## m5-t16c (shared-rule change): MySQL's `SET CHARACTER SET DEFAULT | CHARSET DEFAULT`.
 CharacterSetClause =
-  ('CHARACTER' 'SET' | 'CHARSET') Name
+  ('CHARACTER' 'SET' | 'CHARSET') (Name | 'DEFAULT')
 
 // MySQL `FIELDS|COLUMNS TERMINATED BY …`, `LINES STARTING BY … TERMINATED BY …`.
 ExportOptions =
@@ -414,8 +415,9 @@ SortItem =
   Expr ('ASC' | 'DESC' | 'USING' 'op')? ('NULLS' ('FIRST' | 'LAST'))?
 
 // `LIMIT n [OFFSET m]`, MySQL/SQLite `LIMIT m, n`, PG `LIMIT ALL`.
+// ## m5-t16c (shared-rule change): MariaDB's `LIMIT [n] ROWS EXAMINED m`.
 LimitClause =
-  'LIMIT' (Expr | 'ALL') ((',' | 'OFFSET') Expr)?
+  'LIMIT' ((Expr | 'ALL') ((',' | 'OFFSET') Expr)?)? ('ROWS' 'EXAMINED' Expr)?
 
 OffsetClause =
   'OFFSET' Expr ('ROW' | 'ROWS')?
@@ -426,9 +428,12 @@ FetchClause =
 
 // PG `FOR UPDATE|NO KEY UPDATE|SHARE|KEY SHARE [OF t, …] [NOWAIT|SKIP LOCKED]`; MySQL
 // `FOR UPDATE|SHARE [OF t] [NOWAIT|SKIP LOCKED]`, `LOCK IN SHARE MODE`.
+// ## m5-t16c (shared-rule change): MariaDB's `WAIT n` after `FOR UPDATE` and `LOCK IN SHARE
+// MODE`.
 LockingClause =
-  'FOR' LockStrength ('OF' QualifiedName (',' QualifiedName)*)? ('NOWAIT' | 'SKIP' 'LOCKED')?
-| 'LOCK' 'IN' 'SHARE' 'MODE'
+  'FOR' LockStrength ('OF' QualifiedName (',' QualifiedName)*)?
+  ('NOWAIT' | 'SKIP' 'LOCKED' | 'WAIT' 'number')?
+| 'LOCK' 'IN' 'SHARE' 'MODE' ('NOWAIT' | 'SKIP' 'LOCKED' | 'WAIT' 'number')?
 
 LockStrength =
   'UPDATE'
@@ -672,6 +677,10 @@ Literal =
 | 'LOCALTIMESTAMP'
 | 'CURRENT_ROLE'
 | 'CURRENT_USER'
+// ## m5-t16c (shared-rule change): MySQL's and MariaDB's UTC niladics.
+| 'UTC_DATE'
+| 'UTC_TIME'
+| 'UTC_TIMESTAMP'
 | 'SESSION_USER'
 | 'SYSTEM_USER'
 | 'USER'
@@ -740,8 +749,11 @@ RowExpr =
 
 // `f(…)`, `s.f(…)`; aggregates with `DISTINCT`/`ALL`, `ORDER BY` inside, `SEPARATOR` (MySQL
 // GROUP_CONCAT), `WITHIN GROUP`, `FILTER`, `OVER`, PG `VARIADIC` and named arguments.
+// ## m5-t16c (shared-rule change): MySQL's window-function modifiers `FROM FIRST|LAST` and
+// `RESPECT|IGNORE NULLS` before `OVER`.
 CallExpr =
-  QualifiedName ArgList WithinGroupClause? FilterClause? OverClause?
+  QualifiedName ArgList ('FROM' ('FIRST' | 'LAST'))? (('RESPECT' | 'IGNORE') 'NULLS')?
+  WithinGroupClause? FilterClause? OverClause?
 
 ArgList =
   '(' ('DISTINCT' | 'ALL')? (Arg (',' Arg)*)? OrderByClause? SeparatorClause? ')'
@@ -765,8 +777,11 @@ OverClause =
 // The special forms of alg/11: `EXTRACT(f FROM x)`, `SUBSTRING(a FROM b FOR c)`,
 // `TRIM([BOTH|LEADING|TRAILING] x FROM y)`, `POSITION(a IN b)`, `OVERLAY(a PLACING b FROM c
 // FOR d)`, MySQL `CONVERT(x USING cs)`, `CHAR(… USING cs)`.
+// ## m5-t16c (shared-rule change): MySQL's `WEIGHT_STRING(s AS CHAR(n))` and the `SUBSTRING`
+// synonyms `SUBSTR` and `MID` in their `FROM` form.
 SpecialFormCall =
-  name:('EXTRACT' | 'SUBSTRING' | 'TRIM' | 'POSITION' | 'OVERLAY' | 'CONVERT' | 'CHAR')
+  name:('EXTRACT' | 'SUBSTRING' | 'TRIM' | 'POSITION' | 'OVERLAY' | 'CONVERT' | 'CHAR'
+        | 'WEIGHT_STRING' | 'SUBSTR' | 'MID')
   '(' SpecialFormArg* ')'
 
 // ## m5-t13 (shared-rule change): PG `SUBSTRING(a SIMILAR b ESCAPE c)`, `TRIM(BOTH FROM x)` (a
@@ -780,10 +795,14 @@ SpecialFormArg =
 | Name
 | 'USING' Name
 | ',' TypeRef
+// ## m5-t16c (shared-rule change): MySQL's `WEIGHT_STRING(s AS CHAR(n) | AS BINARY(n))`.
+| 'AS' TypeRef
 
 // `CAST(x AS t)`, PG `x::t`, MySQL `CAST(x AS CHAR CHARACTER SET cs)`.
+// ## m5-t16c (shared-rule change): MySQL's `CAST(ts AT TIME ZONE [INTERVAL] 'tz' AS DATETIME)` and
+// its multi-valued `CAST(x AS type ARRAY)`.
 CastExpr =
-  ('CAST' | 'TRY_CAST') '(' Expr 'AS' TypeRef ')'
+  ('CAST' | 'TRY_CAST') '(' Expr ('AT' 'TIME' 'ZONE' 'INTERVAL'? 'string')? 'AS' TypeRef 'ARRAY'? ')'
 | Expr '::' TypeRef ('::' TypeRef)*
 
 CaseExpr =
@@ -1215,6 +1234,8 @@ CreateIndexStmt =
   QualifiedName
   ('USING' Name)?
   IndexColumnList
+  // ## m5-t16c (shared-rule change): MariaDB's DDL lock wait `WAIT n | NOWAIT`.
+  ('WAIT' 'number' | 'NOWAIT')?
   IndexParameters?
   WhereClause?
   IndexOption*
@@ -1229,6 +1250,8 @@ IndexOption =
 | 'USING' Name
 | 'KEY_BLOCK_SIZE' 'op'? 'number'
 | 'WITH' 'PARSER' Name
+// ## m5-t16c (shared-rule change): MariaDB's `[NOT] IGNORED` (10.6+).
+| 'NOT'? 'IGNORED'
 
 // `CREATE SCHEMA [IF NOT EXISTS] name [AUTHORIZATION role] [elements]`; MySQL `CREATE
 // DATABASE|SCHEMA … [CHARACTER SET …]`.
@@ -1242,9 +1265,13 @@ CreateSchemaStmt =
 // REPLACE] FUNCTION f(args) RETURNS t LANGUAGE l AS $$…$$` (the body is one string token,
 // D-04); MySQL `CREATE [DEFINER=…] FUNCTION f(args) RETURNS t characteristics body` (body
 // inline, Task 16).
+// ## m5-t16c (shared-rule change): MySQL's and MariaDB's loadable function, `CREATE [AGGREGATE]
+// FUNCTION [IF NOT EXISTS] f RETURNS STRING|INTEGER|REAL|DECIMAL SONAME 'lib'`.
 CreateFunctionStmt =
   'CREATE' OrReplace? DefinerClause? 'AGGREGATE'? 'FUNCTION' IfNotExists? QualifiedName
   ParamList ReturnsClause? RoutineOption* RoutineBody?
+| 'CREATE' OrReplace? 'AGGREGATE'? 'FUNCTION' IfNotExists? QualifiedName ReturnsClause
+  'SONAME' 'string'
 
 CreateProcedureStmt =
   'CREATE' OrReplace? DefinerClause? 'PROCEDURE' IfNotExists? QualifiedName
@@ -1346,9 +1373,11 @@ TriggerBody =
 // SQLite `RENAME TO`, `RENAME COLUMN`, `ADD COLUMN`, `DROP COLUMN`.
 // ## m5-t14c (shared-rule change): PostgreSQL's `ALTER INDEX|VIEW|MATERIALIZED VIEW|FOREIGN
 // TABLE|TYPE` subcommands are the same statement (the server's `AlterTableStmt`).
+// ## m5-t16c (shared-rule change): MySQL's `ALTER TABLE t` with no action (a no-op the servers
+// read) and MariaDB's `WAIT n | NOWAIT` after the name.
 AlterTableStmt =
   'ALTER' ('TABLE' | 'INDEX' | 'VIEW' | 'MATERIALIZED' 'VIEW' | 'FOREIGN' 'TABLE' | 'TYPE') IfExists?
-  'ONLY'? QualifiedName 'op'? AlterAction (',' AlterAction)*
+  'ONLY'? QualifiedName 'op'? ('WAIT' 'number' | 'NOWAIT')? (AlterAction (',' AlterAction)*)?
 
 AlterAction =
   AddColumn
@@ -1431,6 +1460,8 @@ DropStmt =
   'CONCURRENTLY'?
   IfExists?
   DropTarget (',' DropTarget)*
+  // ## m5-t16c (shared-rule change): MariaDB's DDL lock wait `WAIT n | NOWAIT`.
+  ('WAIT' 'number' | 'NOWAIT')?
   ('ON' QualifiedName)?
   ('CASCADE' | 'RESTRICT')?
 

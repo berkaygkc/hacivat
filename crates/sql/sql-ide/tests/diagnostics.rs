@@ -921,17 +921,29 @@ fn accepted_but_not_fully_read_statements_carry_one_note() {
 /// unknown heads, nor is the `END …` tail the split leaves.
 #[test]
 fn labelled_compound_statements_are_not_unknown_heads() {
-    for text in [
-        "lbl: BEGIN NOT ATOMIC SELECT 1; END lbl",
-        "lbl: LOOP SELECT 1; END LOOP lbl",
-    ] {
-        let ds = diags(None, mariadb(), text);
-        assert!(
-            ds.iter()
-                .all(|x| !matches!(&*x.code, "parse.unknown-statement" | "parse.not-checked")),
-            "{text}: {ds:?}"
-        );
-    }
+    // ## m5-t16c (C-M5-12, named exception): the parser reads a labelled MariaDB block as one
+    // statement now. `lbl: BEGIN NOT ATOMIC … END lbl` is a `Compound` (no note); a top-level
+    // `lbl: LOOP …` is one not-modelled statement: one "not fully checked" note at its head,
+    // never an unknown head, and no note on an `END …` piece (there is none).
+    let text = "lbl: BEGIN NOT ATOMIC SELECT 1; END lbl";
+    let ds = diags(None, mariadb(), text);
+    assert!(
+        ds.iter()
+            .all(|x| !matches!(&*x.code, "parse.unknown-statement" | "parse.not-checked")),
+        "{text}: {ds:?}"
+    );
+    let text = "lbl: LOOP SELECT 1; END LOOP lbl";
+    let ds = diags(None, mariadb(), text);
+    assert!(
+        ds.iter().all(|x| &*x.code != "parse.unknown-statement"),
+        "{text}: {ds:?}"
+    );
+    let notes: Vec<_> = ds
+        .iter()
+        .filter(|x| &*x.code == "parse.not-checked")
+        .collect();
+    assert_eq!(notes.len(), 1, "{text}: {ds:?}");
+    assert_eq!(u32::from(notes[0].range.start()), 0, "{text}: {ds:?}");
 }
 
 /// Every `sql-*` message of the catalogs is a code's (the reverse of

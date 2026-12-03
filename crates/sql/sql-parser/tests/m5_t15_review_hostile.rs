@@ -33,11 +33,13 @@ fn hint_reader_never_hides_a_set_var_behind_a_backslash() {
     }
 }
 
-/// Multi-table UPDATE takes no ORDER BY / LIMIT; the single-table look-ahead stops at a
-/// PARTITION list or index hint and calls these single (server: ER_WRONG_USAGE). No effect
-/// (the server rejects), but Strict should too.
+/// Multi-table UPDATE with ORDER BY / LIMIT: the servers refuse it with ER_WRONG_USAGE after
+/// the parse. ## m5-t16c (named exception; server evidence, Task 20's differential, CI run
+/// 46968950308: MySQL answered 1146, MariaDB 1792 first, after reading the whole statement): the
+/// grammar reads it, a partition list or an index hint before the second table changes nothing,
+/// and it is an `Update` like any other.
 #[test]
-fn multi_table_update_with_limit_is_rejected_after_partition_or_index_hint() {
+fn multi_table_update_with_limit_after_partition_or_index_hint_is_an_update() {
     for text in [
         "UPDATE t PARTITION (p0), u SET t.a = 1 LIMIT 1",
         "UPDATE t USE INDEX (i), u SET t.a = 1 ORDER BY t.a LIMIT 1",
@@ -45,7 +47,7 @@ fn multi_table_update_with_limit_is_rejected_after_partition_or_index_hint() {
         "UPDATE t AS x FORCE INDEX (i) JOIN u ON x.a = u.a SET x.a = 1 LIMIT 1",
     ] {
         let s = strict(text, mysql());
-        assert_ne!(
+        assert_eq!(
             validate_strict(&s, &mysql()),
             Ok(StmtKind::Update),
             "{text}"
