@@ -368,6 +368,8 @@ sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT) K
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT) STATS_PERSISTENT = 1
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a INT, SPATIAL INDEX (a))
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142	CREATE TABLE hv_t20_g (a SERIAL)
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1146	ANALYZE FORMAT=JSON SELECT * FROM t
+sql-testkit/corpus/parse/mysql/gaps_t16.sql	1146	ANALYZE SELECT * FROM t
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1415	CREATE TRIGGER hv_t20_tr BEFORE INSERT ON t FOR EACH ROW SELECT 1
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1096	SELECT * FROM DUAL
 sql-testkit/corpus/parse/mysql/inferred_t15.sql	1142	DELETE FROM db.t WHERE 1 = 0

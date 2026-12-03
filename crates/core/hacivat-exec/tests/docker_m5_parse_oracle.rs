@@ -2431,8 +2431,8 @@ fn corpora_hold_every_input() {
             .filter(|e| e.gap && e.source.starts_with(prefix))
             .count()
     };
-    // ## m5-t16d (named exception): Task 16d read eight of the MySQL-family `gap` probes and five
-    // of SQLite's (now `ok`, so in the rate; 38 and 8 stay), hence 35 and 6 here (were 40 and
+    // ## m5-t16d (named exception): Task 16d read nine of the MySQL-family `gap` probes and five
+    // of SQLite's (now `ok`, so in the rate; 37 and 8 stay), hence 35 and 6 here (were 40 and
     // 10).
     for (c, prefix, at_least) in [
         (&my, "probe:sql-parser/tests/golden/mysql/", 35),

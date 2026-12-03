@@ -162,7 +162,11 @@ ColumnList =
 
 // A query: the WITH clause, a set-operation tree of cores, then the ordering, limit and locking
 // that apply to the whole.
+// ## m5-t16d (shared-rule change): MariaDB's `ANALYZE [FORMAT=JSON] <statement>` runs the
+// statement and reports it: the statement's own node, the `ANALYZE` and `FORMAT` words a leading
+// `ExplainOptions`.
 SelectStmt =
+  ExplainOptions?
   WithClause?
   body:QueryBody
   OrderByClause?
@@ -478,7 +482,11 @@ TableStmt =
 // `PARTITION`, `SET a = …`, `AS new` row alias, `ON DUPLICATE KEY UPDATE`; SQLite
 // `OR REPLACE|IGNORE|ABORT|FAIL|ROLLBACK`, upsert; `REPLACE INTO` (MySQL, SQLite) is an
 // `InsertStmt` with the `REPLACE` keyword; RETURNING on PG, MariaDB, SQLite.
+// ## m5-t16d (shared-rule change): MariaDB's `ANALYZE [FORMAT=JSON] <statement>` runs the
+// statement and reports it: the statement's own node, the `ANALYZE` and `FORMAT` words a leading
+// `ExplainOptions`.
 InsertStmt =
+  ExplainOptions?
   WithClause?
   ('INSERT' | 'REPLACE')
   InsertPriority?
@@ -560,7 +568,11 @@ ReturningWith =
 
 // PG `UPDATE ONLY t … FROM … WHERE CURRENT OF`; MySQL multi-table, `LOW_PRIORITY`, `IGNORE`,
 // `ORDER BY … LIMIT`; SQLite `OR <action>`, `FROM` (3.33), `ORDER BY … LIMIT`.
+// ## m5-t16d (shared-rule change): MariaDB's `ANALYZE [FORMAT=JSON] <statement>` runs the
+// statement and reports it: the statement's own node, the `ANALYZE` and `FORMAT` words a leading
+// `ExplainOptions`.
 UpdateStmt =
+  ExplainOptions?
   WithClause?
   'UPDATE'
   'LOW_PRIORITY'?
@@ -578,7 +590,11 @@ UpdateStmt =
 // PG `DELETE FROM ONLY t USING …`; MySQL multi-table (`DELETE a FROM a JOIN b`,
 // `DELETE FROM a USING a JOIN b`), `LOW_PRIORITY`, `QUICK`, `IGNORE`, `ORDER BY … LIMIT`;
 // RETURNING on PG, MariaDB, SQLite.
+// ## m5-t16d (shared-rule change): MariaDB's `ANALYZE [FORMAT=JSON] <statement>` runs the
+// statement and reports it: the statement's own node, the `ANALYZE` and `FORMAT` words a leading
+// `ExplainOptions`.
 DeleteStmt =
+  ExplainOptions?
   WithClause?
   'DELETE'
   'LOW_PRIORITY'?

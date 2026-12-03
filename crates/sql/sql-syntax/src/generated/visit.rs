@@ -1,4 +1,4 @@
-// grammar-digest: fnv1a-64:1e1e73d0244e6133
+// grammar-digest: fnv1a-64:b154679843fb9ec9
 //! The own-tree visitors (R-M5-32): `Visit` with walk-through defaults (resolve, lint, IDE)
 //! and `VisitExhaustive` with no default bodies (the classifier's own-tree walk, Task 23).
 //!

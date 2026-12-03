@@ -654,3 +654,58 @@ fn mariadb_statistics_show_forms() {
     }
     rejects_in("SHOW TABLE_STATISTICS FROM db", mariadb());
 }
+
+/// MariaDB's `ANALYZE [FORMAT=JSON] statement` runs the statement (Task 26's `docker_m3b_matrix`
+/// ruling: gated exactly like the bare DML): the statement's own node and kind, the `ANALYZE` and
+/// `FORMAT` words a leading `EXPLAIN_OPTIONS`. MySQL's `ANALYZE` is `ANALYZE TABLE` only.
+#[test]
+fn mariadb_analyze_statement() {
+    for (text, kind) in [
+        ("ANALYZE DELETE FROM t WHERE a > 0", S::Delete),
+        ("ANALYZE FORMAT=JSON DELETE FROM t WHERE a > 0", S::Delete),
+        ("ANALYZE UPDATE t SET a = 1 WHERE b = 2", S::Update),
+        ("ANALYZE INSERT INTO t VALUES (1)", S::Insert),
+        ("ANALYZE REPLACE INTO t VALUES (1)", S::Replace),
+        ("ANALYZE SELECT * FROM t WHERE a > 0", S::Select),
+        (
+            "ANALYZE FORMAT = JSON SELECT a FROM t UNION SELECT b FROM u",
+            S::Select,
+        ),
+        ("ANALYZE WITH x AS (SELECT 1) SELECT * FROM x", S::Select),
+    ] {
+        accepts_in(text, mariadb(), kind);
+        accepts_in(text, maria_at(10, 6, 28), kind);
+        rejects_in(text, mysql());
+    }
+    assert_eq!(
+        shape_of(
+            "ANALYZE FORMAT=JSON DELETE FROM t WHERE a > 0",
+            mariadb(),
+            K::DELETE_STMT
+        ),
+        "DELETE_STMT(EXPLAIN_OPTIONS(EXPLAIN_FLAG(ANALYZE) EXPLAIN_FLAG(FORMAT = NAME(JSON))) \
+         DELETE FROM TABLE_REF(QUALIFIED_NAME(NAME_REF(t))) WHERE_CLAUSE(WHERE BIN_EXPR(\
+         COLUMN_REF(QUALIFIED_NAME(NAME_REF(a))) BIN_OP(>) LITERAL(0))))"
+    );
+    // The inner statement is read like the bare one (a multi-table DELETE, a subquery).
+    let r = root(&strict(
+        "ANALYZE DELETE t FROM t JOIN u ON u.a = t.a WHERE t.b IN (SELECT c FROM v)",
+        mariadb(),
+    ));
+    assert!(find(&r, K::DELETE_STMT).is_some() && find(&r, K::SUBQUERY_EXPR).is_some());
+    // `ANALYZE TABLE` stays itself on both products.
+    accepts("ANALYZE TABLE t", S::Analyze);
+    accepts("ANALYZE NO_WRITE_TO_BINLOG TABLE t, u", S::Analyze);
+    // Near misses: another format, no statement, a statement `ANALYZE` does not run, two
+    // `ANALYZE`s, `EXPLAIN ANALYZE` (MySQL's spelling).
+    for text in [
+        "ANALYZE FORMAT=TREE DELETE FROM t",
+        "ANALYZE FORMAT=JSON",
+        "ANALYZE CREATE TABLE t (a INT)",
+        "ANALYZE ANALYZE DELETE FROM t",
+        "ANALYZE DROP TABLE t",
+        "EXPLAIN ANALYZE DELETE FROM t",
+    ] {
+        rejects_in(text, mariadb());
+    }
+}

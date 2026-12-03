@@ -1039,6 +1039,81 @@ fn show_profile_tail(p: &mut Parser<'_>) {
     }
 }
 
+/// ## m5-t16d: the statements MariaDB's `ANALYZE` runs and reports (`explainable_command`).
+const ANALYZE_RUNS: &[StmtKind] = &[
+    StmtKind::Select,
+    StmtKind::Insert,
+    StmtKind::Replace,
+    StmtKind::Update,
+    StmtKind::Delete,
+];
+
+/// ## m5-t16d: at MariaDB's `ANALYZE`, whether `[FORMAT = word] SELECT|WITH|INSERT|REPLACE|UPDATE|
+/// DELETE` follows (the statement form, not `ANALYZE TABLE`).
+fn analyze_runs_a_statement(p: &Parser<'_>) -> bool {
+    let at = if nth_word(p, 1, "FORMAT") && at_op_n(p, 2, "=") {
+        4
+    } else {
+        1
+    };
+    [
+        kw::SELECT,
+        kw::WITH,
+        kw::INSERT,
+        kw::REPLACE,
+        kw::UPDATE,
+        kw::DELETE,
+    ]
+    .iter()
+    .any(|k| p.nth_at_kw(at, *k))
+}
+
+/// ## m5-t16d: MariaDB's `ANALYZE [FORMAT=JSON] statement` (the Knowledge Base's "ANALYZE
+/// Statement": it runs the statement and reports its plan with the real counts; `ANALYZE DELETE
+/// FROM t WHERE a > 0` deletes). The statement is the inner statement's own node and kind, so the
+/// classifier reads it exactly as the bare statement (Task 26's `docker_m3b_matrix` ruling: gated
+/// like the bare DML): `DELETE_STMT { EXPLAIN_OPTIONS { EXPLAIN_FLAG { 'ANALYZE' } EXPLAIN_FLAG {
+/// 'FORMAT' '=' NAME }? } 'DELETE' … }` (`SELECT_STMT`, `INSERT_STMT`, `UPDATE_STMT` alike). Only
+/// `FORMAT=JSON` is read (fail closed); the inner statement is one of [`ANALYZE_RUNS`] (a `WITH`
+/// statement too), parsed by its own row.
+fn analyze_statement_run(p: &mut Parser<'_>) -> StmtKind {
+    let o = p.start();
+    let f = p.start();
+    p.bump(); // ANALYZE
+    f.complete(p, K::EXPLAIN_FLAG);
+    if at_word(p, "FORMAT") {
+        let f = p.start();
+        p.bump();
+        p.bump(); // =
+        if at_word(p, "JSON") {
+            name_node(p, K::NAME, false);
+        } else {
+            p.error(E::UnexpectedToken);
+        }
+        f.complete(p, K::EXPLAIN_FLAG);
+    }
+    o.complete(p, K::EXPLAIN_OPTIONS);
+    let first = p.current_text();
+    let second = if p.nth(1) == K::WORD {
+        p.nth_text(1)
+    } else {
+        ""
+    };
+    let Some(row) = find_row(&STMT_TABLE, first, second) else {
+        p.error(E::UnexpectedToken);
+        p.skip_unknown_statement();
+        return StmtKind::Unknown;
+    };
+    let kind = (row.parse)(p);
+    if !ANALYZE_RUNS.contains(&kind) {
+        if kind != StmtKind::Unknown {
+            p.error(E::UnexpectedToken);
+        }
+        return StmtKind::Unknown;
+    }
+    kind
+}
+
 /// What a `SHOW_FROM` holds.
 enum ShowFromValue {
     Name(usize),
@@ -1823,19 +1898,23 @@ fn histogram(p: &mut Parser<'_>, tables: usize) {
 }
 
 /// The `ANALYZE` row: `ANALYZE_STMT { 'ANALYZE' ('NO_WRITE_TO_BINLOG' | 'LOCAL')? ('TABLE' |
-/// 'TABLES') QUALIFIED_NAME (',' QUALIFIED_NAME)* }`. MySQL's histogram forms and MariaDB's
-/// `ANALYZE stmt` (which runs the statement) and `PERSISTENT FOR …` are not read (fail closed).
+/// 'TABLES') QUALIFIED_NAME (',' QUALIFIED_NAME)* }`. MySQL's histogram forms and `PERSISTENT
+/// FOR …` are not read (fail closed). ## m5-t16d: MariaDB's `ANALYZE [FORMAT=JSON] statement`
+/// is read ([`analyze_statement_run`]).
 pub(crate) fn analyze_statement(p: &mut Parser<'_>) -> StmtKind {
     if oracle_mode_unsupported(p) {
         return StmtKind::Unknown;
+    }
+    if is_mariadb(p) && analyze_runs_a_statement(p) {
+        return analyze_statement_run(p);
     }
     p.bump(); // ANALYZE
     if p.at_kw(kw::NO_WRITE_TO_BINLOG) || p.at_kw(kw::LOCAL) {
         p.bump();
     }
     if !(p.at_kw(kw::TABLE) || p.at_kw(kw::TABLES)) {
-        // ## m5-t35-fr1 (R-M5-88): MariaDB's `ANALYZE stmt` is a statement this grammar does
-        // not read; MySQL has none.
+        // ## m5-t35-fr1 (R-M5-88): a MariaDB `ANALYZE stmt` this grammar does not read (## m5-t16d:
+        // it reads `SELECT`, `WITH`, `INSERT`, `REPLACE`, `UPDATE` and `DELETE`); MySQL has none.
         if is_mariadb(p) {
             p.error(E::NotModelled);
         } else {

@@ -8475,22 +8475,56 @@ this branch's Strict verdicts at each line's version, and rewrote the listings
 (`HACIVAT_DIFFERENTIAL_WRITE=1`). Every verdict that moved is a we-reject → agree-accept move (a
 statement the server read that Strict now accepts); nothing moved the other way; the post-parse
 answers entered `<line>-accepted-on-error.tsv` (1146 missing table, 1054 missing column, 3942
-empty row, 1221 rollup with order). The corpus is unchanged (the split `VALUES ROW()` row keeps
-its first source).
+empty row, 1221 rollup with order). The corpus is unchanged (the split `VALUES ROW()` and
+`ANALYZE SELECT 1` rows keep their first source).
 
 | line | before (`eaa48988`) | after (predicted) | dangerous | unexplained |
 |---|---|---|---|---|
 | mysql80 (8.0.46) | 982 ‰ (1810/1842) | **983 ‰** (1821/1852) | 0 | 0 |
 | mysql84 (8.4.13) | 982 ‰ (1811/1843) | **983 ‰** (1822/1853) | 0 | 0 |
-| mariadb106 (10.6.28) | 984 ‰ (1802/1831) | **984 ‰** (1812/1840) | 0 | 0 |
-| mariadb1011 (10.11.19) | 984 ‰ (1802/1831) | **984 ‰** (1812/1840) | 0 | 0 |
-| mariadb114 (11.4.13) | 984 ‰ (1804/1833) | **984 ‰** (1814/1842) | 0 | 0 |
+| mariadb106 (10.6.28) | 984 ‰ (1802/1831) | **984 ‰** (1813/1841) | 0 | 0 |
+| mariadb1011 (10.11.19) | 984 ‰ (1802/1831) | **984 ‰** (1813/1841) | 0 | 0 |
+| mariadb114 (11.4.13) | 984 ‰ (1804/1833) | **984 ‰** (1815/1843) | 0 | 0 |
 
-The we-reject listings lose 16 rows per MySQL line and 14 per MariaDB line. SQLite (the live
+The we-reject listings lose 16 rows per MySQL line and 17 per MariaDB line (three of them
+MariaDB's `ANALYZE SELECT …`, below). SQLite (the live
 differential, `sqlite_dangerous_bucket_is_empty_and_pinned`): 17 rows left
 `sqlite-we-reject.tsv`, two entered `sqlite-accepted-on-name-error.tsv` (`1 IN t`, `a NOT IN
 main.u`: "sub-select returns 2 columns", a check after the parse), dangerous 0; the rate is
 998 ‰ over 745 (997 ‰ over 740 in `## m5-t20`).
+
+
+### MariaDB's `ANALYZE statement` (the controller's addition: a Task 26 merge blocker)
+
+Task 26's `docker-full` run (CI 47029445392) failed `docker_m3b_matrix::
+explain_analyze_dml_is_rolled_back`: `ANALYZE DELETE FROM t WHERE a > 0` on MariaDB 10.6 under the
+production profile answered `deny`, not `confirm` (the test's fix-round-1 ruling: MariaDB's
+`ANALYZE <dml>` runs its statement and is gated exactly like the bare DML). Our grammar kept the
+form `NotModelled` (`## m5-t35-fr1`), so after the switch it was an own-parser gap.
+
+Now MariaDB's `ANALYZE [FORMAT=JSON] SELECT|WITH|INSERT|REPLACE|UPDATE|DELETE …` (the Knowledge
+Base's "ANALYZE Statement": it runs the statement and reports its plan with real counts) is read
+as **the inner statement's own node and kind**: `DELETE_STMT { EXPLAIN_OPTIONS { EXPLAIN_FLAG {
+'ANALYZE' } EXPLAIN_FLAG { 'FORMAT' '=' NAME }? } 'DELETE' … }` (`SELECT_STMT`, `INSERT_STMT`,
+`UPDATE_STMT` alike; `analyze_statement_run`, the inner statement parsed by its own row). Why not
+an `EXPLAIN_STMT` with an `ANALYZE` flag (`EXPLAIN ANALYZE`'s shape): Task 26's second opinion
+reads `ANALYZE <dml>` as the inner statement's kind (`own.rs` `second_reading`), so an `Explain`
+kind from our side would be a `ParserDisagreement` (a denial), and the ruling wants the bare
+DML's gate; the inner kind with its own effects is that gate. The analyze flag stays in the tree
+(the leading `EXPLAIN_OPTIONS { EXPLAIN_FLAG { ANALYZE } }`) for a classifier that wants to mark it;
+Task 26's walk visits `EXPLAIN_OPTIONS` as structure and reads only an `EXPLAIN_STMT`'s flag, so
+the report is the bare statement's. Only `FORMAT=JSON` is read (fail closed); MySQL's `ANALYZE`
+stays `ANALYZE TABLE` (the statement form is `UnsupportedFeature` there); `ANALYZE TABLE` is
+unchanged on both. `core.ungram` (named exception): `SelectStmt`, `InsertStmt`, `UpdateStmt`,
+`DeleteStmt` start with an optional `ExplainOptions` (accessor `explain_options()`); the MySQL
+`ANALYZE` row lists the five statement kinds beside `Analyze`. Pinned by `t16d.rs`
+(`mariadb_analyze_statement`: kinds, the tree, `ANALYZE TABLE`, the near misses) and the
+dispatch table's example list (`grammar/mod.rs`); `sql-ide/tests/diagnostics.rs`
+(`vendor_statements_we_do_not_read_are_notes_never_errors`, named exception: `ANALYZE SELECT 1`
+is read now, MariaDB 11.4's `ANALYZE TABLE t PERSISTENT FOR ALL` stands in). Corpus: `stmt_probes.txt`'s `gap mariadb
+ANALYZE SELECT 1` is `ok mariadb` (with `err mysql` beside it); it and `gaps_t16.sql`'s `ANALYZE
+SELECT * FROM t` and `ANALYZE FORMAT=JSON SELECT * FROM t` (1146 after the parse) left the three
+MariaDB we-reject listings (counted in the rates above).
 
 ### The trial merge with Task 26 (R-M5-94)
 

@@ -421,7 +421,8 @@ ok	both	ANALYZE NO_WRITE_TO_BINLOG TABLE t, db.u
 ok	both	ANALYZE LOCAL TABLE t
 err	both	ANALYZE TABLE
 ok	mysql	ANALYZE TABLE t UPDATE HISTOGRAM ON a WITH 10 BUCKETS
-gap	mariadb	ANALYZE SELECT 1
+ok	mariadb	ANALYZE SELECT 1
+err	mysql	ANALYZE SELECT 1
 # ---- admin heads (kind only)
 ok	both	KILL 5
 ok	both	KILL QUERY 5

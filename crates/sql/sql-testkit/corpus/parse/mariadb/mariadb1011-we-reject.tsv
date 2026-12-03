@@ -45,7 +45,6 @@ probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [supported]	CREATE PROCED
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [supported]	CREATE USER u IDENTIFIED VIA ed25519 OR unix_socket
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [supported]	GRANT SELECT ON db.* TO u REQUIRE SSL
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	ALTER ONLINE TABLE t ADD b INT
-probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	ANALYZE SELECT 1
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	EXPLAIN EXTENDED SELECT 1
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	EXPLAIN FOR CONNECTION 1
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	OK [unsupported]	GRANT PROXY ON u TO v
@@ -109,8 +108,6 @@ sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	CREATE TABLE hv_t20
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	CREATE TABLE hv_t20_g (a TEXT, FULLTEXT ft (a))
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [supported]	CREATE TABLE hv_t20_g (a VARCHAR(10) COLLATE 'utf8mb4_bin')
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1142 [unsupported]	LOAD XML INFILE '/tmp/x' INTO TABLE t ROWS IDENTIFIED BY '<row>'
-sql-testkit/corpus/parse/mysql/gaps_t16.sql	1146 [unsupported]	ANALYZE FORMAT=JSON SELECT * FROM t
-sql-testkit/corpus/parse/mysql/gaps_t16.sql	1146 [unsupported]	ANALYZE SELECT * FROM t
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	1959 [unsupported]	SET ROLE hv_t20_r
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [supported]	ALTER TABLE t ADD COLUMN (c INT, d INT)
 sql-testkit/corpus/parse/mysql/gaps_t16.sql	OK [supported]	ALTER TABLE t ADD PARTITION (PARTITION p3 VALUES LESS THAN (30))
