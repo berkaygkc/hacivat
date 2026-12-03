@@ -1107,6 +1107,11 @@ fn submit(
     source_titles.retain(|id, _| live.contains(id));
 }
 
+// ## m5-t41-fr1 (I4)
+/// How long Run waits, after the classification, for the units' source titles
+/// (`results::titles`) before it sends without them.
+pub const TITLE_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
 // ## m5-t41
 /// The title console `console`'s result tab of unit `unit` takes from its source table
 /// (`results::titles`), while the tab keeps its unit; `None`: none.
@@ -2039,7 +2044,16 @@ fn pipeline(job: Job, cx: &mut App) -> hacivat_ui_core::gpui_surface::Task<()> {
     let titles = crate::results::titles::source_titles(texts.clone(), ctx.dialect);
     let pool = cx.update(classifier);
     let reports: Vec<hacivat_exec::SafetyReport> = match pool.classify_units(texts, ctx).await { Ok(r) => r, Err(never) => match never {} };
-    let titles = titles.await;
+    // ## m5-t41-fr1 (I4): the titles get at most `TITLE_WAIT` once the classification is in;
+    // a later answer is dropped and the tabs keep `Result N` (Run is never held by a title).
+    let titles = {
+        let timer = cx.background_executor().timer(TITLE_WAIT);
+        futures::pin_mut!(titles);
+        match futures::future::select(titles, timer).await {
+            futures::future::Either::Left((titles, _)) => titles,
+            futures::future::Either::Right(_) => vec![None; prepared.len()],
+        }
+    };
 
     // 3. The gate, with the connection as it is now.
     let (conn, suppressed) = cx.update(|cx: &mut App| {

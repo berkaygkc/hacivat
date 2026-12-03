@@ -5995,3 +5995,7 @@ hv-status-catalog-loading-tip = Tamamlama, katalog yüklenince oradaki adları �
 hv-status-catalog-failed = Katalog yüklenmedi
 # Review: PO
 hv-status-catalog-failed-tip = Katalog yüklenemedi; tamamlama ondan ad önermez.
+
+## m5-t41-fr1
+# Review: PO
+hv-status-wrap-preview = Salt okunur önizlemede satır sarma kapalıdır.

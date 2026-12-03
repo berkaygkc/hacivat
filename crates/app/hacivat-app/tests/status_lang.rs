@@ -259,3 +259,267 @@ fn language_segments_sit_before_the_cursor(cx: &mut TestAppContext) {
     assert!(mode < wrap && wrap < lncol, "{mode:?} {wrap:?} {lncol:?}");
     stop_core_runtime_test(cx);
 }
+
+// ---- ## m5-t41-fr1 -----------------------------------------------------------------------
+
+/// A live catalog of `dbms` that has published nothing yet, and its publisher.
+fn unpublished_catalog() -> (
+    std::sync::Arc<hacivat_meta::Catalog>,
+    hacivat_meta::Publisher,
+) {
+    use hacivat_meta::name::{DialectId, IdentCtx};
+    let catalog = std::sync::Arc::new(hacivat_meta::Catalog::new(std::sync::Arc::new(
+        hacivat_meta::ServerFacts::new(
+            hacivat_proto::DbmsKind::Postgres,
+            IdentCtx::new(DialectId::Postgres),
+        ),
+    )));
+    let publisher = catalog.publisher().expect("the writer");
+    (catalog, publisher)
+}
+
+/// Binds `doc` of `service` to `catalog` (live, no hooks, no search path).
+fn bind_live(c: &Console, catalog: &std::sync::Arc<hacivat_meta::Catalog>) {
+    let service = c.service();
+    let doc = c.doc();
+    let binding = hacivat_sql_editor::ConnectionBinding {
+        profile: std::sync::Arc::from("orders-dev"),
+        source: hacivat_sql_editor::CatalogSource::Live {
+            catalog: catalog.clone(),
+            hooks: None,
+            search_path: None,
+        },
+        session: None,
+    };
+    c.vcx
+        .cx
+        .update(|cx| service.set_connection(doc, Some(binding), cx));
+}
+
+/// Lets the bridge (its own thread) and the watcher (GPUI's clock) look, until `done`.
+fn wait_with_clock(c: &Console, what: &str, mut done: impl FnMut(&Console) -> bool) {
+    c.vcx.executor().allow_parking();
+    poll_until(what, || {
+        c.vcx.executor().advance_clock(Duration::from_millis(50));
+        c.vcx.run_until_parked();
+        redraw_full(c.vcx);
+        done(c)
+    });
+}
+
+fn catalog_text(c: &Console) -> Option<String> {
+    text_of(c.vcx, "editor-segment-catalog-label")
+}
+
+/// I2: the catalog cell shows while the bound catalog loads and leaves when it publishes, with
+/// no editor event between (the service says so, not the typing).
+#[gpui::test]
+fn the_catalog_cell_follows_the_catalog_without_an_editor_event(cx: &mut TestAppContext) {
+    let c = console(cx, "SELECT 1");
+    let version = c.vcx.cx.read(|cx| c.editor.read(cx).snapshot().version);
+    let (catalog, publisher) = unpublished_catalog();
+    bind_live(&c, &catalog);
+    wait_with_clock(&c, "the catalog cell", |c| {
+        catalog_text(c).as_deref() == Some("Loading catalog…")
+    });
+    publisher
+        .publish(vec![hacivat_meta::CatalogChange::SetState(
+            hacivat_meta::snapshot::ContainerKey::schema_list(None),
+            hacivat_meta::LoadState::Loaded {
+                level: hacivat_meta::Level::Names,
+                at: std::time::SystemTime::UNIX_EPOCH,
+                watermark: hacivat_meta::Watermark::None,
+                stale: false,
+            },
+        )])
+        .expect("published");
+    wait_with_clock(&c, "the catalog cell to leave", |c| {
+        catalog_text(c).is_none()
+    });
+    assert_eq!(
+        c.vcx.cx.read(|cx| c.editor.read(cx).snapshot().version),
+        version,
+        "nothing was typed"
+    );
+    stop_core_runtime_test(cx);
+}
+
+/// I2: a Settings change of the consoles' default mode moves the bar of a console that has not
+/// chosen one (the console host's AppState observer calls `set_resolve_defaults`), with nothing
+/// typed.
+#[gpui::test]
+fn a_settings_mode_change_updates_the_bar(cx: &mut TestAppContext) {
+    let c = fixture_console(cx, "en", "SELECT 1");
+    assert_eq!(c.mode_text().as_deref(), Some("Playground"));
+    c.vcx.cx.update(|cx| {
+        hacivat_app::shell::update_settings(cx, |s| {
+            s.editor.resolve_mode.console = hacivat_settings::ResolveModeSetting::Script;
+        });
+    });
+    c.vcx.run_until_parked();
+    assert_eq!(c.mode_text().as_deref(), Some("Script"));
+    assert_eq!(c.mode(), ResolveMode::Script);
+    stop_core_runtime_test(cx);
+}
+
+/// A console over a 5 MB text, in reduced mode (T1), focused; the status bar follows it.
+fn reduced_console(cx: &mut TestAppContext, lang: &str) -> Console {
+    let line = "SELECT 'İzmir', 1234567;\n";
+    fixture_console(cx, lang, &line.repeat((5 << 20) / line.len() + 1))
+}
+
+/// A console the console host opened itself (its editor, its service and the host's
+/// observers) over `text`, of a connected profile, focused; the status bar follows it.
+fn fixture_console(cx: &mut TestAppContext, lang: &str, text: &str) -> Console {
+    let vcx = shell_with_fake(
+        cx,
+        lang,
+        hacivat_driver::fake::FakeDriver::new(hacivat_proto::DbmsKind::Postgres),
+    );
+    in_window(vcx, |window, _| window.activate_window());
+    add_profile(vcx, test_profile("orders-stg", None, "10.0.4.13"));
+    with_ws(vcx, |ws, window, cx| {
+        ws.open_registered_tab("settings", window, cx)
+    });
+    connect(vcx, "orders-stg");
+    wait_until(vcx, "the connect", |vcx| {
+        matches!(
+            live(vcx, "orders-stg"),
+            hacivat_session::LiveState::Connected(_)
+        )
+    });
+    let id = profile_id(vcx, "orders-stg");
+    let tab = in_window(vcx, |window, cx| {
+        hacivat_app::console::view::fixtures::open(id, text, window, cx)
+    })
+    .expect("a console tab");
+    wait_until(vcx, "the fixture console", |vcx| {
+        vcx.cx.read(|cx| Consoles::by_tab(cx, tab)).is_some()
+    });
+    let console = vcx
+        .cx
+        .read(|cx| Consoles::by_tab(cx, tab))
+        .expect("console");
+    let editor = vcx
+        .cx
+        .read(|cx| Consoles::get(cx, console).and_then(|s| s.editor.clone()))
+        .expect("an editor");
+    in_window(vcx, |window, cx| {
+        let handle = gpui::Focusable::focus_handle(editor.read(cx), cx);
+        window.focus(&handle, cx);
+    });
+    redraw_full(vcx);
+    Console {
+        vcx,
+        id: console,
+        editor,
+    }
+}
+
+/// In reduced mode the Reduced cell says so and Wrap is disabled: it reads "Wrap: Off" and a
+/// click turns nothing on.
+#[gpui::test]
+fn wrap_is_disabled_and_reduced_shows_in_reduced_mode(cx: &mut TestAppContext) {
+    let c = reduced_console(cx, "en");
+    wait_until(c.vcx, "the reduced cell", |vcx| {
+        text_of(vcx, "editor-segment-reduced").is_some()
+    });
+    assert_eq!(
+        text_of(c.vcx, "editor-segment-reduced").as_deref(),
+        Some("Reduced mode")
+    );
+    assert_eq!(c.wrap_text().as_deref(), Some("Wrap: Off"));
+    click(c.vcx, "status-cell-wrap");
+    assert_eq!(
+        c.vcx.cx.read(|cx| c.editor.read(cx).soft_wrap()),
+        SoftWrap::Off,
+        "a disabled Wrap turns nothing on"
+    );
+    assert_eq!(c.wrap_text().as_deref(), Some("Wrap: Off"));
+    stop_core_runtime_test(cx);
+}
+
+/// 960 x 600 with every segment shown (a loading catalog, Reduced mode, the mode, Wrap, the
+/// cursor): the catalog, Reduced and Ln/Col stay; nothing in the bar is cut; whatever gives way
+/// leaves whole.
+#[gpui::test]
+fn at_960_every_language_segment_fits_or_leaves_whole(cx: &mut TestAppContext) {
+    for lang in ["en", "tr"] {
+        let c = reduced_console(cx, lang);
+        let (catalog, _publisher) = unpublished_catalog();
+        bind_live(&c, &catalog);
+        wait_with_clock(&c, "the catalog cell", |c| catalog_text(c).is_some());
+        c.vcx
+            .simulate_resize(gpui::size(gpui::px(960.0), gpui::px(600.0)));
+        redraw_full(c.vcx);
+        for id in [
+            "editor-segment-catalog-label",
+            "editor-segment-reduced",
+            "editor-segment-lncol",
+        ] {
+            let drawn = registry_frame(c.vcx)
+                .into_iter()
+                .find(|r| r.path.ends_with(&format!("#{id}")))
+                .unwrap_or_else(|| panic!("{lang}: `{id}` is drawn"));
+            assert!(
+                drawn.visible && !drawn.truncated && !drawn.clipped,
+                "{lang}: `{id}` is cut: {drawn:?}"
+            );
+        }
+        for r in registry_frame(c.vcx)
+            .iter()
+            .filter(|r| r.path.contains("hacivat-app/src/console/status.rs:"))
+        {
+            assert!(
+                !r.truncated && !r.clipped,
+                "{lang}: {} is cut ({})",
+                r.text,
+                r.path
+            );
+        }
+        close_all_windows(c.vcx);
+    }
+    stop_core_runtime_test(cx);
+}
+
+// ## m5-t41-fr1: the reviewer's 960 probe, as a test.
+/// At 960 x 600 a selection count gives way before the mode (the mode's rank is below the
+/// selected count's and the carets'), in English and Turkish.
+#[gpui::test]
+fn at_960_a_selection_count_never_hides_the_mode(cx: &mut TestAppContext) {
+    for lang in ["en", "tr"] {
+        let vcx: &'static mut VisualTestContext = shell_with_connections(cx, lang);
+        in_window(vcx, |window, _| window.activate_window());
+        let p = test_profile("orders-dev", None, "10.0.0.5");
+        let profile = add_profile(vcx, p.clone());
+        let (session, _fake) = test_session(vcx, p);
+        let id = register_test_console(vcx, profile, session);
+        enable_registry(vcx);
+        let editor = vcx.cx.read(|cx| {
+            Consoles::get(cx, id)
+                .and_then(|s| s.editor.clone())
+                .expect("the console has an editor")
+        });
+        let text = "SELECT a, b, c FROM orders WHERE id = 1";
+        in_window(vcx, |window, cx| {
+            editor.update(cx, |v, cx| {
+                v.set_text(text, cx);
+                v.select_range(0..text.len(), cx);
+            });
+            let handle = gpui::Focusable::focus_handle(editor.read(cx), cx);
+            window.focus(&handle, cx);
+        });
+        for w in [960.0, 1024.0, 1100.0, 1200.0] {
+            vcx.simulate_resize(gpui::size(gpui::px(w), gpui::px(600.0)));
+            redraw_full(vcx);
+            let mode = vcx.debug_bounds("status-cell-mode").is_some();
+            let selected = vcx.debug_bounds("status-cell-selected").is_some();
+            assert!(
+                mode || !selected,
+                "{lang} {w}: the selected count stayed while the mode gave way"
+            );
+        }
+        close_all_windows(vcx);
+    }
+    stop_core_runtime_test(cx);
+}

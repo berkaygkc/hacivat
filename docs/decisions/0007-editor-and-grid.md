@@ -3641,3 +3641,55 @@ its header tooltip names it (M3c's `hv-grid-sort-*` texts). Otherwise M3's code 
   test.
 - Named exceptions: `tests/seams_m5.rs` (`console.toggle_resolve_mode` filled: 4 stubs left);
   the existing tests whose status bar or titles changed (listed in the task report).
+
+## m5-t41-fr1 — review fix round 1 (supersedes the m5-t41 points named below)
+
+(Strict review of `f1abd673`: REQUEST CHANGES. The reviewer's probes are tests now:
+`result_titles.rs`, `sort_collation.rs`, `status_lang.rs`. The engine side is ADR 0010
+`## m5-t41-fr1`.)
+
+- **I1, a table name never reaches the tab strip as it is.** A quoted name with a line feed
+  panicked GPUI's `shape_line` in a debug build, and a right-to-left override reordered the
+  strip. A source title now goes through `hacivat_exec::data_title` (the M3b comment titles'
+  cleaner, made public: hostile characters and white-space runs one space, cut after
+  `TITLE_MAX_GRAPHEMES`), and a name the cleaner would change is no title: the tab keeps
+  `Result N`. Tests: `a_name_the_cleaner_would_change_gives_no_title` (line feed, RLO, ESC,
+  tab, a 5,000-character name), `a_hostile_table_name_never_reaches_the_tab_strip` (the
+  reviewer's real-pipeline probe), `data_titles_clean_hostile_text_and_keep_the_rest`
+  (`hacivat-exec`).
+- **I2, the language parts follow the service, never the typing** (supersedes `## m5-t41`'s
+  "When the parts are read"). The segment registers `SqlLanguageService::on_status` and reads
+  the parts when the service says they may have changed: a mode, Settings default, tier or
+  binding change (`reconfigure`), the bound catalog going from loading to read or failed (the
+  binding's watcher), a diagnostics pass finding the file large or not. An editor event no
+  longer reads them. Tests: `the_catalog_cell_follows_the_catalog_without_an_editor_event`,
+  `a_settings_mode_change_updates_the_bar`.
+- **The mode's give-way rank is 45** (supersedes `## m5-t41`'s 47): it ties with the carets,
+  which come later in the row and so leave first, so a selection count or the carets never stay
+  while the mode leaves (the reviewer's 960 probe:
+  `at_960_a_selection_count_never_hides_the_mode`), and it still leaves before "Mixed line
+  endings" (44), which the shots `eol-mixed-*-en-XA-960x600` keep. The review asked for 43;
+  43 is below the line endings button's 44, so the mode would stay while that button left,
+  the failure `## m5-t41` fixed.
+- **The read-only preview's Wrap** says its own reason ("Soft wrap is off in the read-only
+  preview.", `hv-status-wrap-preview`), not reduced mode's.
+- **View > Soft wrap's check follows the followed console:** the menus are rebuilt when the
+  focused editor or the active tab changes (`connections::status::install`), as when wrap is
+  toggled.
+- **Titles:** a quoted part keeps its quotes, in the dialect's quoting (`"a.b"` is one name,
+  `a.b` two parts; MySQL/MariaDB backticks). Ruling: a CTE is titled by the single table under
+  it (`## m5-t41` said a CTE kept `Result N`; it never did); a UNION of one table, a scalar
+  subquery over the same table and `TABLE orders` are titled by it too (so would `COPY orders
+  TO STDOUT` be, but Run refuses it before any tab opens). Pinned by
+  `ctes_unions_subqueries_and_table_follow_the_one_table_rule`.
+- **Run never waits on a title** (I4): `orchestrator::TITLE_WAIT`, 50 ms after the
+  classification; then the tab is `Result N`. Test: `a_saturated_parse_pool_never_delays_run`.
+- **Tests added for the cells:** `wrap_is_disabled_and_reduced_shows_in_reduced_mode`,
+  `at_960_every_language_segment_fits_or_leaves_whole` (a loading catalog, Reduced mode, the
+  mode, Wrap and the cursor at 960 × 600 in English and Turkish).
+- **Carries.**
+  - **Task 44:** View > Soft wrap is enabled in reduced mode (its enabled state is the editor
+    command's, `hacivat-ui-editor`; running it there says "not available"): disable it there,
+    with the reason.
+  - **Task 43:** the local sort by an ICU collation is about 24× the code-point sort (the
+    reviewer's 100k-row probe): precompute sort keys.

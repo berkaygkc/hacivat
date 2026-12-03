@@ -63,9 +63,31 @@ fn is_hostile(c: char) -> bool {
         )
 }
 
+// ## m5-t41-fr1 (I1)
+/// `text` (data from a statement: a table name) as a tab title, cleaned as a comment title is
+/// ([`comment_title`]: hostile characters and runs of white space one space, trimmed, cut after
+/// [`TITLE_MAX_GRAPHEMES`] graphemes with `…`); `None` when nothing is left. A caller that must
+/// show the text exactly compares the answer with `text` (a changed title is not the name).
+pub fn data_title(text: &str) -> Option<Arc<str>> {
+    let line = cleaned(text);
+    if line.is_empty() {
+        return None;
+    }
+    Some(match grapheme_cut(&line, TITLE_MAX_GRAPHEMES) {
+        Some(at) => format!("{}…", line[..at].trim_end()).into(),
+        None => line.into(),
+    })
+}
+
 /// One line of a comment as a title: every hostile character and every run of white space
 /// one space, a block comment's leading `*` gone, trimmed.
 fn sanitized(line: &str) -> String {
+    cleaned(line).trim_start_matches('*').trim().to_string()
+}
+
+// ## m5-t41-fr1 (I1): shared by comment titles and data titles.
+/// `line` with every hostile character and every run of white space one space, trimmed.
+fn cleaned(line: &str) -> String {
     let mut out = String::with_capacity(line.len().min(4 << 10));
     let mut space = true;
     for c in line.chars() {
@@ -79,8 +101,7 @@ fn sanitized(line: &str) -> String {
             space = false;
         }
     }
-    let t = out.trim().trim_start_matches('*').trim();
-    t.to_string()
+    out.trim().to_string()
 }
 
 /// The last comment of `text` (a run of comments and white space).
@@ -279,5 +300,30 @@ mod tests {
         ] {
             assert_eq!(comment_title(c).as_deref(), t, "{c:?}");
         }
+    }
+
+    // ## m5-t41-fr1 (I1)
+    #[test]
+    fn data_titles_clean_hostile_text_and_keep_the_rest() {
+        assert_eq!(data_title("orders").as_deref(), Some("orders"));
+        assert_eq!(
+            data_title("Şehir Kodları").as_deref(),
+            Some("Şehir Kodları")
+        );
+        // A leading `*` is data here, not a block comment's.
+        assert_eq!(data_title("*x").as_deref(), Some("*x"));
+        for (raw, want) in [
+            ("a\nb", "a b"),
+            ("x\u{202E}gpj", "x gpj"),
+            ("esc\u{1b}[31m", "esc [31m"),
+            ("a\tb", "a b"),
+            ("  ", ""),
+        ] {
+            assert_eq!(data_title(raw).as_deref().unwrap_or(""), want, "{raw:?}");
+        }
+        let long = "x".repeat(5_000);
+        let cut = data_title(&long).expect("a title");
+        assert_eq!(cut.chars().count(), TITLE_MAX_GRAPHEMES + 1);
+        assert!(cut.ends_with('…'));
     }
 }

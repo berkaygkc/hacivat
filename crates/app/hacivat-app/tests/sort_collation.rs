@@ -165,7 +165,10 @@ struct Tile {
 
 fn tile(cx: &mut TestAppContext) -> Tile {
     let vcx = shell_with_connections(cx, "en");
-    let profile = add_profile(vcx, test_profile("cities-dev", None, "10.0.0.5"));
+    // ## m5-t41-fr1 (I3): the session's database (PostgreSQL OIDs are per database).
+    let mut p = test_profile("cities-dev", None, "10.0.0.5");
+    p.database = Some("app".to_string());
+    let profile = add_profile(vcx, p);
     let ws = workspace(vcx);
     let (console, results) = in_window(vcx, |window, cx| {
         let tab = ws
@@ -335,18 +338,24 @@ fn the_catalog_collation_follows_the_origin() {
     let pg = pg_catalog(Some("tr-x-icu"));
     let col = |origin| text_column("city", pg_text(), Some(origin));
     assert_eq!(
-        sort::catalog_collation(&col(pg_origin()), &pg).as_deref(),
+        sort::catalog_collation(&col(pg_origin()), &pg, Some("app")).as_deref(),
         Some("tr-x-icu")
     );
+    // ## m5-t41-fr1 (I3): no known database, no answer.
+    assert_eq!(sort::catalog_collation(&col(pg_origin()), &pg, None), None);
     // Attribute 1 (`id`) declares none; attribute 0 and a negative one are system columns.
     for attnum in [1, 0, -1] {
         let origin = OriginHint::Pg {
             table_oid: CITIES_OID,
             attnum,
         };
-        assert_eq!(sort::catalog_collation(&col(origin), &pg), None, "{attnum}");
+        assert_eq!(
+            sort::catalog_collation(&col(origin), &pg, Some("app")),
+            None,
+            "{attnum}"
+        );
     }
-    // The same OID in two databases: which one is not known.
+    // ## m5-t41-fr1 (I3): the same OID in two databases: the session's database decides.
     let twice = catalog(
         DbmsKind::Postgres,
         vec![
@@ -364,7 +373,14 @@ fn the_catalog_collation_follows_the_origin() {
             ),
         ],
     );
-    assert_eq!(sort::catalog_collation(&col(pg_origin()), &twice), None);
+    assert_eq!(
+        sort::catalog_collation(&col(pg_origin()), &twice, Some("app")).as_deref(),
+        Some("tr-x-icu")
+    );
+    assert_eq!(
+        sort::catalog_collation(&col(pg_origin()), &twice, Some("other")).as_deref(),
+        Some("C")
+    );
 
     let mysql = catalog(
         DbmsKind::MySql,
@@ -387,7 +403,7 @@ fn the_catalog_collation_follows_the_origin() {
         )
     };
     assert_eq!(
-        sort::catalog_collation(&my("shop", "cities", "city"), &mysql).as_deref(),
+        sort::catalog_collation(&my("shop", "cities", "city"), &mysql, None).as_deref(),
         Some("utf8mb4_tr_0900_ai_ci")
     );
     for (s, t, c) in [
@@ -397,7 +413,7 @@ fn the_catalog_collation_follows_the_origin() {
         ("", "", ""),
     ] {
         assert_eq!(
-            sort::catalog_collation(&my(s, t, c), &mysql),
+            sort::catalog_collation(&my(s, t, c), &mysql, None),
             None,
             "{s}.{t}.{c}"
         );
@@ -412,6 +428,7 @@ fn the_catalog_collation_follows_the_origin() {
         &SortSpec::by(ColId(0), false),
         DbmsKind::MySql,
         Some(&mysql),
+        None,
     );
     assert_eq!(
         keys[0].collation(),
@@ -442,7 +459,102 @@ fn the_catalog_collation_follows_the_origin() {
         }),
     );
     assert_eq!(
-        sort::catalog_collation(&lite, &sqlite).as_deref(),
+        sort::catalog_collation(&lite, &sqlite, None).as_deref(),
         Some("NOCASE")
     );
+}
+
+// ## m5-t41-fr1 (I3): the reviewer's probe, as a test.
+/// The catalog holds database `app` only (the explorer loaded it); the console's session is on
+/// `analytics`, whose table with the same OID is not loaded: `app`'s collation is never used
+/// for `analytics`' column.
+#[test]
+fn a_pg_oid_is_never_matched_outside_the_console_database() {
+    let col = text_column("city", NativeType::Unknown, Some(pg_origin()));
+    let pg = pg_catalog(Some("tr-x-icu"));
+    assert_eq!(sort::catalog_collation(&col, &pg, Some("analytics")), None);
+    assert_eq!(
+        sort::catalog_collation(&col, &pg, Some("app")).as_deref(),
+        Some("tr-x-icu")
+    );
+}
+
+// ## m5-t41-fr1 (minor): only the sorted columns are looked up.
+/// A key's collation comes from the catalog; a column not sorted is never looked up (its
+/// lookup would answer, so the keys of a sort by another column carry only that one).
+#[test]
+fn only_the_sorted_columns_are_looked_up() {
+    let pg = pg_catalog(Some("tr-x-icu"));
+    let schema = Arc::new(ResultSchema {
+        columns: Arc::from([
+            text_column("note", pg_text(), None),
+            text_column("city", pg_text(), Some(pg_origin())),
+        ]),
+    });
+    let rows = CITIES
+        .iter()
+        .map(|c| vec![Value::Text("n".into()), Value::Text((*c).into())])
+        .collect();
+    let snapshot = ResultStore::from_rows(schema, rows, Completeness::Complete).snapshot();
+    let by_note = sort::job_keys_in(
+        &snapshot,
+        &SortSpec::by(ColId(0), false),
+        DbmsKind::Postgres,
+        Some(&pg),
+        Some("app"),
+    );
+    assert_eq!(by_note.len(), 1);
+    assert_eq!(by_note[0].collation(), &CollationUse::Unknown);
+    let by_city = sort::job_keys_in(
+        &snapshot,
+        &SortSpec::by(ColId(1), false),
+        DbmsKind::Postgres,
+        Some(&pg),
+        Some("app"),
+    );
+    assert_eq!(
+        by_city[0].collation(),
+        &CollationUse::Mapped {
+            name: Arc::from("tr-x-icu")
+        }
+    );
+}
+
+// ## m5-t41-fr1: the reviewer's sort probe, as a test (its timing is Task 43's, a carry).
+/// Equal keys keep model order under an ICU collation.
+#[test]
+fn an_icu_sort_is_stable_on_equal_keys() {
+    let mysql = catalog(
+        DbmsKind::MySql,
+        vec![ns_schema(
+            DbmsKind::MySql,
+            &["shop"],
+            false,
+            vec![cities(None, Some("utf8mb4_tr_0900_ai_ci"))],
+        )],
+    );
+    let schema = Arc::new(ResultSchema {
+        columns: Arc::from([text_column(
+            "city",
+            NativeType::Unknown,
+            Some(OriginHint::MySql {
+                schema: "shop".into(),
+                table: "cities".into(),
+                column: "city".into(),
+            }),
+        )]),
+    });
+    let rows: Vec<Vec<Value>> = (0..1000u32)
+        .map(|_| vec![Value::Text("İ".into())])
+        .collect();
+    let snapshot = ResultStore::from_rows(schema, rows, Completeness::Complete).snapshot();
+    let keys = sort::job_keys_in(
+        &snapshot,
+        &SortSpec::by(ColId(0), false),
+        DbmsKind::MySql,
+        Some(&mysql),
+        None,
+    );
+    let order = sort::sort_rows(&snapshot, &keys, &|| false).expect("not cancelled");
+    assert!(order.iter().enumerate().all(|(i, m)| *m as usize == i));
 }

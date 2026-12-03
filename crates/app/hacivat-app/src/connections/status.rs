@@ -470,12 +470,16 @@ pub fn install(cx: &mut App) {
     cx.observe_global::<FocusedEditor>(|cx| {
         note_focus(cx);
         cx.refresh_windows();
+        // ## m5-t41-fr1: View > Soft wrap's check follows the followed console.
+        cx.defer(crate::menus::rebuild);
     })
     .detach();
     // ## fix round 1 (C1): a tab switch moves no focus; the active tab is what the user sees.
     cx.observe_global::<ActiveTab>(|cx| {
         note_active(cx);
         cx.refresh_windows();
+        // ## m5-t41-fr1: View > Soft wrap's check follows the followed console.
+        cx.defer(crate::menus::rebuild);
     })
     .detach();
     cx.observe_global::<Consoles>(watch_sessions).detach();
@@ -682,14 +686,15 @@ fn give_editor(part: crate::console::status::SegmentPart) -> Give {
     match part {
         SegmentPart::Reduced => Yield::Never,
         // ## m5-t41 (design/m5-language surface 5): the catalog never gives way; Wrap gives way
-        // right after the engine version, the mode after the encryption and before the
-        // editor's counts, "Mixed line endings" and the path (deviation: the design keeps it
+        // right after the engine version; the mode (## m5-t41-fr1: 45, tied with the carets,
+        // which come later in the row and so leave first) after the selected count and the
+        // carets, before "Mixed line endings" (44) and the path (deviation: the design keeps it
         // always; the M2b ruling keeps the connection's path at the minimum window,
         // `the_capsule_degrades_to_fit_the_minimum_window`, and the line endings button is an
         // action the mode's cell must not push off, shots `eol-mixed-*-XA-960x600`).
         SegmentPart::Catalog => Yield::Never,
         SegmentPart::Wrap => Yield::Whole(55),
-        SegmentPart::Mode => Yield::Whole(47),
+        SegmentPart::Mode => Yield::Whole(45),
         SegmentPart::Selected => Yield::Whole(46),
         SegmentPart::Carets => Yield::Whole(45),
         SegmentPart::LineEndings => Yield::Whole(44),

@@ -15,7 +15,7 @@ use std::time::Duration;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use hacivat_app::console::{ConsoleId, Consoles};
 use hacivat_app::exec_ui::context::SqlContext;
-use hacivat_app::results::titles::single_read_relation;
+use hacivat_app::results::titles::single_read_relation_in;
 use hacivat_driver::ExecSummary;
 use hacivat_driver::fake::{FakeDriver, FakeExec, FakeQuery, FakeResultSet, FakeRows};
 use hacivat_proto::{DbmsKind, EnvTag};
@@ -206,15 +206,16 @@ fn title_of(text: &str, dialect: DialectId) -> Option<String> {
         host.pool(),
     )
     .expect("the facade answers");
-    single_read_relation(&touched).map(|t| t.to_string())
+    single_read_relation_in(&touched, dialect).map(|t| t.to_string())
 }
 
 /// The rule on Task 22's touched objects: one statement whose reads all name one relation, as
-/// written (qualified, quotes undone, never re-cased); nothing else.
+/// written (qualified, never re-cased; ## m5-t41-fr1: a quoted part keeps its quotes, in the
+/// dialect's quoting); nothing else.
 #[test]
 fn only_one_read_relation_titles() {
     use DialectId::{MySql, Postgres};
-    let cases: [(&str, DialectId, Option<&str>); 14] = [
+    let cases: [(&str, DialectId, Option<&str>); 15] = [
         ("SELECT * FROM orders", Postgres, Some("orders")),
         (
             "SELECT id FROM sales.orders o WHERE o.id > 1",
@@ -224,9 +225,12 @@ fn only_one_read_relation_titles() {
         (
             "SELECT * FROM \"Şehir Kodları\"",
             Postgres,
-            Some("Şehir Kodları"),
+            Some("\"Şehir Kodları\""),
         ),
-        ("SELECT * FROM `İşlem`", MySql, Some("İşlem")),
+        ("SELECT * FROM `İşlem`", MySql, Some("`İşlem`")),
+        // ## m5-t41-fr1: `"a.b"` is one name, `a.b` two parts: the quotes tell them apart.
+        ("SELECT * FROM \"a.b\"", Postgres, Some("\"a.b\"")),
+        ("SELECT * FROM a.b", Postgres, Some("a.b")),
         (
             "SELECT a.x FROM orders a, orders b",
             Postgres,
@@ -248,9 +252,162 @@ fn only_one_read_relation_titles() {
         ("UPDATE orders SET paid = true RETURNING id", Postgres, None),
         ("DELETE FROM orders RETURNING *", Postgres, None),
         ("EXPLAIN SELECT * FROM orders", Postgres, None),
-        ("SELECT * FROM orders; SELECT * FROM orders", Postgres, None),
     ];
     for (text, dialect, want) in cases {
         assert_eq!(title_of(text, dialect).as_deref(), want, "{text}");
     }
+    assert_eq!(
+        title_of("SELECT * FROM orders; SELECT * FROM orders", Postgres),
+        None
+    );
+}
+
+// ## m5-t41-fr1 (I1): the reviewer's probes, as tests.
+/// A name the title cleaner would change gives no title (the tab keeps `Result N`): a line
+/// feed, a bidi override, an escape, a tab, more than the title's grapheme limit.
+#[test]
+fn a_name_the_cleaner_would_change_gives_no_title() {
+    use DialectId::{MySql, Postgres, Sqlite};
+    let long = format!("SELECT * FROM \"{}\"", "x".repeat(5000));
+    for (text, dialect) in [
+        ("SELECT * FROM \"a\nb\"".to_string(), Postgres),
+        (
+            "SELECT * FROM \"x\u{202E}gpj.sredro\"".to_string(),
+            Postgres,
+        ),
+        ("SELECT * FROM \"esc\u{1b}[31m\"".to_string(), Postgres),
+        ("SELECT * FROM `a\tb`".to_string(), MySql),
+        (long, Sqlite),
+    ] {
+        let shown: String = text.chars().take(40).collect();
+        assert_eq!(title_of(&text, dialect), None, "{shown:?}");
+    }
+}
+
+// ## m5-t41-fr1 (minor): the ruling on CTEs and the other shapes, pinned.
+/// A CTE is titled by the single table under it (the CTE's own name is not a relation); a
+/// UNION of one table, a scalar subquery over the same table and `TABLE` are titled by it
+/// too; anything that reads no table, or more than one, is not.
+#[test]
+fn ctes_unions_subqueries_and_table_follow_the_one_table_rule() {
+    use DialectId::{MySql, Postgres};
+    let cases: [(&str, DialectId, Option<&str>); 14] = [
+        (
+            "WITH x AS (SELECT * FROM orders) SELECT * FROM x",
+            Postgres,
+            Some("orders"),
+        ),
+        ("WITH x AS (SELECT 1) SELECT * FROM x", Postgres, None),
+        (
+            "WITH x AS (SELECT * FROM orders) SELECT * FROM x JOIN refunds USING (id)",
+            Postgres,
+            None,
+        ),
+        (
+            "SELECT * FROM orders UNION SELECT * FROM orders",
+            Postgres,
+            Some("orders"),
+        ),
+        (
+            "SELECT * FROM orders UNION SELECT * FROM refunds",
+            Postgres,
+            None,
+        ),
+        (
+            "SELECT * FROM t WHERE x = (SELECT max(x) FROM t)",
+            Postgres,
+            Some("t"),
+        ),
+        ("TABLE orders", Postgres, Some("orders")),
+        ("VALUES (1)", Postgres, None),
+        ("SELECT * FROM generate_series(1, 3)", Postgres, None),
+        ("SELECT * INTO t2 FROM orders", Postgres, None),
+        ("SELECT * FROM orders FOR UPDATE", Postgres, None),
+        ("SELECT * FROM orders INTO OUTFILE '/tmp/x'", MySql, None),
+        // It reads one table (Run refuses `COPY … TO STDOUT` before any tab opens).
+        ("COPY orders TO STDOUT", Postgres, Some("orders")),
+        ("SHOW search_path", Postgres, None),
+    ];
+    for (text, dialect, want) in cases {
+        assert_eq!(title_of(text, dialect).as_deref(), want, "{text}");
+    }
+}
+
+// ## m5-t41-fr1 (I1): the reviewer's real-pipeline probe (it crashed a debug build).
+/// A quoted table name holding a bidi override and a line feed never reaches the tab strip: the
+/// tab keeps `Result N`, and the strip draws it.
+#[gpui::test]
+fn a_hostile_table_name_never_reaches_the_tab_strip(cx: &mut TestAppContext) {
+    let c = pg_console(cx, vec![three_rows("SELECT * FROM \"evil")]);
+    c.run("SELECT * FROM \"evil\u{202E}\nname\"");
+    let (title, source) = c.title();
+    assert!(
+        !title.contains('\n') && !title.contains('\u{202E}'),
+        "the tab title carries hostile characters: {title:?}"
+    );
+    assert_eq!((title.as_str(), source), ("Result 1", TextSource::Fluent));
+    stop_core_runtime_test(cx);
+}
+
+// ## m5-t41-fr1 (I4)
+/// The title job waits on the parse pool; Run never waits on it: with every pool thread busy,
+/// the result tab opens `TITLE_WAIT` after the classification, titled `Result 1`, while the
+/// pool is still held.
+#[gpui::test]
+fn a_saturated_parse_pool_never_delays_run(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let c = pg_console(cx, vec![three_rows("SELECT * FROM orders")]);
+    let text = "SELECT * FROM orders";
+    c.vcx.cx.update(|cx| {
+        c.editor.update(cx, |e, cx| {
+            e.set_text(text, cx);
+            e.select_range(0..text.len(), cx);
+        });
+    });
+    // The document's own analysis lands first (Run reads its subquery map, not the pool).
+    settle(c.vcx, Duration::from_millis(300));
+    // Every pool thread blocks until released (a guard releases it after 8 s at the latest,
+    // so a failing test cannot hang).
+    let released = Arc::new(AtomicBool::new(false));
+    let host = hacivat_sql_editor::AnalysisHost::shared();
+    for _ in 0..hacivat_sql_editor::pool_threads() * 2 + 2 {
+        let flag = released.clone();
+        let _ = host.pool().spawn(Box::new(move || {
+            while !flag.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }));
+    }
+    let guard = {
+        let flag = released.clone();
+        std::thread::spawn(move || {
+            for _ in 0..160 {
+                if flag.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            flag.store(true, Ordering::Relaxed);
+        })
+    };
+    let editor = c.editor.clone();
+    in_window(c.vcx, |window, cx| {
+        editor.update(cx, |e, cx| assert!(e.run_command("editor.run", window, cx)));
+    });
+    c.vcx.executor().allow_parking();
+    poll_until("the result tab with the pool held", || {
+        c.vcx.executor().advance_clock(Duration::from_millis(10));
+        c.vcx.run_until_parked();
+        c.shown_unit().is_some()
+    });
+    assert!(
+        !released.load(Ordering::Relaxed),
+        "the tab opened only once the pool was released"
+    );
+    redraw_full(c.vcx);
+    assert_eq!(c.title(), ("Result 1".to_string(), TextSource::Fluent));
+    released.store(true, Ordering::Relaxed);
+    let _ = guard.join();
+    stop_core_runtime_test(cx);
 }

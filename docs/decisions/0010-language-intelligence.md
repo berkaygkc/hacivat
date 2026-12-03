@@ -9423,3 +9423,36 @@ effects, reasons and gate class, on an unknown version and on 10.6.28.
   and `ANALYZE FORMAT=JSON <dml>` stay `Unknown` (denied on read-only) in both classifiers, the
   interim path and Task 26's switch (the review's finding). Reading them as reads is a
   classifier decision (Task 26 or later), not this grammar's.
+
+## m5-t41-fr1 — review fix round 1 (supersedes the m5-t41 points named below)
+
+(Strict review of `f1abd673`. The UI is ADR 0007 `## m5-t41-fr1`.)
+
+- **I1: `hacivat_exec::data_title`** (named exception in `hacivat-exec/src/titles.rs`): the
+  comment-title cleaner for data (no comment markers, a leading `*` kept), sharing `cleaned`
+  (formerly the body of `sanitized`) and `TITLE_MAX_GRAPHEMES`. `results::titles` builds the
+  name as written, passes it through `data_title`, and keeps it only when it comes back
+  unchanged (`single_read_relation_in`); else no title.
+- **I2: `SqlLanguageService::on_status(doc, listener)`** (named exception in `service.rs`): one
+  listener per document, always called deferred (it reads the service and the editor; the tier
+  change reaches `reconfigure` from inside the editor's update). It is called by `reconfigure`
+  (a mode, an origin default, a tier or a binding change), by the binding's watcher when the
+  freshness `status()` answers changes kind (failed, loading, read: `freshness_key`), and when
+  a diagnostics pass changes `large`. Nothing is polled beyond the watcher T36 already runs.
+- **I3: the PostgreSQL lookup is scoped to the console session's database**
+  (`catalog_collation(meta, catalog, database)`): only namespaces whose path starts with it, and
+  found once there; `None` without a database. The database is what the console's session read
+  of its context, else the profile's database (a PostgreSQL session never changes database).
+  MySQL/MariaDB/SQLite origins name their schema, so they need none. Tests
+  `a_pg_oid_is_never_matched_outside_the_console_database` (the reviewer's probe) and the
+  two-database case in `the_catalog_collation_follows_the_origin`.
+- **`job_keys_in` looks up the sorted columns only** (`only_the_sorted_columns_are_looked_up`).
+- **I4: Run's wait for the titles is bounded:** the title future is raced against a 50 ms timer
+  (`TITLE_WAIT`) that starts once the classification is in; if the timer wins, every unit has
+  no source title. With a saturated pool the tab opens with the pool still held
+  (`a_saturated_parse_pool_never_delays_run`).
+- **Ruling, CTEs** (supersedes `## m5-t41`): a CTE is titled by the single table under it (Task
+  22's reads never list a CTE's own name); pinned with UNION, scalar subquery and `TABLE`.
+- **Carries:** Task 43 (precomputed ICU sort keys, the 24× probe), Task 44 (View > Soft wrap
+  disabled in reduced mode); `## m5-t41`'s Task 38 carry about `refresh_lang` is done by
+  `on_status` (Task 38 needs only to bind).

@@ -6164,3 +6164,7 @@ hv-status-catalog-loading-tip = Completion offers names from the catalog once it
 # The catalog segment when the connection's catalog could not be loaded.
 hv-status-catalog-failed = Catalog not loaded
 hv-status-catalog-failed-tip = The catalog could not be loaded, so completion offers no names from it.
+
+## m5-t41-fr1
+# The soft-wrap segment's tooltip in the read-only preview of a very large file, where it is disabled.
+hv-status-wrap-preview = Soft wrap is off in the read-only preview.

@@ -124,22 +124,33 @@ pub fn collation_of(meta: &ColumnMeta) -> Option<Arc<str>> {
 /// The keys of `spec` over `snapshot`'s columns on `engine`, each with its column's collation
 /// ([`collation_of`]). A key past the schema is left out.
 pub fn job_keys(snapshot: &StoreSnapshot, spec: &SortSpec, engine: DbmsKind) -> Vec<JobKey> {
-    job_keys_in(snapshot, spec, engine, None)
+    job_keys_in(snapshot, spec, engine, None, None)
 }
 
 // ## m5-t41
 /// [`job_keys`] with the collations `catalog` declares for the columns' origins
 /// ([`catalog_collation`]) where the result names none.
+///
+/// ## m5-t41-fr1: only the sorted columns are looked up; `database` is the console session's
+/// current database (PostgreSQL's OIDs are per database, [`catalog_collation`]).
 pub fn job_keys_in(
     snapshot: &StoreSnapshot,
     spec: &SortSpec,
     engine: DbmsKind,
     catalog: Option<&CatalogSnapshot>,
+    database: Option<&str>,
 ) -> Vec<JobKey> {
     let columns = &snapshot.schema().columns;
+    let sorted = |i: usize| spec.keys.iter().any(|k| k.col.0 as usize == i);
     let collations: Vec<Option<Arc<str>>> = columns
         .iter()
-        .map(|c| collation_of(c).or_else(|| catalog.and_then(|cat| catalog_collation(c, cat))))
+        .enumerate()
+        .map(|(i, c)| {
+            if !sorted(i) {
+                return None;
+            }
+            collation_of(c).or_else(|| catalog.and_then(|cat| catalog_collation(c, cat, database)))
+        })
         .collect();
     let refs: Vec<Option<&str>> = collations.iter().map(|c| c.as_deref()).collect();
     job_keys_with(snapshot, spec, engine, &refs)
@@ -148,17 +159,30 @@ pub fn job_keys_in(
 // ## m5-t41 (T36 R1 carry, P-7, M4-3)
 /// The collation `catalog` declares for the column `meta`'s origin names (module docs);
 /// `None` when the result names no origin, the table is not loaded, the column declares no
-/// collation, or the origin is ambiguous (a PostgreSQL OID found in two databases).
-pub fn catalog_collation(meta: &ColumnMeta, catalog: &CatalogSnapshot) -> Option<Arc<str>> {
+/// collation, or the origin is ambiguous.
+///
+/// ## m5-t41-fr1 (I3): a PostgreSQL OID is looked up only in `database` (the console
+/// session's current database: OIDs are per database), and found there once; with no known
+/// database there is no answer.
+pub fn catalog_collation(
+    meta: &ColumnMeta,
+    catalog: &CatalogSnapshot,
+    database: Option<&str>,
+) -> Option<Arc<str>> {
     match meta.origin.as_ref()? {
         OriginHint::Pg { table_oid, attnum } => {
             let attnum = u32::try_from(*attnum).ok().filter(|n| *n > 0)?;
             if *table_oid == 0 {
                 return None;
             }
-            // PostgreSQL OIDs are per database: the relation must be found once.
+            // PostgreSQL OIDs are per database: the session's database only, found once.
+            let database = database?;
             let mut found: Option<Option<Arc<str>>> = None;
-            for ns in catalog.namespaces.values() {
+            for ns in catalog
+                .namespaces
+                .values()
+                .filter(|ns| ns.key().path.first().is_some_and(|d| &**d == database))
+            {
                 for kind in RELATION_KINDS {
                     let Some(rel) = ns.find_by_server_id(kind, ServerId::Oid(*table_oid)) else {
                         continue;
@@ -209,6 +233,25 @@ pub fn catalog_collation(meta: &ColumnMeta, catalog: &CatalogSnapshot) -> Option
             }
         }
     }
+}
+
+// ## m5-t41-fr1 (I3)
+/// The database console `console`'s session is on: what the session read of its context, else
+/// the profile's database (a PostgreSQL session never changes database); `None` when neither
+/// is known.
+fn console_database(console: ConsoleId, cx: &App) -> Option<String> {
+    let state = crate::console::Consoles::get(cx, console)?;
+    let from_session = state.session.as_ref().and_then(|s| {
+        let snapshot = s.state();
+        let db = snapshot.borrow().schema.as_ref()?.database.clone();
+        db.filter(|d| !d.is_empty())
+    });
+    from_session.or_else(|| {
+        let profile = cx
+            .try_global::<crate::connections::ConnectionsModel>()?
+            .get(state.profile?)?;
+        profile.database.clone().filter(|d| !d.is_empty())
+    })
 }
 
 /// The kinds whose columns a result's origin can name.
@@ -428,7 +471,15 @@ pub fn on_requested(
     let catalog = console
         .and_then(|c| crate::console::Consoles::get(cx, c)?.profile)
         .and_then(|p| crate::explorer::adapter::catalog_of(p, cx));
-    let keys = job_keys_in(&snapshot, &spec, engine, catalog.as_deref());
+    // ## m5-t41-fr1 (I3)
+    let database = console.and_then(|c| console_database(c, cx));
+    let keys = job_keys_in(
+        &snapshot,
+        &spec,
+        engine,
+        catalog.as_deref(),
+        database.as_deref(),
+    );
     let tips = tips_of(&snapshot, &spec, &keys);
     let request = {
         let sorts = cx.default_global::<Sorts>();

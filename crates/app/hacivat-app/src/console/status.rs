@@ -28,9 +28,12 @@
 //! - **Wrap** ([`SegmentPart::Wrap`]): "Wrap: On" / "Wrap: Off", a button that turns the
 //!   editor's soft wrap on or off; disabled in reduced mode, its tooltip says why.
 //!
-//! The language parts are read from the service when the editor's status changes and when the
-//! mode is toggled ([`EditorSegment::refresh_lang`]). Catalog, Reduced and the mode never give
-//! way; Wrap gives way right after the engine version (`connections::status::give_editor`).
+//! ## m5-t41-fr1 (I2): the language parts are read from the service when it says they may
+//! have changed (`SqlLanguageService::on_status`: a mode, origin default, tier or binding
+//! change, the catalog loading, publishing or failing, a diagnostics pass finding the file
+//! large), never on typing ([`EditorSegment::refresh_lang`]). Catalog and Reduced never give
+//! way; Wrap gives way right after the engine version, the mode after the editor's selected count
+//! and carets, before "Mixed line endings" and the path (`connections::status::give_editor`).
 
 use hacivat_l10n::{Count, NoArgs, ids};
 use hacivat_ui::text::{Label, TextSource};
@@ -86,7 +89,8 @@ pub enum SegmentPart {
     /// "Reduced mode" (or "Reduced analysis"): a trust signal, never gives way.
     Reduced,
     // ## m5-t41
-    /// "Playground" / "Script": the resolve mode's button, never gives way.
+    /// "Playground" / "Script": the resolve mode's button (## m5-t41-fr1: it gives way after
+    /// the selected count and the carets, before "Mixed line endings" and the path).
     Mode,
     /// "Wrap: On" / "Wrap: Off": the soft wrap button.
     Wrap,
@@ -154,15 +158,14 @@ impl EditorSegment {
                 EditorEvent::StatusChanged | EditorEvent::TierChanged(_)
             ) {
                 let now = editor.read(cx).status();
-                // ## m5-t41: the service's parts follow the editor's (the tier, a large file).
-                let lang = this.read_lang();
-                if now != this.status || lang != this.lang {
+                // ## m5-t41-fr1 (I2): the service's parts are not read here (they follow the
+                // service's `on_status`), so typing never changes them.
+                if now != this.status {
                     // ## m5-t41: the View menu's Soft wrap check follows.
                     if now.soft_wrap != this.status.soft_wrap {
                         cx.defer(crate::menus::rebuild);
                     }
                     this.status = now;
-                    this.lang = lang;
                     this.sync_parts(&editor, cx);
                     cx.notify();
                 }
@@ -170,6 +173,16 @@ impl EditorSegment {
         });
         // ## m5-t41
         let lang_of = service.map(|s| (Rc::downgrade(s), editor.read(cx).doc()));
+        // ## m5-t41-fr1 (I2): the service says when its parts may have changed.
+        if let Some((service, doc)) = service.zip(lang_of.as_ref().map(|(_, d)| *d)) {
+            let me = cx.weak_entity();
+            service.on_status(
+                doc,
+                Rc::new(move |cx: &mut App| {
+                    let _ = me.update(cx, |s, cx| s.refresh_lang(cx));
+                }),
+            );
+        }
         let mut segment = EditorSegment {
             status,
             renders: 0,
@@ -572,7 +585,10 @@ fn wrap_button(s: EditorStatus, editor: WeakEntity<EditorView>, cx: &App) -> Any
         SoftWrap::On => tr(cx, ids::hv::STATUS_WRAP_ON, NoArgs),
         SoftWrap::Off | SoftWrap::Suspended => tr(cx, ids::hv::STATUS_WRAP_OFF, NoArgs),
     };
-    let tip = if !enabled {
+    // ## m5-t41-fr1: the read-only preview says its own reason.
+    let tip = if s.tier == Tier::Preview {
+        tr(cx, ids::hv::STATUS_WRAP_PREVIEW, NoArgs)
+    } else if !enabled {
         tr(cx, ids::hv::STATUS_WRAP_REDUCED, NoArgs)
     } else {
         match crate::shell::keymap_state::shortcut_label(cx, "editor.toggle_soft_wrap") {
