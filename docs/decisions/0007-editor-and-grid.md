@@ -3527,3 +3527,115 @@ lines; `hacivat-sql-editor/src/{preview,service}.rs`.)
   (the page's own, its Segmented and Select labels) must have been in view once, and none may
   be cut, ellipsized or out of its card. It found one more: the literal case Select ellipsized
   "Anahtar sözcükler gibi" at 200 px; the Select rows are 236 px now.
+
+## m5-t41 — the status bar's language segments, result-tab titles, catalog collation (`design/m5-language` surface 5)
+
+(Task 41: `hacivat-sql-editor/src/status_lang.rs`; `hacivat-app/src/console/status.rs` (the
+editor segment's parts, named), `connections/status.rs` (their give-way ranks, named),
+`console/view.rs` (`set_segment` takes the service, named), `menus.rs` (View > Soft wrap, named),
+`results/titles.rs`, `results/tabs.rs` (named), `results/sort.rs` (named), `results/view.rs` (one
+call, named), `exec_ui/orchestrator.rs` (named lines), `results/problems.rs` (the stub list);
+tests `hacivat-app/tests/{status_lang,result_titles,sort_collation}.rs`. The engine side is ADR
+0010 `## m5-t41`.)
+
+### The status bar's language segments
+
+- **Order.** The followed console's right group reads `[catalog] [Reduced] [mode] [Wrap]
+  [Mixed line endings] [carets] [selected] [Ln, Col] [engine]` (`SegmentPart::ALL`). Catalog
+  and Reduced never give way; Wrap gives way right after the engine version
+  (`Yield::Whole(55)`); the mode after the editor's counts and before the connection's path
+  (`Yield::Whole(35)`); then the M3c parts as before.
+- **The resolve mode** (D-055): "Playground" / "Script" ("Deneme" / "Betik", T36's
+  `hv-status-resolve-*`), `text-2`, a button. Its tooltip explains the mode and says what a
+  click does (`hv-status-resolve-{playground,script}-tip`). A click switches the document's
+  mode (`SqlLanguageService::toggle_resolve_mode`: the other mode, chosen for this document, so
+  Settings' default no longer moves it) and the service reads the document again at once
+  (`set_resolve_mode` reconfigures the host file and asks both diagnostics stages). The palette
+  command `console.toggle_resolve_mode` (Task 1b's stub, filled; still no default chord) does
+  the same for the console the status bar follows; it is enabled only while that console shows
+  a mode.
+- **Reduced.** "Reduced mode" (the editor's tier, unchanged) now carries its explanation as a
+  tooltip (`hv-status-reduced-tip`); when only the service's large-file rule applies (the tier
+  is full, `Reduction::ReducedAnalysis`) the same cell reads "Reduced analysis"
+  (`hv-status-reduced-analysis{,-tip}`).
+- **Catalog.** Only while the console's bound catalog loads ("Loading catalog…", a static
+  6 px amber dot) or after it failed ("Catalog not loaded", `circle-alert` in `text` ink), each
+  with a tooltip saying what it means for completion (`hv-status-catalog-*`). A read catalog
+  says nothing.
+- **Wrap** (ADR 0007 `## m5-t12b` carry): "Wrap: On" / "Wrap: Off" ("Sarma: Açık/Kapalı":
+  T12b's ruling, "kaydır" means scroll), `text-2`, a button that calls
+  `EditorView::set_soft_wrap`. In reduced mode (any tier but `Full`) it reads "Wrap: Off" in
+  `text-disabled`, does nothing, and its tooltip says why (`hv-status-wrap-reduced`); otherwise
+  its tooltip names the command's chord (`hv-status-wrap-tip`, `-no-key` without one).
+- **Still Focus.** A click on the mode or Wrap button keeps the keyboard focus in the editor
+  (`prevent_default` on mouse down: the workspace root would take it).
+- **View > Soft wrap** (`editor.toggle_soft_wrap`, after the explorer's items) carries a check
+  while the followed console's editor wraps (`menus::checked`, both the macOS menu and the
+  in-window menu); the macOS menus are rebuilt when the segment sees the wrap state change.
+- **When the parts are read.** The segment reads the service's parts (`lang_segments`) when its
+  editor's status or tier changes and when the mode is toggled (`EditorSegment::refresh_lang`).
+  Nothing on the host wakes the UI (`## m5-t36`), so a catalog that finishes loading shows on
+  the next editor event (carry: Task 38).
+- **960 × 600.** The two new cells are the shortest of the bar ("Playground", "Wrap: Off";
+  TR "Deneme", "Sarma: Kapalı"); Wrap gives way after the version when room runs out.
+
+### Result-tab titles from the source table (M3a Deferred)
+
+A tab is titled by its statement's comment (M3b), else by **the one relation the statement
+reads** (`orders`, data, never re-cased), else `Result N` (datagrip/07 ALG-EXEC-04: comment,
+then table, then `Result N`). The title is computed with the run (ADR 0010 `## m5-t41`), so
+it is there when the tab opens and never changes under the user; a re-run of the same tab
+takes the new run's title.
+
+### The grid's local sort by the catalog collation (T36 R1, P-7)
+
+A text column whose result names its origin compares by the collation the console's catalog
+declares for that column (`tr-x-icu` → Turkish ICU, `utf8mb4_tr_0900_ai_ci` → Turkish ICU), and
+its header tooltip names it (M3c's `hv-grid-sort-*` texts). Otherwise M3's code point order and
+"collation unknown" stand. The lookup is ADR 0010 `## m5-t41`.
+
+### Deviations from design/m5-language surface 5
+
+- **Reduced is a label with a tooltip**, not a button with `zap-off` opening a 300 px popover:
+  the icon set has no `zap-off`, and the tooltip carries the same text. The "why" line names no
+  threshold: the service does not say which rule applied, and sema's viewport rule (16,000
+  statements or 4 MiB, `## m5-t36`) differs from the design's 50,000.
+- **The catalog segment** shows whenever the bound catalog loads or failed, not only "when
+  completion met `Unknown` for a schema it needed": the service's status has no such signal and
+  no schema name, so the texts name the catalog, not a schema (`hv-status-catalog-*`, not the
+  design's `hv-lang-cat-*` with `{ $schema }`). "Catalog not loaded" is not a retry button
+  (binding again is Task 38's).
+- **No focus ring on the mode button**: the status bar's buttons are not Tab stops (as M3c's
+  line endings button and the transaction segment); the keyboard path is the palette.
+- **View > Soft wrap is not disabled in reduced mode**: its enabled state is the editor
+  command's (`hacivat-ui-editor`), which says "Soft wrap is not available in Reduced mode" when
+  run there; the status segment is the disabled one.
+- **The mode can give way** (design: "Mode … never drop"): as a cell that never gives way it
+  pushed the connection's path off the 960 px bar (M2b's `the_capsule_degrades_to_fit_the_minimum_window`)
+  and made the console's message ellipsize while a cell that could leave stayed
+  (`at_960_in_turkish_the_trust_segments_keep_their_place`, "hide before truncate"); the path and
+  the message are M2b/M3a rulings, the mode is not a trust signal. It leaves after the editor's
+  counts, before the path; the palette command still switches the mode.
+- **"Reveal in explorer" in the hover card is not done** (ADR 0010 `## m5-t41`, carry).
+
+### Tests
+
+- `status_lang.rs` (3): `status_segment_toggles_mode_and_recomputes` (Playground does not offer
+  the table the file creates above; a click on the segment switches to Script, keeps the focus
+  in the editor, and completion offers it; the palette command switches back),
+  `wrap_segment_toggles_soft_wrap_and_the_view_menu_follows`,
+  `language_segments_sit_before_the_cursor`.
+- `result_titles.rs` (2): `single_table_select_titles_the_tab` (through Run on a fake session:
+  `orders`, then a join and `SELECT 1` keep `Result 1`, a comment wins, the table again),
+  `only_one_read_relation_titles` (14 texts on Task 22's facade).
+- `sort_collation.rs` (3): `turkish_collation_column_sorts_ilik_irmak_istek_izmir`,
+  `unknown_collation_keeps_the_m3_fallback` (no catalog, a default collation, no origin, an
+  unknown OID), `the_catalog_collation_follows_the_origin` (PostgreSQL, MySQL with its ICU
+  order, SQLite, an OID in two databases).
+- `hacivat-sql-editor` unit tests of `status_lang` (2).
+- **Mutations checked:** the toggle staying in the same mode fails
+  `status_segment_toggles_mode_and_recomputes`; no source title fails
+  `single_table_select_titles_the_tab`; no catalog lookup fails the Turkish sort and the lookup
+  test.
+- Named exceptions: `tests/seams_m5.rs` (`console.toggle_resolve_mode` filled: 4 stubs left);
+  the existing tests whose status bar or titles changed (listed in the task report).

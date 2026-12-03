@@ -8864,3 +8864,82 @@ The UI is ADR 0007 `## m5-t42`. The engine-facing parts:
   U+3164, U+FFA0, U+2800; 22 code points); `AliasWord` needed it because the Hangul fillers are
   letters to Unicode. Test `m5_t42_invisible_characters_are_refused_in_table_names_and_aliases`.
 - The preview's wrapping is ADR 0007 `## m5-t42-fr2` (I3).
+
+## m5-t41 — the status bar's language segments, titles from the source table, catalog collation
+
+(Task 41. The UI is ADR 0007 `## m5-t41`. D-055, R-M5-16; the carries of `## m5-t22` and
+`## m5-t36`, ADR 0007 `## m5-t12b`, the plan's P-7 and the M3c T36 ruling R1.)
+
+### Status segments (`hacivat-sql-editor/src/status_lang.rs`)
+
+- `segments(LanguageStatus) -> LangSegments`: the mode as a label id and its tooltip id; "Reduced
+  analysis" for `Reduction::ReducedAnalysis` only (`Reduction::Reduced` is the editor's own
+  "Reduced mode"); the catalog only for `Loading` and `Failed`. Fluent ids only: the crate stays
+  l10n-free.
+- `SqlLanguageService::toggle_resolve_mode(doc)` sets the other mode with `set_resolve_mode(doc,
+  Some(mode))` (T36's carry: "the toggle calls `set_resolve_mode`"), so the host file is
+  reconfigured and both diagnostics stages are asked at once; `None` for a document that is not
+  open. `lang_segments(doc)` is `segments(status(doc))`.
+
+### Titles from the source table (`hacivat-app/src/results/titles.rs`)
+
+- **Rule** (`single_read_relation`): over Task 22's `touched_objects_for_text` of the unit's
+  final text (the bytes Run classifies and sends), as `## m5-t22`'s carry says ("the result tab's
+  single read relation is `reads()` of the statement"): exactly one statement; not
+  `explain_only`, not `external`; no write and no DDL; every read a `Relation` and every read
+  naming the same `QualifiedName` as written. The title is its parts joined by `.`, quotes undone,
+  never re-cased. Names resolve through nothing (`PinnedSession::unknown()`, no catalog): the
+  title is what was written, so it needs no catalog and no binding.
+- **Off the UI thread** (R-M5-25): one job per run on the app's analysis host's parse pool
+  (`AnalysisHost::current()`; the facade's `run_blocking` runs inline there), started beside the
+  classification and awaited with it before the run is sent; its answer comes back on a oneshot
+  (as the classifier pool's does). Without a host, or if the pool refuses the job, there is no
+  title from the source. The answers are kept per console and unit as the prepared units are
+  (`orchestrator::source_title`), and `ConsoleResults::apply` reads them when it opens or reuses
+  a tab.
+- **Order:** the comment title first, then the table, then `Result N` (datagrip/07 ALG-EXEC-04).
+
+### Catalog collation for the local sort (`hacivat-app/src/results/sort.rs`)
+
+- `catalog_collation(meta, catalog)`: the column the result's `OriginHint` names, in the console's
+  catalog (`explorer::adapter::catalog_of(profile)`), and its declared `ColumnProps::collation`
+  (M4-3):
+  - PostgreSQL: the relation with server id `Oid(table_oid)` among tables, views, materialized
+    views, foreign tables, virtual tables and partitions, found in **one** namespace only (OIDs
+    are per database; two hits are unknown), then its column whose `ordinal` is `attnum`
+    (attribute numbers ≤ 0 are system columns: unknown);
+  - MySQL/MariaDB and SQLite: namespace `[schema]`, the one relation of that name (the stored
+    name compared exactly), its column by name (`child_by_name`).
+- `job_keys_in(snapshot, spec, engine, catalog)` uses it where the result names no collation
+  (`collation_of`, still `None` for every engine); `comparator_for` maps the name as M3c does.
+  The console is handed to `sort::on_requested` (and kept for Re-sort).
+- **A column at the database's default declares no collation**, so it keeps the code-point
+  fallback (the database default is not in the snapshot's column facts).
+
+### Not absorbed (reported)
+
+- **"Reveal in explorer" in the hover card (M4-9, A-17).** The hover's mapping to the editor's
+  `HoverContent` is Task 39's (parallel, `## m5-t36` carry), and `sql_ide::HoverInfo` carries no
+  object identity to reveal. **Carry (Task 39 or a follow-up):** add the resolved object's
+  identity (kind, path) to `HoverInfo`, give relation and column parts a
+  `HoverAction { target: HoverTarget::Service(id) }`, and in the app map
+  `EditorEvent::HoverAction(id)` to `explorer::live::reveal(profile, &ObjectKey, …)`.
+- **`## m5-t21`'s "M4 / Task 41: `ColumnInfo` needs MySQL/MariaDB's `INVISIBLE` flag before `*`
+  can expand there."** Not done here: it changes `sql_catalog::ColumnInfo` (eight struct
+  literals in `sql-catalog` and `hacivat-meta`), the overlay (in-file `CREATE TABLE … INVISIBLE`)
+  and `sql-resolve`'s star expansion that M6 consumes; none of it is W6 wiring. The fail-closed
+  answer stands (`*` on a MySQL/MariaDB relation expands to `Unknown`). `hacivat-meta` already
+  keeps the flag (`ColumnProps::hidden`). Owner: the controller (M6 pre-flight or a small task).
+
+### Carries
+
+- **Task 38:**
+  - When a console is bound or its catalog publishes, call `EditorSegment::refresh_lang` (through
+    `console::view::segment_of`) so the catalog segment follows without waiting for an editor
+    event.
+  - The catalog segment's design wants "Loading `<schema>`…" only when completion met `Unknown`
+    for a schema it needed, and a retry on failure: completion would report the unloaded
+    schema to the service (a status field), and the failed segment's click would bind again.
+- **Task 39:** "Reveal in explorer" (above).
+- **Task 43:** the title job is one extra Strict parse per unit per Run on the pool (beside the
+  classification); measure it with the Run latency.
