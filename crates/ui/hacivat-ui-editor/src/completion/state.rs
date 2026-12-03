@@ -623,7 +623,7 @@ fn show_notice(
             let timer = cx.background_executor().timer(LOADING_LIMIT);
             Some(cx.spawn(async move |this, cx| {
                 timer.await;
-                let _ = this.update(cx, |v, cx| loading_ends(v, cx));
+                let _ = this.update(cx, loading_ends);
             }))
         })
     } else {
