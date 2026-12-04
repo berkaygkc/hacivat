@@ -117,6 +117,10 @@ pub struct PopupView {
     pub detail: Option<usize>,
     /// The last polite announcement ("n suggestions, x selected").
     pub announcement: SharedString,
+    // ## m5-t38-completion (named item)
+    /// The one row shown instead of items ("Loading suggestions…", "No suggestions", …):
+    /// `rows` is then empty.
+    pub notice: Option<CompletionNotice>,
 }
 
 /// What asked for completion.
@@ -168,6 +172,49 @@ pub struct CompletionResponse {
     pub valid_for: ValidFor,
     /// More items exist than were sent: typing asks again instead of only refiltering.
     pub is_incomplete: bool,
+    // ## m5-t38-completion (named item)
+    /// Why an answer holds no item (`None`: nothing to say; an empty explicit answer then shows
+    /// "No suggestions"). Ignored when it holds items.
+    pub notice: Option<CompletionNotice>,
+}
+
+// ## m5-t38-completion (named items)
+/// What the popup says instead of items (UI-EDIT-16 steps 3–4). An automatic request shows
+/// none of them (the list stays closed); an explicit one (`editor.complete`) does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CompletionNotice {
+    /// The answer is still coming (200 ms after an explicit invoke), or the names the position
+    /// needs are still loading (an incomplete, empty answer): "Loading suggestions…". The
+    /// editor asks again while it shows.
+    Loading,
+    /// The position has names, none of them here: "No suggestions" (shown 1.5 s).
+    Empty,
+    /// The position takes names no list holds (a role, an index) or a statement the language
+    /// does not read: "No suggestions available here" (shown 1.5 s).
+    NotHere,
+    /// The service gave up: "No suggestions (timed out)" (shown 1.5 s).
+    TimedOut,
+}
+
+impl CompletionNotice {
+    /// The Fluent id of its row.
+    pub fn message_id(self) -> &'static str {
+        match self {
+            CompletionNotice::Loading => "hv-compl-loading",
+            CompletionNotice::Empty => "hv-compl-none",
+            CompletionNotice::NotHere => "hv-compl-none-here",
+            CompletionNotice::TimedOut => "hv-compl-none-timed-out",
+        }
+    }
+}
+
+// ## m5-t38-completion (named items)
+pub use hacivat_ui::l10n::UiArg;
+
+/// The UI message `id` with `args` from the installed text provider (the app's Fluent runtime;
+/// `id` itself without one): a language service renders its items' details with it.
+pub fn ui_text(cx: &App, id: &'static str, args: &[(&'static str, UiArg)]) -> SharedString {
+    crate::commands::message(cx, id, args)
 }
 
 /// What an item stands for, for its glyph and its accessible name (no language concept).

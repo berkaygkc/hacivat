@@ -5965,3 +5965,77 @@ hv-settings-lint-suppress-note = -- hacivat-lint: off kural-kimliği yorumu bir 
 hv-settings-lint-sqlite = SQLite'ta eksik GROUP BY
 # Review: PO
 hv-settings-lint-sqlite-note = SQLite, bir toplama işlevinin yanında GROUP BY dışındaki bir sütunu adlandıran sorguyu çalıştırır ve değeri grubun herhangi bir satırından alır; diğer veritabanları bunu reddeder. Kapalı: kural SQLite'ta bir şey söylemez.
+
+## m5-t38-completion
+# Review: PO
+hv-compl-loading = Öneriler yükleniyor…
+# Review: PO
+hv-compl-none = Öneri yok
+# Review: PO
+hv-compl-none-here = Burada öneri yok
+# Review: PO
+hv-compl-none-timed-out = Öneri yok (zaman aşımı)
+# Review: PO
+hv-compl-kind-keyword = anahtar sözcük
+# Review: PO
+hv-compl-kind-schema = şema
+# Review: PO
+hv-compl-kind-database = veritabanı
+# Review: PO
+hv-compl-kind-table = tablo
+# Review: PO
+hv-compl-kind-view = görünüm
+# Review: PO
+hv-compl-kind-column = sütun
+# Review: PO
+hv-compl-kind-alias = takma ad
+# Review: PO
+hv-compl-kind-cte = CTE
+# Review: PO
+hv-compl-kind-function = fonksiyon
+# Review: PO
+hv-compl-kind-procedure = prosedür
+# Review: PO
+hv-compl-kind-type = tür
+# Review: PO
+hv-compl-kind-join = JOIN
+# Review: PO
+hv-compl-kind-parameter = parametre
+# Review: PO
+hv-compl-kind-variable = değişken
+# Review: PO
+hv-compl-kind-setting = ayar
+# Review: PO
+hv-compl-kind-value = değer
+# Review: PO
+hv-compl-detail-column = sütun · { $item }
+# Review: PO
+hv-compl-detail-outer-column = dış sorgu sütunu · { $item }
+# Review: PO
+hv-compl-detail-output-column = sonuç sütunu
+# Review: PO
+hv-compl-detail-relation = { $kind } · { $schema }
+# Review: PO
+hv-compl-detail-relation-rows = { $kind } · { $schema } · ~{ $rows } satır
+# Review: PO
+hv-compl-detail-file-ddl = bu dosyada oluşturuluyor
+# Review: PO
+hv-compl-detail-function = fonksiyon · { $schema }
+# Review: PO
+hv-compl-detail-builtin-function = yerleşik fonksiyon
+# Review: PO
+hv-compl-detail-type = tür · { $schema }
+# Review: PO
+hv-compl-detail-pragma = PRAGMA
+# Review: PO
+hv-compl-detail-enum-label = { $type } değeri
+# Review: PO
+hv-compl-detail-alias = { $relation } takma adı
+# Review: PO
+hv-compl-detail-join = JOIN · { $schema }
+# Review: PO
+hv-compl-detail-join-condition = koşul · { $left } ve { $right }
+# Review: PO
+hv-compl-detail-all-columns = tüm sütunlar
+# Review: PO
+hv-compl-detail-unverified = { $detail } · doğrulanmadı
