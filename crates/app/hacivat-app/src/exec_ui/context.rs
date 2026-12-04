@@ -98,10 +98,15 @@ pub(crate) fn probe(
     cx: &mut App,
     set: impl FnOnce(ConsoleId, SqlContext, &mut App) + 'static,
 ) {
+    // ## m5-t40-fr1 (I1, named lines): the lint's session facts never outlive the probe that
+    // read them: unknown from the start of every probe until its answer is set, and unknown
+    // when it answers nothing or cannot run (`lint_wiring::on_probe`).
     let Some(profile) = profile_of(cx, console) else {
+        crate::console::lint_wiring::on_probe(console, None, None, cx);
         return;
     };
     let Some(session) = live_session(cx, console) else {
+        crate::console::lint_wiring::on_probe(console, None, None, cx);
         return;
     };
     let kind = profile.engine;
@@ -112,29 +117,48 @@ pub(crate) fn probe(
             _ => None,
         });
     let base = dialect_ctx(kind, version.as_ref(), None);
+    // ## m5-t40-lint-config (named lines): the session's facts for the lint (its read-only
+    // state; below, the `sql_mode` the probe reads).
+    let read_only = Some(session.state().borrow().read_only);
+    crate::console::lint_wiring::on_probe(console, None, read_only, cx);
     let Some(sql) = probe_sql(kind) else {
         set(console, SqlContext::Known(base), cx);
+        crate::console::lint_wiring::on_probe(console, None, read_only, cx);
         return;
     };
     // ## m3a-f1-followups: one path for read-write and read-only sessions (F1-c).
     let (seq, answer) = probe_by_exec(&session, sql);
+    // ## m5-t40-fr2 (named lines): the answer counts only while this is still the console's
+    // probe of the same binding (`e.request`, bumped by `rebind`; `e.probe`, replaced by a newer
+    // probe): a late answer of an older probe or session sets neither the context nor the
+    // facts.
+    let generation = super::console_exec(cx, console).map(|e| e.request);
     update_console_exec(cx, console, |e| e.probe = Some(seq));
     cx.spawn(async move |cx| {
         let answer = answer.await;
         cx.update(|cx| {
+            let current = super::console_exec(cx, console)
+                .is_some_and(|e| Some(e.request) == generation && e.probe == Some(seq));
             update_console_exec(cx, console, |e| {
                 if e.probe == Some(seq) {
                     e.probe = None;
                 }
             });
-            let ctx = match answer {
-                Answer::Value(row) => {
-                    SqlContext::Known(dialect_ctx(kind, version.as_ref(), row.as_deref()))
-                }
-                Answer::NoValue => SqlContext::Unknown(base),
+            if !current {
+                return;
+            }
+            let (ctx, row) = match answer {
+                Answer::Value(row) => (
+                    SqlContext::Known(dialect_ctx(kind, version.as_ref(), row.as_deref())),
+                    row,
+                ),
+                Answer::NoValue => (SqlContext::Unknown(base), None),
+                // The facts stay unknown (reset when this probe started).
                 Answer::Gone => return,
             };
             set(console, ctx, cx);
+            // ## m5-t40-fr1 (I1, m2, named line): after the context is set, from it.
+            crate::console::lint_wiring::on_probe(console, row.as_deref(), read_only, cx);
         });
     })
     .detach();

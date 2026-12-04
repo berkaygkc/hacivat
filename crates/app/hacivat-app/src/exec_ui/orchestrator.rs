@@ -105,6 +105,8 @@ pub fn rebind(console: ConsoleId, cx: &mut App) {
         e._tasks.clear();
     })
     .is_some();
+    // ## m5-t40-fr2 (named line): the old session's lint facts go with it.
+    crate::console::lint_wiring::on_probe(console, None, None, cx);
     if had {
         follow_session(console, cx);
         set_display(console, cx);

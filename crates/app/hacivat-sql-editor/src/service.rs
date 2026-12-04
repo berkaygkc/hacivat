@@ -79,6 +79,12 @@ use sql_resolve::{PinnedSession, ResolveMode};
 use sql_sema::{ConnId, FileConfig, FileId};
 use sql_syntax::Diag;
 use sql_text::{TextRange, TextSize};
+// ## m5-t40-format
+use crate::format::{FixAnswer, FixAsk, FormatAnswer};
+use hacivat_settings::FormatSettings;
+use hacivat_ui_editor::{
+    FixId, FixOutcome, FixReply, FormatOutcome, FormatReply, FormatScope, Refusal,
+};
 
 /// The client flavor a document is analysed with: the dialect's own client whenever it has one
 /// (`alg/10` SPLIT-01: PostgreSQL and its wire-compatible servers → psql, MySQL/MariaDB →
@@ -216,6 +222,14 @@ struct Lang {
     viewport_touched: bool,
     /// The parked viewport watch's wake (it parks after 2 s without `statements()`).
     viewport_wake: Option<futures::channel::oneshot::Sender<()>>,
+    // ## m5-t40-lint-config
+    /// The lint configuration the document's file is analysed with (settings, the project
+    /// file, the session's facts; `set_lint_config`). `None`: `sql_lint`'s defaults.
+    lint: Option<Arc<sql_lint::LintConfig>>,
+    // ## m5-t40-format
+    /// The one-click fixes offered at the document's current version (`fix_ids`): id → the
+    /// version and what the fix needs. Entries of another version are refused (`Stale`).
+    fixes: HashMap<FixId, (u64, crate::format::FixAsk)>,
 }
 
 // ## m5-t36-fr2 (1)
@@ -241,6 +255,11 @@ enum ReqKind {
     Completion,
     Hover,
     Diagnostics(Stage),
+    // ## m5-t40-format
+    Format,
+    Fix,
+    // ## m5-t40-fr1 (m10): a keyword-case request never cancels a reformat's (nor the reverse).
+    KeywordCase,
 }
 
 /// A request in flight: cancelling the ticket stops its read; dropping the task drops its
@@ -683,6 +702,16 @@ pub struct SqlLanguageService {
     resolve_defaults: Cell<ResolveModeSettings>,
     /// What completion reads of the settings.
     completion: RefCell<CompletionConfig>,
+    // ## m5-t40-format
+    /// The `[format]` settings the reformat commands use (`format_preview::format_options`).
+    format: Cell<FormatSettings>,
+    /// The last fix id given out (ids start at 1).
+    fix_ids: Cell<u64>,
+    /// Test hook: fix verification finds the PG oracle unavailable.
+    fix_oracle_down: Arc<std::sync::atomic::AtomicBool>,
+    // ## m5-t40-fr2
+    /// How many `normalize_keywords` calls this service's jobs made (a test reads it).
+    normalize_calls: Arc<AtomicUsize>,
     // ## m5-t38-completion
     /// The service's own `Rc` (set by its constructors), for replies that outlive a call.
     this: RefCell<Weak<SqlLanguageService>>,
@@ -759,6 +788,11 @@ impl Default for SqlLanguageService {
             usage: RefCell::new(Rc::new(NoUsage)),
             resolve_defaults: Cell::new(ResolveModeSettings::default()),
             completion: RefCell::new(CompletionConfig::default()),
+            // ## m5-t40-format
+            format: Cell::new(FormatSettings::default()),
+            fix_ids: Cell::new(0),
+            fix_oracle_down: Arc::default(),
+            normalize_calls: Arc::default(),
             this: RefCell::new(Weak::new()),
         }
     }
@@ -1698,6 +1732,337 @@ impl SqlLanguageService {
 
 // ## m5-t36-fr1 (I3): a dropped service closes its documents on the host (their texts,
 // memos and catalog bindings go), as `close` does.
+// ## m5-t40-format, m5-t40-lint-config: format, keyword case, one-click fixes, lint settings.
+/// A format or keyword-case request may take this long (a whole file on the pool) before it
+/// is given up (nothing changes).
+pub(crate) const FORMAT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// A fix is verified within this long (it may wait for the PG oracle's queue, R-M5-28), else
+/// it is refused (never applied unverified).
+pub(crate) const FIX_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Runs `f` on this pool thread, as if libpg_query's thread were unavailable while `down`
+/// (the test hook [`SqlLanguageService::simulate_oracle_unavailable`]).
+fn with_oracle<R>(down: &std::sync::atomic::AtomicBool, f: impl FnOnce() -> R) -> R {
+    let simulate = down.load(Ordering::SeqCst);
+    if simulate {
+        sql_oracle_pg::stack::simulate_unavailable_on_this_thread(true);
+    }
+    let r = f();
+    if simulate {
+        sql_oracle_pg::stack::simulate_unavailable_on_this_thread(false);
+    }
+    r
+}
+
+/// A point read's body (`host::PointRead::read`).
+type ReadFn<T> = Box<dyn Fn(&sql_sema::Analysis, FileId) -> Result<T, sql_sema::Cancelled> + Send>;
+
+impl SqlLanguageService {
+    /// The `[format]` settings the reformat commands use (the app hands them at start and on
+    /// change); the options are `format_preview::format_options` of them.
+    pub fn set_format_settings(&self, settings: FormatSettings) {
+        self.format.set(settings);
+    }
+
+    /// The `[format]` settings in force.
+    pub fn format_settings(&self) -> FormatSettings {
+        self.format.get()
+    }
+
+    /// The lint configuration `doc` is analysed with (`lint_config::lint_config` of the
+    /// settings, the project file and the session's facts). A change reconfigures the host's
+    /// file and asks the diagnostics again at once. May be called before `open`; ignored for a
+    /// closed document.
+    pub fn set_lint_config(&self, doc: DocId, config: sql_lint::LintConfig, cx: &mut App) {
+        if self.closed.borrow().contains(&doc) {
+            return;
+        }
+        let sh = {
+            let mut docs = self.docs.borrow_mut();
+            docs.entry(doc).or_insert_with(DocEntry::new).shared.clone()
+        };
+        let same = sh
+            .lang
+            .borrow()
+            .lint
+            .as_deref()
+            .is_some_and(|c| *c == config);
+        if same {
+            return;
+        }
+        sh.lang.borrow_mut().lint = Some(Arc::new(config));
+        self.reconfigure(doc, &sh, cx);
+    }
+
+    /// The lint configuration `doc` is analysed with (`sql_lint`'s defaults until the app
+    /// sets one).
+    pub fn lint_config(&self, doc: DocId) -> Arc<sql_lint::LintConfig> {
+        self.shared_of(doc)
+            .and_then(|sh| sh.lang.borrow().lint.clone())
+            .unwrap_or_default()
+    }
+
+    /// The one-click fixes `diag` offers at the editor's `version` (R-M5-12): one id for a
+    /// fresh lint diagnostic of a rule with `Safe` fixes and exactly one fix
+    /// (`format::offers_one_click`); none for a mapped diagnostic (it was computed for an older
+    /// version: ADR 0010 `## m5-t36`, C-M5-9), an `Unsafe` or a multi-candidate fix, or any
+    /// other version. The diagnostics renderer lists these in `EditorDiagnostic::fixes`, so the
+    /// hover card and the problems panel show Apply fix for exactly them. The same diagnostic
+    /// asked again at the same version gets the same id.
+    pub fn fix_ids(&self, doc: DocId, version: u64, diag: &Diag) -> SmallVec<[FixId; 1]> {
+        let Some(sh) = self.shared_of(doc) else {
+            return SmallVec::new();
+        };
+        if version != sh.editor_version.get() || !crate::format::offers_one_click(diag) {
+            return SmallVec::new();
+        }
+        let mut lang = sh.lang.borrow_mut();
+        let fresh = lang
+            .diags
+            .values()
+            .any(|(v, ds)| *v == version && ds.iter().any(|d| d == diag));
+        if !fresh {
+            return SmallVec::new();
+        }
+        lang.fixes.retain(|_, (v, _)| *v == version);
+        if let Some((id, _)) = lang.fixes.iter().find(|(_, (_, a))| a.diag == *diag) {
+            return SmallVec::from_buf([*id]);
+        }
+        let Some(buffer) = lang.buffer.as_ref() else {
+            return SmallVec::new();
+        };
+        let r = usize::from(diag.range.start())..usize::from(diag.range.end());
+        if r.end > buffer.len_bytes() {
+            return SmallVec::new();
+        }
+        let expected: Arc<str> = Arc::from(buffer.slice(r).into_owned());
+        let sql_mode_known = lang.lint.as_ref().is_some_and(|c| c.sql_mode_known);
+        let n = self.fix_ids.get() + 1;
+        self.fix_ids.set(n);
+        let id = FixId(n);
+        lang.fixes.insert(
+            id,
+            (
+                version,
+                FixAsk {
+                    diag: diag.clone(),
+                    expected,
+                    sql_mode_known,
+                },
+            ),
+        );
+        SmallVec::from_buf([id])
+    }
+
+    // ## m5-t40-fr1 (I4d)
+    /// The diagnostics of `doc` that touch `range` at the editor's `version`, as the editor
+    /// draws them: severity and source mapped, `message` rendered by the caller (Fluent, the
+    /// app's), and **`fixes` filled from [`Self::fix_ids`]** — so the hover card and the
+    /// problems panel offer Apply fix for exactly the one-click fixes, and for no mapped
+    /// diagnostic. `LanguageService::diagnostics` (Task 39) returns these.
+    pub fn editor_diagnostics(
+        &self,
+        doc: DocId,
+        version: u64,
+        range: Range<usize>,
+        message: &dyn Fn(&Diag) -> hacivat_ui_core::gpui_surface::SharedString,
+    ) -> Vec<hacivat_ui_editor::EditorDiagnostic> {
+        use hacivat_ui_editor::{DiagSource as Src, Severity as Sev};
+        self.analysis_diagnostics(doc, version, range)
+            .iter()
+            .map(|d| hacivat_ui_editor::EditorDiagnostic {
+                range: usize::from(d.range.start())..usize::from(d.range.end()),
+                severity: match d.severity {
+                    sql_syntax::Severity::Info => Sev::Info,
+                    sql_syntax::Severity::Warning => Sev::Warning,
+                    sql_syntax::Severity::Error => Sev::Error,
+                },
+                source: match d.source {
+                    sql_syntax::DiagSource::Parse | sql_syntax::DiagSource::PgOracle => Src::Parse,
+                    sql_syntax::DiagSource::Resolve => Src::Semantic,
+                    sql_syntax::DiagSource::Lint => Src::Lint,
+                    sql_syntax::DiagSource::Execution => Src::Execution,
+                },
+                message: message(d),
+                code: Some(hacivat_ui_core::gpui_surface::SharedString::from(
+                    d.code.to_string(),
+                )),
+                fixes: self.fix_ids(doc, version, d),
+                stale: false,
+            })
+            .collect()
+    }
+
+    // ## m5-t40-fr2
+    /// Test hook: how many `normalize_keywords` calls this service's keyword-case jobs made
+    /// (one per run of at most `MAX_RUN` statements).
+    #[doc(hidden)]
+    pub fn normalize_calls(&self) -> usize {
+        self.normalize_calls.load(Ordering::Relaxed)
+    }
+
+    // ## m5-t40-fr1 (I4b)
+    /// Test hook: the text fix `fix` remembers for its diagnostic's range becomes `text`, so a
+    /// test reaches `fix_job`'s second line of defence (C-M5-9: the range's text in the asked
+    /// version must still be the remembered one) without changing the version.
+    #[cfg(feature = "test-support")]
+    pub fn set_fix_expected_text(&self, doc: DocId, fix: FixId, text: &str) {
+        if let Some(sh) = self.shared_of(doc)
+            && let Some((_, ask)) = sh.lang.borrow_mut().fixes.get_mut(&fix)
+        {
+            ask.expected = Arc::from(text);
+        }
+    }
+
+    /// Test hook: while on, format and fix jobs run as if libpg_query's thread could not be
+    /// reached (`sql_oracle_pg::stack::simulate_unavailable_on_this_thread` on the pool job):
+    /// a PostgreSQL fix must be refused, and a statement whose fingerprint cannot be checked is
+    /// left as it was.
+    #[doc(hidden)]
+    pub fn simulate_oracle_unavailable(&self, on: bool) {
+        self.fix_oracle_down.store(on, Ordering::SeqCst);
+    }
+
+    /// Sends a point read of `kind` at `version` and polls it; `land` gets its outcome (`None`
+    /// after `timeout`) on the UI thread, from a later task. A newer request of the same kind
+    /// cancels this one.
+    #[allow(clippy::too_many_arguments)]
+    fn point_job<T: Send + 'static>(
+        &self,
+        sh: &Rc<DocShared>,
+        host: &Arc<AnalysisHost>,
+        file: FileId,
+        version: u64,
+        kind: ReqKind,
+        entry: &'static str,
+        read: ReadFn<T>,
+        timeout: std::time::Duration,
+        land: impl FnOnce(Option<Outcome<T>>, &mut App) + 'static,
+        cx: &mut App,
+    ) -> RequestId {
+        let id = self.next_id();
+        let slot = Slot::new();
+        let ticket = Arc::new(Ticket::default());
+        host.send(Cmd::Read(Box::new(PointRead {
+            file,
+            version,
+            entry,
+            read,
+            slot: slot.clone(),
+            ticket: ticket.clone(),
+            stats: host.stats.clone(),
+            tries: 0,
+        })));
+        let weak = Rc::downgrade(sh);
+        let ex = cx.background_executor().clone();
+        let t = ticket.clone();
+        let reopen_host = host.clone();
+        let poll = cx.spawn(async move |cx| {
+            let wait = move |d| ex.timer(d);
+            let outcome = wait_outcome(&slot, timeout, &wait).await;
+            if outcome.is_none() {
+                t.cancel();
+            }
+            if let Some(sh) = weak.upgrade() {
+                match &outcome {
+                    Some(Outcome::NotOpen) => {
+                        let _ = reopen_for(&sh, &reopen_host, None);
+                    }
+                    Some(Outcome::OpenFailed(v)) => {
+                        let _ = reopen_for(&sh, &reopen_host, Some(*v));
+                    }
+                    _ => {}
+                }
+            }
+            cx.update(|cx| land(outcome, cx));
+        });
+        let old = sh.lang.borrow_mut().inflight.insert(
+            kind,
+            InFlight {
+                id,
+                ticket,
+                _poll: poll,
+            },
+        );
+        drop(old);
+        id
+    }
+
+    /// `format` and `keyword_case`'s request.
+    fn format_request(
+        &self,
+        doc: DocId,
+        version: u64,
+        scope: FormatScope,
+        keyword_case: bool,
+        reply: FormatReply,
+        cx: &mut App,
+    ) -> RequestId {
+        let Some((sh, host, file)) = self.readable(doc, version) else {
+            return RequestId::NONE;
+        };
+        let opts = crate::format_preview::format_options(&self.format.get());
+        let down = self.fix_oracle_down.clone();
+        let calls = self.normalize_calls.clone();
+        let read: ReadFn<FormatAnswer> = Box::new(move |a, f| {
+            with_oracle(&down, || {
+                if keyword_case {
+                    // The command is "Keyword case: UPPER" (`hv-cmd-editor-keyword-case`).
+                    crate::format::keyword_case_job(
+                        a,
+                        f,
+                        &scope,
+                        sql_fmt::KeywordCase::Upper,
+                        &calls,
+                    )
+                } else {
+                    crate::format::format_job(a, f, &scope, &opts, &calls)
+                }
+            })
+        });
+        let entry = if keyword_case {
+            "keyword_case"
+        } else {
+            "format"
+        };
+        let kind = if keyword_case {
+            ReqKind::KeywordCase
+        } else {
+            ReqKind::Format
+        };
+        self.point_job(
+            &sh,
+            &host,
+            file,
+            version,
+            kind,
+            entry,
+            read,
+            FORMAT_TIMEOUT,
+            move |outcome, cx| {
+                // Only an answer for the asked text lands (the editor checks the version too);
+                // anything else changes nothing and is not answered.
+                if let Some(Outcome::Ready { version: v, value }) = outcome
+                    && v == version
+                {
+                    reply(
+                        FormatOutcome {
+                            version,
+                            edits: Arc::from(value.edits),
+                            formatted: value.formatted,
+                            skipped: value.skipped,
+                            keyword_case_only: value.keyword_case_only,
+                            selected: value.selected,
+                        },
+                        cx,
+                    );
+                }
+            },
+            cx,
+        )
+    }
+}
+
 impl Drop for SqlLanguageService {
     fn drop(&mut self) {
         let Some(host) = self.host.get() else {
@@ -1718,12 +2083,18 @@ impl Drop for SqlLanguageService {
 // ## m5-t36
 /// The host configuration of a document.
 fn config_of(sh: &DocShared, mode: ResolveMode) -> FileConfig {
-    FileConfig {
-        connection: sh.lang.borrow().binding.as_ref().map(|b| b.conn),
+    let lang = sh.lang.borrow();
+    let mut config = FileConfig {
+        connection: lang.binding.as_ref().map(|b| b.conn),
         mode,
         reduced_tier: sh.doc_ctx.get().tier != Tier::Full,
         ..FileConfig::default()
+    };
+    // ## m5-t40-lint-config: the document's lint configuration (Task 36's carry).
+    if let Some(lint) = &lang.lint {
+        config.lint = lint.clone();
     }
+    config
 }
 
 fn text_range(r: &Range<usize>) -> TextRange {
@@ -2714,6 +3085,101 @@ impl LanguageService for SqlLanguageService {
     }
 
     // ## m5-t36
+    // ## m5-t40-format
+    fn format(
+        &self,
+        doc: DocId,
+        version: u64,
+        scope: FormatScope,
+        reply: FormatReply,
+        cx: &mut App,
+    ) -> RequestId {
+        self.format_request(doc, version, scope, false, reply, cx)
+    }
+
+    // ## m5-t40-format
+    fn keyword_case(
+        &self,
+        doc: DocId,
+        version: u64,
+        scope: FormatScope,
+        reply: FormatReply,
+        cx: &mut App,
+    ) -> RequestId {
+        self.format_request(doc, version, scope, true, reply, cx)
+    }
+
+    // ## m5-t40-format (R-M5-12)
+    /// Verifies fix `fix` (an id `fix_ids` gave for this version) on the pool and answers its
+    /// edits, or why not: `Stale` for another version or a fix not offered at it, `NotVerified`
+    /// for any refusal of the verification (the PG oracle unavailable or too slow included).
+    /// Never applied unverified.
+    fn apply_fix(
+        &self,
+        doc: DocId,
+        version: u64,
+        fix: FixId,
+        reply: FixReply,
+        cx: &mut App,
+    ) -> RequestId {
+        let refuse = |why: Refusal, reply: FixReply, cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| reply(FixOutcome::Refused(why), cx));
+            })
+            .detach();
+        };
+        let Some((sh, host, file)) = self.readable(doc, version) else {
+            if self.shared_of(doc).is_some() {
+                refuse(Refusal::Stale, reply, cx);
+                return self.next_id();
+            }
+            return RequestId::NONE;
+        };
+        let ask = sh
+            .lang
+            .borrow()
+            .fixes
+            .get(&fix)
+            .filter(|(v, _)| *v == version)
+            .map(|(_, a)| a.clone());
+        let Some(ask) = ask else {
+            refuse(Refusal::Stale, reply, cx);
+            return self.next_id();
+        };
+        let down = self.fix_oracle_down.clone();
+        let read: ReadFn<FixAnswer> =
+            Box::new(move |a, f| with_oracle(&down, || crate::format::fix_job(a, f, &ask)));
+        self.point_job(
+            &sh,
+            &host,
+            file,
+            version,
+            ReqKind::Fix,
+            "fix",
+            read,
+            FIX_TIMEOUT,
+            move |outcome, cx| {
+                let answer = match outcome {
+                    Some(Outcome::Ready {
+                        version: v,
+                        value: Ok(edits),
+                    }) if v == version && !edits.is_empty() => FixOutcome::Edits {
+                        version,
+                        edits: Arc::from(edits),
+                    },
+                    Some(Outcome::Stale)
+                    | Some(Outcome::Ready {
+                        value: Err(Refusal::Stale),
+                        ..
+                    }) => FixOutcome::Refused(Refusal::Stale),
+                    _ => FixOutcome::Refused(Refusal::NotVerified),
+                };
+                reply(answer, cx);
+            },
+            cx,
+        )
+    }
+
     fn status(&self, doc: DocId) -> LanguageStatus {
         let Some(sh) = self.shared_of(doc) else {
             return LanguageStatus::default();

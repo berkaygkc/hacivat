@@ -3528,6 +3528,51 @@ lines; `hacivat-sql-editor/src/{preview,service}.rs`.)
   be cut, ellipsized or out of its card. It found one more: the literal case Select ellipsized
   "Anahtar sözcükler gibi" at 200 px; the Select rows are 236 px now.
 
+## m5-t40 — the format commands (SQL-FMT in the editor; R-M5-18)
+
+(Task 40: `hacivat-ui-editor/src/commands/format.rs`; named exceptions `commands/mod.rs` (the
+three stub rows are commands now; `stub`/`not_yet` kept, unused, for a later seam),
+`service.rs` (`FormatOutcome::keyword_case_only`, `LanguageService::keyword_case` with a
+declining default), `view.rs` (`EditorEvent::Formatted`); tests `tests/format_commands.rs`,
+`seams_m5.rs` (`FILLED_BY_T40`, the keyword-case default declines), `commands.rs` (comment);
+app `seams_m5.rs` (the three rows filled, enabled and listed; the toast's new signature).)
+
+- **`editor.reformat`** (⇧⌥F; Linux also Ctrl+Shift+I) asks `LanguageService::format` with the
+  selection's scope: the non-empty ranges of every caret (`FormatScope::Selections`), else the
+  main caret (`Caret`). **`editor.reformat_file`** asks `Document`. **`editor.keyword_case`**
+  asks the new `LanguageService::keyword_case` with the selection's scope (default: declined,
+  F31). A read-only editor asks nothing.
+- **Landing.** The reply is deferred to the editor; its edits land only when the answer's
+  version is the asked one and still the editor's. Then: `seal_history`, one `change`
+  (`input.reformat`), `seal_history` — one undo group that never joins typing. Otherwise
+  nothing changes and `hv-format-not-applied` is announced. An answer with no edits and no
+  skip says `hv-format-already` through the status bar's transient message (`say`). The host
+  hears `EditorEvent::Formatted { outcome, applied }` (the app's format toast).
+- **Carets kept by anchors** (`map_offset`): a caret inside a same-length rewrite (a re-cased
+  keyword) keeps its column in the word; inside another replaced range it goes to the end of
+  the new text; an insertion exactly at a caret stays after it; anything else moves with its
+  text. The selection is passed to the transaction (`Some(..)`), not left to the default map.
+- The commands seal nothing themselves (`seals_history: false`): the seal belongs to the
+  answer that lands later.
+
+## m5-t40-fr1 — review fix round 1 (supersedes the m5-t40 points named below)
+
+- **Carets kept by anchors (I2; supersedes `## m5-t40`'s rule).** Inside a replaced range a
+  caret goes after the same number of non-blank characters in the new text as it had before it
+  in the old text (`map_offset` takes the replaced texts). The real formatter coalesces a
+  re-cased keyword with the blank run beside it into one edit of another length, where the old
+  column rule sent the caret to the edit's end. A caret in blanks goes after the word before
+  them; an insertion exactly at a caret stays after it. Tests:
+  `a_coalesced_keyword_and_blank_edit_keeps_the_caret_in_the_word` (unit) and the app's
+  `a_caret_in_a_keyword_next_to_collapsed_blanks_stays_in_the_word` (the real service).
+- **The status message (m5):** an answer with no edit and nothing skipped says
+  `hv-format-already` only when a statement was formatted, else `hv-format-nothing` ("No
+  statement to format here").
+- **Apply fix (I4d):** the editor still offers the first of `EditorDiagnostic::fixes`; the SQL
+  service now fills them (`SqlLanguageService::editor_diagnostics`, ADR 0010
+  `## m5-t40-fr1`). Wiring the trait's `diagnostics` to it is T39's (blocking carry).
+- **R-M5-97:** the toolbar Format button and Explain ▾ menu are Task 44's.
+
 ## m5-t38 — the completion popup's notices and accept hook (UI-EDIT-16 steps 3–4)
 
 M5 Task 38 (the `## m5-t07` "Left to Task 38" items). Engine side: ADR 0010 `## m5-t38`.

@@ -17,6 +17,8 @@ pub mod find_bar;
 pub mod format_toast;
 // ## m3b-t01b-seams: the idle-transaction toast (Task 22).
 pub mod idle_toast;
+// ## m5-t40-lint-config: what each console's service formats and lints with.
+pub(crate) mod lint_wiring;
 // ## m5-t38-completion: a console's language binding (catalog, settings, usage).
 pub mod language;
 pub mod registry;
@@ -55,4 +57,6 @@ pub fn install(cx: &mut App) {
     // ## m3b-t22-tx-ui (named exception): the transaction mirror and the idle reminders.
     tx_badge::install(cx);
     idle_toast::install(cx);
+    // ## m5-t40-lint-config (named line)
+    lint_wiring::install(cx);
 }
