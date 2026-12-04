@@ -16,7 +16,8 @@ use sql_dialect::{ClientFlavor, DialectCtx, DialectId, LexModes, PgWireFlavor, S
 use sql_safety::own_backend_hooks::{PgCrossCheck, apply_pg_cross_check, pg_cross_check};
 use sql_safety::{
     Actor, ClassifyCtx, CoarseClass, EffectSet, Expect, GateClass, Profile, ReasonCode, RiskFlags,
-    SafetyReport, StmtKind, Verdict, classify, decide, gate_class, own_backend_classify,
+    SafetyReport, StmtKind, Verdict, classify, classify_interim_reference, decide, gate_class,
+    own_backend_classify,
 };
 
 fn ctx_with(d: DialectId, version: Option<ServerVersion>, modes: Option<LexModes>) -> ClassifyCtx {
@@ -616,5 +617,118 @@ fn known_gaps_each_have_an_own_verdict() {
                 assert!(read_only_denies(&r), "{} on {d}", g.id);
             }
         }
+    }
+}
+
+/// ## m5-t26b (R-M5-99): MySQL's `EXPLAIN ANALYZE [FORMAT=TREE] UPDATE|DELETE …`, single- and
+/// multi-table, is read by our grammar, so the switched `classify` reports what the interim path
+/// (the pre-switch classifier) reported: an `Explain { analyze: true }` with the inner statement's
+/// write, the `EXPLAIN_ANALYZE` flag and reason, and the inner statement's gate class (the gate's
+/// D-062 rollback wrap reads these). What the grammar still does not read stays a parse-error
+/// denial: `EXPLAIN ANALYZE INSERT|REPLACE`, a `FORMAT` before `ANALYZE`, and MariaDB's
+/// `EXPLAIN ANALYZE` (its statement is `ANALYZE <stmt>`).
+#[test]
+fn mysql_explain_analyze_of_update_and_delete_is_the_inner_write() {
+    let ctx = ctx_with(DialectId::MySql, None, None);
+    for (sql, want) in [
+        (
+            "EXPLAIN ANALYZE UPDATE t SET a = 1 WHERE id = 1",
+            GateClass::Dml,
+        ),
+        ("EXPLAIN ANALYZE UPDATE t SET a = 1", GateClass::DmlUnsafe),
+        ("EXPLAIN ANALYZE DELETE FROM t WHERE id = 1", GateClass::Dml),
+        ("EXPLAIN ANALYZE DELETE FROM t", GateClass::DmlUnsafe),
+        (
+            "EXPLAIN ANALYZE FORMAT=TREE UPDATE t SET a = 1 WHERE id = 1",
+            GateClass::Dml,
+        ),
+        (
+            "EXPLAIN ANALYZE FORMAT = TREE DELETE FROM t",
+            GateClass::DmlUnsafe,
+        ),
+        (
+            "explain analyze format = tree delete from t where id = 1",
+            GateClass::Dml,
+        ),
+        (
+            "EXPLAIN ANALYZE UPDATE t JOIN u ON u.id = t.id SET t.a = u.a WHERE u.b = 1",
+            GateClass::Dml,
+        ),
+        (
+            "EXPLAIN ANALYZE DELETE t FROM t JOIN u ON u.id = t.id WHERE u.b = 1",
+            GateClass::Dml,
+        ),
+        (
+            "EXPLAIN ANALYZE DELETE FROM t USING t JOIN u ON u.id = t.id WHERE u.b = 1",
+            GateClass::Dml,
+        ),
+        (
+            "EXPLAIN ANALYZE FORMAT=TREE DELETE t, u FROM t JOIN u ON u.id = t.id WHERE u.b = 1",
+            GateClass::Dml,
+        ),
+    ] {
+        let r = classify(sql, &ctx);
+        assert_eq!(r.items.len(), 1, "{sql}: {r:?}");
+        let item = &r.items[0];
+        assert!(
+            !has(&r, ReasonCode::ParseError) && !has(&r, ReasonCode::ParserDisagreement),
+            "{sql}: {r:?}"
+        );
+        assert_eq!(item.kind, StmtKind::Explain { analyze: true }, "{sql}");
+        assert!(item.flags.contains(RiskFlags::EXPLAIN_ANALYZE), "{sql}");
+        assert!(has(&r, ReasonCode::ExplainAnalyze), "{sql}");
+        assert!(
+            item.effects.contains(EffectSet::WRITE_DATA),
+            "{sql}: {item:?}"
+        );
+        assert_eq!(gate(&r), want, "{sql}: {r:?}");
+        assert!(read_only_denies(&r), "{sql}");
+        // The pre-switch verdict: the same kind, gate class and decision in every cell.
+        let old = classify_interim_reference(sql, &ctx);
+        assert_eq!(old.items[0].kind, item.kind, "{sql}: {old:?}");
+        assert_eq!(gate(&old), gate(&r), "{sql}");
+        for p in [
+            Profile::ReadOnly,
+            Profile::ReadOnlyPlusExplain,
+            Profile::ReadWriteDml,
+            Profile::Ddl,
+            Profile::Admin,
+        ] {
+            for a in [Actor::Human, Actor::AiAgent, Actor::Automation] {
+                assert_eq!(
+                    decide(&r, p, a).verdict,
+                    decide(&old, p, a).verdict,
+                    "{sql} {p:?} {a:?}"
+                );
+            }
+        }
+    }
+    // Fail closed: what the grammar does not read is a parse error, denied in every profile.
+    // The comma join form of a multi-table `UPDATE` is read by our grammar, but the second
+    // opinion (`sqlparser`) refuses it under `EXPLAIN ANALYZE` (the pre-switch path denied it
+    // too): either reading failing denies (R-M5-7).
+    let maria = ctx_with(DialectId::MariaDb, None, None);
+    for (sql, ctx) in [
+        (
+            "EXPLAIN ANALYZE UPDATE t, u SET t.a = u.a WHERE u.id = t.id",
+            &ctx,
+        ),
+        ("EXPLAIN ANALYZE INSERT INTO t VALUES (1)", &ctx),
+        ("EXPLAIN ANALYZE REPLACE INTO t VALUES (1)", &ctx),
+        ("EXPLAIN FORMAT=TREE ANALYZE DELETE FROM t", &ctx),
+        ("EXPLAIN ANALYZE FORMAT=TREE", &ctx),
+        ("EXPLAIN ANALYZE DELETE FROM t", &maria),
+        ("EXPLAIN ANALYZE UPDATE t SET a = 1 WHERE id = 1", &maria),
+    ] {
+        let r = classify(sql, ctx);
+        assert_eq!(r.request_class, CoarseClass::Unknown, "{sql}: {r:?}");
+        assert!(has(&r, ReasonCode::ParseError), "{sql}: {r:?}");
+        assert!(
+            matches!(
+                decide(&r, Profile::Admin, Actor::Human).verdict,
+                Verdict::Deny(_)
+            ),
+            "{sql}"
+        );
     }
 }

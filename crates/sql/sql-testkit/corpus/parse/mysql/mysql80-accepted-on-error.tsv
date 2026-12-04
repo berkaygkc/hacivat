@@ -300,6 +300,8 @@ probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE TABLE t SELECT *
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE VIEW v AS SELECT 1
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	CREATE VIEW v AS SELECT a FROM t WITH CHECK OPTION
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	DESC db.t a
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	EXPLAIN ANALYZE DELETE FROM t
+probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	EXPLAIN ANALYZE FORMAT = TREE DELETE FROM t
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	EXPLAIN DELETE FROM t WHERE a = 1
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	EXPLAIN INSERT INTO t VALUES (1)
 probe:sql-parser/tests/golden/mysql/stmt_probes.txt	1142	SHOW COLUMNS IN t IN db WHERE Field = 'a'
@@ -537,6 +539,7 @@ sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a IN
 sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a INT, b INT GENERATED ALWAYS AS (a + 1) VIRTUAL)
 sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a JSON DEFAULT (JSON_ARRAY()))
 sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	CREATE TABLE hv_t20_a (a VARCHAR(10) DEFAULT 'x')
+sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	EXPLAIN ANALYZE UPDATE t SET a = 1
 sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	EXPLAIN DELETE FROM t
 sql-testkit/corpus/parse/mysql/inferred_t16.sql	1142	EXPLAIN UPDATE t SET a = 1
 sql-testkit/corpus/parse/mysql/inferred_t16.sql	1146	DESCRIBE SELECT * FROM t

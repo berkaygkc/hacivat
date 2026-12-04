@@ -2888,6 +2888,57 @@ fn plain_explain_of_dml_is_a_read_and_explain_analyze_asks_on_production() {
     assert_eq!(item.verdict, UnitVerdict::ExplainAnalyzeRollback);
 }
 
+/// ## m5-t26b (R-M5-99): the classifier switch keeps M3b's D-062 for MySQL. `EXPLAIN ANALYZE
+/// [FORMAT=TREE] UPDATE|DELETE …`, single- and multi-table, over the real (switched) classifier:
+/// the rollback wrap off production, asked first on production, never a parse-error denial.
+/// MariaDB has no `EXPLAIN ANALYZE` (its statement is `ANALYZE <stmt>`): still denied there.
+#[test]
+fn mysql_explain_analyze_of_dml_keeps_the_rollback_wrap_over_real_classify() {
+    let none = SuppressSet::default();
+    for text in [
+        "EXPLAIN ANALYZE UPDATE t SET a = 1 WHERE id = 1",
+        "EXPLAIN ANALYZE DELETE FROM t WHERE id = 1",
+        "EXPLAIN ANALYZE UPDATE t SET a = 1",
+        "EXPLAIN ANALYZE DELETE FROM t",
+        "EXPLAIN ANALYZE FORMAT=TREE UPDATE t SET a = 1 WHERE id = 1",
+        "EXPLAIN ANALYZE FORMAT = TREE DELETE FROM t WHERE id = 1",
+        "EXPLAIN ANALYZE UPDATE t JOIN u ON u.id = t.id SET t.a = u.a WHERE u.b = 1",
+        "EXPLAIN ANALYZE DELETE t FROM t JOIN u ON u.id = t.id WHERE u.b = 1",
+        "EXPLAIN ANALYZE DELETE FROM t USING t JOIN u ON u.id = t.id WHERE u.b = 1",
+    ] {
+        for (env, want) in [
+            (EnvTag::Dev, "explain-wrap"),
+            (EnvTag::Staging, "explain-wrap"),
+            (EnvTag::Production, "confirm"),
+        ] {
+            let item = real_item(DbmsKind::MySql, text, &mysql(env), &none);
+            assert_eq!(
+                shape(&item.decision),
+                want,
+                "{text} on {env:?}: {:?}",
+                item.decision
+            );
+            assert_eq!(
+                item.verdict,
+                UnitVerdict::ExplainAnalyzeRollback,
+                "{text} on {env:?}"
+            );
+        }
+    }
+    let prod = conn(DbmsKind::MariaDb, Some(EnvTag::Production));
+    for text in [
+        "EXPLAIN ANALYZE UPDATE t SET a = 1 WHERE id = 1",
+        "EXPLAIN ANALYZE DELETE FROM t WHERE id = 1",
+    ] {
+        let item = real_item(DbmsKind::MariaDb, text, &prod, &none);
+        assert_eq!(
+            deny_id(&item.decision),
+            "safety-reason-parse-error",
+            "{text}"
+        );
+    }
+}
+
 // ## m3b-t26-prod-unlock (fix round 2, N1/R1/A R1-m2): on production "don't ask again" never
 // applies, whatever the class or engine. Review B's pairs: A answered "don't ask again" (its key
 // recorded), then B of the same shape in the same console still asks before anything is sent.

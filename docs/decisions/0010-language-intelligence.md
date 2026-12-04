@@ -9945,3 +9945,69 @@ the editor half is ADR 0007 `## m5-t38-fr1`.)
   pre-decided alternative reading and two readings cut differently. Mutating each branch fails
   a test.
 - M-2: a pre-decided union always names a deciding reason (`AmbiguousBoundary` by default).
+
+## m5-t26b-explain-analyze-dml — MySQL `EXPLAIN ANALYZE` of UPDATE/DELETE (R-M5-99)
+
+(Task 26b, controller-ruled (R-M5-99: the classifier switch must not regress M3b's D-062
+`EXPLAIN ANALYZE` handling), on the m5 tip `2364215c`. The regression: after Task 26 made our
+Strict parser primary, `hacivat-app/tests/exec_ui_m3b.rs`
+`mysql_explain_analyze_execute_keeps_the_rollback_wrap` failed: MySQL production `EXPLAIN ANALYZE
+UPDATE t SET a = 1 WHERE id = 1` was `Deny(safety-reason-parse-error)` (class `Unknown`), not
+`Confirm` with verdict `ExplainAnalyzeRollback`. `m5-t16-fr1` had kept `EXPLAIN ANALYZE` to
+queries and listed its UPDATE/DELETE forms as gaps; before the switch sqlparser read them.)
+
+- **Grammar (supersedes `m5-t16-fr1`'s query-only `EXPLAIN ANALYZE` and the "Safety" entry of
+  `m5-t16c`'s "Left out" list for UPDATE/DELETE):** MySQL's `EXPLAIN ANALYZE [FORMAT = x]
+  UPDATE|DELETE …`, single- and multi-table (`UPDATE t JOIN u … SET`, `UPDATE t, u SET`, `DELETE
+  t FROM t JOIN u`, `DELETE t, u FROM …`, `DELETE FROM t USING …`, a leading `WITH`), is an
+  `EXPLAIN_STMT { EXPLAIN_OPTIONS { EXPLAIN_FLAG { 'ANALYZE' } EXPLAIN_FLAG { 'FORMAT' '=' NAME
+  }? } UPDATE_STMT | DELETE_STMT }`, the write read by its own dispatch row
+  (`grammar/mysql/utility.rs` `ANALYZABLE` gains `Update` and `Delete`). No node or `.ungram`
+  change (`gen-syntax --check` clean). The `FORMAT` values are the ones the query form already
+  took (no new acceptance there).
+- **Server evidence (Task 20's listings, CI run 46968950308):** MySQL 8.0.46 and 8.4.13 answered
+  `1142` (table access denied, after the parse) to `EXPLAIN ANALYZE UPDATE t SET a = 1`,
+  `EXPLAIN ANALYZE DELETE FROM t` and `EXPLAIN ANALYZE FORMAT = TREE DELETE FROM t`: the
+  grammar takes them. The multi-table forms have no server row; they follow the reference
+  manual ("multi-table UPDATE and DELETE") and run the same rule as the plain `EXPLAIN` of
+  them, which the servers parse (`EXPLAIN UPDATE|DELETE`, accepted-on-error `1142`). MariaDB
+  has no `EXPLAIN ANALYZE` (its statement is `ANALYZE <stmt>`, read since `m5-t16d`): the
+  `ANALYZE` flag stays `UnsupportedFeature` there; MariaDB's listings hold no row for these
+  statements (agree-reject).
+- **Still unread (fail closed, a parse-error denial):** `EXPLAIN ANALYZE INSERT|REPLACE` (the
+  servers parse `EXPLAIN ANALYZE INSERT …` (1142), but R-M5-99 rules UPDATE/DELETE only; it stays
+  in the we-reject listings and `switch_false_denials.tsv`), a `FORMAT` before `ANALYZE`, a
+  second `ANALYZE`/`EXPLAIN` inside, MariaDB's `EXPLAIN ANALYZE`.
+- **The classifier (`sql-safety` untouched):** the own walk already gives an `EXPLAIN_STMT` with
+  an `ANALYZE` flag the inner statement's effects, the `EXPLAIN_ANALYZE` flag and reason and the
+  kind `Explain { analyze: true }`, and the second opinion (`sqlparser`) reads these statements
+  with the same kind, so the switched report equals the interim one: class `Write`, gate class
+  `Dml` (with a `WHERE`) or `DmlUnsafe` (`NoWhere`), the same `decide` in all 15 cells, and the
+  gate's D-062 wrap (`ExplainAnalyzeRollback`; `Confirm` on production). One exception, not a
+  regression: `EXPLAIN ANALYZE UPDATE t, u SET …` (comma join) is read by our grammar, but
+  sqlparser refuses it under `EXPLAIN ANALYZE` (the interim path denied it too), so either
+  reading failing denies it (R-M5-7).
+- **Corpus and pinned listings (the documented procedures):** `gaps_t16.sql`'s two `EXPLAIN
+  ANALYZE UPDATE|DELETE` entries moved to `inferred_t16.sql` (same text, so the golden's
+  content-hash ids are unchanged; 143 gap entries stay, `corpora_hold_every_input`'s minimum 100
+  holds); `stmt_probes.txt`: `EXPLAIN ANALYZE DELETE FROM t` and `EXPLAIN ANALYZE FORMAT = TREE
+  DELETE FROM t` are `ok mysql` (`err mariadb` beside each). The MySQL listings are predicted
+  as `## m5-t16d` did (no Docker here): three rows leave `mysql80-we-reject.tsv` and
+  `mysql84-we-reject.tsv` (the two probes and the `UPDATE` entry), and the same three enter
+  `mysql80|84-accepted-on-error.tsv` with their `1142` (the `UPDATE` row's source is now
+  `inferred_t16.sql`); MySQL's rates gain three agreeing supported statements, MariaDB's one (the
+  `UPDATE` entry leaves the gap section). `switch_props.rs` `switch_false_denials.tsv` loses its
+  five fixed rows (`seed:752:t10all`, `seed:755:t10all`, `t20:mysql:1c615342576c7cb6`,
+  `t20:mysql:1ca76e94ce7cf855`, `t20:mysql:da04301103facbd9`: "a grammar fix removes rows"); the
+  frozen golden `interim_verdicts.tsv` and `relaxed.toml` are unchanged (the switch is monotone
+  on them).
+- **Tests:** `sql-parser/tests/mysql_utility.rs` `explain_analyze_of_update_and_delete` (the
+  trees on an unknown version, 8.0.46 and 8.4.13; MariaDB and the unread forms rejected);
+  `sql-safety/tests/own_backend.rs` `mysql_explain_analyze_of_update_and_delete_is_the_inner_write`
+  (the switched report against the interim reference; the fail-closed forms denied);
+  `hacivat-exec/tests/gate.rs` `mysql_explain_analyze_of_dml_keeps_the_rollback_wrap_over_real_classify`
+  (dev/staging `ExplainAnalyzeRollback`, production `Confirm` with that verdict; MariaDB
+  `safety-reason-parse-error`).
+- **Carries:** the controller's `docker-full` run confirms the predicted MySQL listings; a later
+  grammar task (or a PO ruling) may read `EXPLAIN ANALYZE INSERT|REPLACE`; `EXPLAIN ANALYZE` has
+  no version gate below MySQL 8.0.18 (pre-existing, as for the query form).
