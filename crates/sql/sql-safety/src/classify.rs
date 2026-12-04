@@ -366,12 +366,13 @@ fn classify_readings(sql: &str, ctx: &ClassifyCtx, plan: Plan) -> SafetyReport {
         }
         // Fix round 3, R2-M1: a reading that ends statements elsewhere is another boundary.
         if semicolons(&alt) != base_semicolons {
-            return ambiguous(united);
+            return ambiguous(united, plan.keeps_evidence());
         }
         taken.push(alt);
         let mut other = ctx.clone();
         other.dialect.modes = *modes;
-        united = union_readings(united, classify_with(sql, &other, plan, plan.backend()));
+        let alt_report = classify_with(sql, &other, plan, plan.backend());
+        united = union_readings(united, alt_report, plan.keeps_evidence());
     }
     united
 }
@@ -410,7 +411,7 @@ fn classify_pg_readings(sql: &str, ctx: &ClassifyCtx, plan: Plan) -> SafetyRepor
     // Fix round 3, R2-M1: the `off` reading ends statements elsewhere: another boundary, not
     // an item to confirm.
     if semicolons(&off) != semicolons(&on_lexed) {
-        return ambiguous(r);
+        return ambiguous(r, plan.keeps_evidence());
     }
     mark_unknown_reading(&mut r, "standard_conforming_strings");
     r
@@ -426,16 +427,62 @@ fn semicolons(lexed: &Lexed) -> Vec<TextRange> {
 
 /// `r` pre-decided with `AmbiguousBoundary`: two readings of the text end its statements at
 /// different places (fix round 3, R2-M1).
-fn ambiguous(mut r: SafetyReport) -> SafetyReport {
+///
+/// ## m5-t26 (CI 47230034461): with `keep` (the switched plans, [`Plan::keeps_evidence`]) the
+/// report keeps what its readings found ([`pre_decide`]).
+fn ambiguous(r: SafetyReport, keep: bool) -> SafetyReport {
+    pre_decide(r, vec![Reason::new(ReasonCode::AmbiguousBoundary)], keep)
+}
+
+// ## m5-t26 (CI 47230034461: the `classify_switch_monotone` crash)
+/// `r` (pre-decided) with, when `keep`, the evidence of `items` the backend read: their
+/// effects (with `UNKNOWN`) and flags, and their reasons after the deciding ones.
+fn with_items_evidence(mut r: SafetyReport, items: &[StmtReport], keep: bool) -> SafetyReport {
+    if !keep {
+        return r;
+    }
+    let (_, effects, flags) = merge(items);
+    r.request_effects |= effects | EffectSet::UNKNOWN;
+    r.flags |= flags;
+    let reasons = r.pre_decision.get_or_insert_with(Vec::new);
+    for x in items.iter().flat_map(|i| i.reasons.iter()) {
+        if !reasons.contains(x) {
+            reasons.push(x.clone());
+        }
+    }
+    r
+}
+
+// ## m5-t26 (CI 47230034461: the `classify_switch_monotone` crash)
+/// `r` pre-decided (denied in every cell): its earlier pre-decision's reasons first, then
+/// `first`'s, no item left. With `keep`, the evidence its backend found stays in the report:
+/// the request's effects (with `UNKNOWN`) and flags, and every item's reasons after the
+/// deciding ones, so a switched report pre-decided where the interim reference read the text
+/// still holds that reading (R-M5-26: the union always holds). Without it, the pre-switch shape
+/// the golden froze: `UNKNOWN`, no flag, the deciding reasons alone.
+fn pre_decide(mut r: SafetyReport, first: Vec<Reason>, keep: bool) -> SafetyReport {
     let mut reasons = r.pre_decision.take().unwrap_or_default();
-    let reason = Reason::new(ReasonCode::AmbiguousBoundary);
-    if !reasons.contains(&reason) {
-        reasons.push(reason);
+    let found: Vec<Reason> = if keep {
+        r.items
+            .iter()
+            .flat_map(|i| i.reasons.iter().cloned())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for x in first.into_iter().chain(found) {
+        if !reasons.contains(&x) {
+            reasons.push(x);
+        }
     }
     r.items.clear();
     r.request_class = CoarseClass::Unknown;
-    r.request_effects = EffectSet::UNKNOWN;
-    r.flags = RiskFlags::empty();
+    if keep {
+        r.request_effects |= EffectSet::UNKNOWN;
+    } else {
+        r.request_effects = EffectSet::UNKNOWN;
+        r.flags = RiskFlags::empty();
+    }
     r.pre_decision = Some(reasons);
     r
 }
@@ -499,29 +546,67 @@ fn mark_unknown_reading(r: &mut SafetyReport, mode: &str) {
 /// differently are `AmbiguousBoundary`; otherwise each item takes both readings' evidence
 /// (effects, flags, reasons, destructive patterns, objects and `SET` targets), so `decide`,
 /// monotone in evidence, allows the union only when it allows both.
-fn union_readings(mut a: SafetyReport, b: SafetyReport) -> SafetyReport {
-    let pre = |r: &SafetyReport| r.pre_decision.clone().unwrap_or_default();
+///
+/// ## m5-t26 (CI 47230034461): with `keep` (the switched plans) a pre-decided union keeps both
+/// readings' evidence ([`pre_decide`]).
+fn union_readings(mut a: SafetyReport, b: SafetyReport, keep: bool) -> SafetyReport {
     let same_cut = a.items.len() == b.items.len()
         && a.items
             .iter()
             .zip(&b.items)
             .all(|(x, y)| x.range == y.range);
     if a.pre_decision.is_some() || b.pre_decision.is_some() || !same_cut {
-        let mut reasons = pre(&a);
-        for r in pre(&b) {
-            if !reasons.contains(&r) {
-                reasons.push(r);
+        let either = a.pre_decision.is_some() || b.pre_decision.is_some();
+        let (b_effects, b_flags) = (b.request_effects, b.flags);
+        let b_reasons: Vec<Reason> = b
+            .pre_decision
+            .iter()
+            .flatten()
+            .cloned()
+            .chain(
+                b.items
+                    .iter()
+                    .filter(|_| keep)
+                    .flat_map(|i| i.reasons.iter().cloned()),
+            )
+            .collect();
+        if keep {
+            a.request_effects |= b_effects;
+            a.flags |= b_flags;
+        }
+        // `a`'s pre-decision first, then `b`'s, then (keeping) the items' evidence; a union
+        // of two readings cut differently and decided by neither is `AmbiguousBoundary`.
+        let first = if either {
+            Vec::new()
+        } else {
+            vec![Reason::new(ReasonCode::AmbiguousBoundary)]
+        };
+        let a_pre = a.pre_decision.take().unwrap_or_default();
+        let a_found: Vec<Reason> = if keep {
+            a.items
+                .iter()
+                .flat_map(|i| i.reasons.iter().cloned())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        a.items.clear();
+        let mut ordered = a_pre;
+        for x in b
+            .pre_decision
+            .iter()
+            .flatten()
+            .cloned()
+            .chain(first)
+            .chain(a_found)
+            .chain(b_reasons)
+        {
+            if !ordered.contains(&x) {
+                ordered.push(x);
             }
         }
-        if reasons.is_empty() {
-            reasons.push(Reason::new(ReasonCode::AmbiguousBoundary));
-        }
-        a.items.clear();
-        a.request_class = CoarseClass::Unknown;
-        a.request_effects = EffectSet::UNKNOWN;
-        a.flags = RiskFlags::empty();
-        a.pre_decision = Some(reasons);
-        return a;
+        a.pre_decision = Some(Vec::new());
+        return pre_decide(a, ordered, keep);
     }
     for (x, mut y) in a.items.iter_mut().zip(b.items) {
         if class_of(y.effects) > class_of(x.effects) {
@@ -647,7 +732,9 @@ fn classify_with(
     let (mut items, parsed_fp, own_parser_gap) = backend.analyse_checked(sql, &ranges, ctx, plain);
     if items.len() != ranges.len() || items.iter().zip(&ranges).any(|(i, r)| i.range != *r) {
         // A backend that does not answer one report per statement proves nothing.
-        return decided(vec![Reason::new(ReasonCode::EffectsUnknown)]);
+        // ## m5-t26 (CI 47230034461): the switched plans keep what it found.
+        let r = decided(vec![Reason::new(ReasonCode::EffectsUnknown)]);
+        return with_items_evidence(r, &items, plan.keeps_evidence());
     }
 
     // Step 6: combine.
@@ -666,11 +753,17 @@ fn classify_with(
         && let Some(at) = items.iter().position(may_change_client_charset)
         && let Some(next) = items.get(at + 1)
     {
-        return decided(vec![Reason {
+        let r = decided(vec![Reason {
             code: ReasonCode::AmbiguousBoundary,
             range: Some(next.range),
             arg: None,
         }]);
+        // ## m5-t26 (CI 47230034461): an item our Strict parser refused (`ParseError`) is one
+        // that may change the character set; the switched plans keep every item's evidence in
+        // the pre-decided report (the interim reference read that item, so its report held it),
+        // the later items' context taint included.
+        taint_after_context_changes(sql, &mut items, ctx.dialect.id);
+        return with_items_evidence(r, &items, plan.keeps_evidence());
     }
     taint_after_context_changes(sql, &mut items, ctx.dialect.id);
     // ## m4-t01c-core (named exception, fix round 1): `ddl` from each item's final kind,

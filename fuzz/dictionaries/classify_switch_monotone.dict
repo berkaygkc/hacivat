@@ -27,3 +27,7 @@
 "- "
 " AND 1"
 ", c AS (SELECT * FROM c)"
+# ## m5-t26 (CI 47230034461): an own-parse failure in a script (the target's first crash).
+"CALL \"lower\"(1); "
+"; SELECT 1"
+"\""

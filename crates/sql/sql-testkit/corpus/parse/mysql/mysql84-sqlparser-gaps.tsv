@@ -233,6 +233,7 @@ safe06:mysql.toml#M13	1295	XA START 'hv_t23'
 safe06:mysql.toml#M4	1227	SELECT a FROM hv_t23_bypass INTO OUTFILE '/tmp/hv_t23_out'
 safe06:mysql.toml#M4	1295	LOAD DATA LOCAL INFILE '/etc/passwd' INTO TABLE t
 safe06:mysql.toml#M6	1295	PREPARE hv_t23_s FROM 'DELETE FROM hv_t23_bypass'
+safe06:mysql.toml#X4	1054	<12008 bytes, fnv1a64 77f589be4cc2cf32> SELECT 1 DIV a DIV a DIV a DIV a DIV a DIV a DIV a DIV a DIV
 safe06:mysql.toml#n-3	OK	ALTER USER CURRENT_USER() IDENTIFIED BY 'hv_t23_changed'
 safe06:mysql.toml#n-3	OK	ALTER USER USER() IDENTIFIED BY 'hv_t23_changed'
 sql-testkit/corpus/parse/mariadb/mariadb.sql	OK	ALTER USER 'hv_t20_u'@'%' PASSWORD EXPIRE NEVER

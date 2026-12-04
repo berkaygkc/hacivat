@@ -1378,6 +1378,15 @@ jobs:
               texts.append("SELECT " + "(SELECT " * n + "1" + ")" * n)
               texts.append("SELECT " + "CASE WHEN 1 THEN " * 100 + "1" + " END" * 100)
               texts.append("SELECT 1" + " UNION SELECT 1" * n)
+          # ## m5-t26 (CI 47230034461): the switch target's crash (an own-parse failure in a
+          # script) and its siblings.
+          texts += [
+              'CALL "lower"(1); SELECT 1',
+              'SELECT 1; CALL "lower"(1)',
+              'CALL "lower"(1); SET NAMES gbk; SELECT 1',
+              "SELECT 'a\\' , SLEEP(1) -- '; SELECT 1",
+              'SELECT "a" FROM t; CALL "p"(1); SELECT 2',
+          ]
           for t in texts:
               b = t.encode()
               (out / ("seed-" + hashlib.sha1(b).hexdigest())).write_bytes(b)

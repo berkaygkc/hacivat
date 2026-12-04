@@ -72,6 +72,16 @@ impl Plan {
         }
     }
 
+    // ## m5-t26 (CI 47230034461: the `classify_switch_monotone` crash)
+    /// Whether a report this plan pre-decides after its backend has read the text keeps that
+    /// reading's evidence (effects, flags, and every item's reasons after the deciding one), so
+    /// the switched report always holds the interim one (R-M5-26). The reference plans keep the
+    /// frozen pre-switch shape (an `UNKNOWN` report naming the deciding reason alone): the
+    /// golden is theirs.
+    pub(crate) fn keeps_evidence(self) -> bool {
+        matches!(self, Plan::PgWithCrossCheck | Plan::OwnPlusSecondOpinion)
+    }
+
     /// Whether libpg_query reads the text (the PostgreSQL rules of the orchestrator apply).
     pub(crate) fn is_pg(self) -> bool {
         matches!(self, Plan::PgWithCrossCheck | Plan::Pg)

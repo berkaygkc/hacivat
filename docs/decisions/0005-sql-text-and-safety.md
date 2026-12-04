@@ -3140,3 +3140,58 @@ regenerated (`gen-syntax`), and both sides of ADR 0005 and ADR 0010 are kept, `m
     `ALTER USER USER() …` (MySQL), which `sqlparser` still refuses. Our reading's codes
     (`ProcessExec`/`PrivilegeGrant`, `SchemaChange`) join the denial. `SWITCH_ADDED_REASONS`
     pins the three rows: stricter, still denied.
+
+### CI round (run 47230034461 on `b92c7904`); ruling R-M5-98
+
+Three failures, each fixed:
+
+- **The nightly `classify_switch_monotone` crash.**
+  - The crash input: `CALL "lower"(1); SELECT 1` on MySQL as a script. The switched report
+    held `UNKNOWN` alone where the interim one held `READ | ROUTINE_CALL | UNKNOWN` with
+    `EffectsUnknown` and `FnUnknown`.
+  - Cause: under the default modes `"lower"` is a string, so our Strict parser refuses
+    `CALL 'lower'(1)`. Its `ParseError` makes the item one that "may change the character set"
+    (the `m5-sec1` rule), and the script is pre-decided `AmbiguousBoundary`. That pre-decision
+    dropped what the second opinion and the pre-scan had read. The decision was already a
+    deny; the report was not a superset.
+  - The fix: a pre-decision taken after a reading keeps that reading's evidence on the switched
+    plans (`Plan::keeps_evidence`, `classify.rs` `pre_decide` / `with_items_evidence`): the
+    request's effects (with `UNKNOWN`), its flags, and every item's reasons after the deciding
+    ones. Items stay empty, and the deciding reason stays first, so `pre_decision[0]` reads as
+    before.
+  - It applies on all four paths:
+    - the `m5-sec1` character-set rule, with the later items' context taint;
+    - a backend that does not answer one report per statement;
+    - two lexing readings that end statements differently (`ambiguous`);
+    - the union of readings when one is pre-decided or the cuts differ (`union_readings`).
+  - The reference plans keep the frozen pre-switch shape, because the golden is theirs.
+  - Siblings checked:
+    - In the own backend, `TooComplex` (a Strict limit), `ParserDisagreement` and fix round 6's
+      bound all keep the union inside a view: they add a doubt and the second opinion is still
+      united, or (the bound) both plans return the same early `TooComplex`.
+    - At L0, the bounds pre-decide before any backend runs, identically on both plans.
+  - Tests:
+    - `an_own_parse_failure_keeps_the_union`: the crash and 13 siblings, around `SET NAMES`, a
+      token disagreement, the join, operator-chain and nesting bounds, and a `"` only one
+      reading makes an identifier;
+    - `scripts_of_golden_cases_keep_the_union`: every own-plan golden case in a script before
+      and after `SELECT 1`, modes unknown and known (12,164 scripts). Without the fix, 1,130 of
+      them failed.
+  - Fuzz: the crash and its siblings are seeded in `m5-fuzz-switch`, and the dictionary holds
+    their tokens.
+- **The `docker_m5_parse_oracle` listings moved.**
+  - `safe06:mysql.toml#X4` (`SELECT 1 DIV a …`, 12,008 bytes) entered the sqlparser-gap listing
+    of all five lines (MySQL 8.0 and 8.4; MariaDB 10.6, 10.11 and 11.4), not only the two MySQL
+    ones.
+  - The cause is fix round 6's bound in `second_opinion::read`, not a regression. Its cloning
+    work is far over `MAX_CLONING_WORK`, so the public `opinion` now refuses it (`TooComplex`)
+    instead of parsing it. `classify` already denied it at L0 with `TooComplex`.
+  - The row is added to the five listings, in their sort order.
+- **R-M5-98: MariaDB `EXECUTE IMMEDIATE` is denied in every profile, `Admin` included,** until
+  a grammar reads it (dynamic SQL; fail closed is acceptable).
+  - `docker_sec1_client_encoding` `production_consoles_never_split_a_literal` now expects
+    `deny` for `EXECUTE IMMEDIATE 'SET NAMES gbk'` on MariaDB, as a named exception.
+  - The test still proves a literal is never split: production has no route to gbk at all.
+- **Carry (a later grammar task):** read MariaDB `EXECUTE IMMEDIATE` and `CREATE SERVER` as
+  `DynamicSql` / `EffectsUnknown`. That restores `Admin`'s confirmation, and the sec1 row asks
+  first again.

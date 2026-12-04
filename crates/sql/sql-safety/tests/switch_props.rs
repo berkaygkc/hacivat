@@ -33,8 +33,8 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use sql_dialect::{ClientFlavor, DialectCtx, DialectId, LexModes, PgWireFlavor};
 use sql_safety::{
-    Actor, ClassifyCtx, CoarseClass, Expect, GateClass, Profile, ReasonCode, SafetyReport, Verdict,
-    classify, classify_interim_reference, decide, gate_class,
+    Actor, ClassifyCtx, CoarseClass, Expect, GateClass, MAX_JOIN_CHAIN, Profile, ReasonCode,
+    SafetyReport, Verdict, classify, classify_interim_reference, decide, gate_class,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -1620,6 +1620,181 @@ fn token_disagreement_still_denies_after_switch() {
             }
         }
     }
+}
+
+/// The fuzz target's check (`classify_switch_monotone`) on one text: every dialect of the own
+/// plan, one statement and a script, the lexing modes unknown and known. The failures, empty
+/// when the switched report holds the interim reference's whole report.
+fn fuzz_check(text: &str) -> Vec<String> {
+    fuzz_check_in(
+        text,
+        &[DialectId::MySql, DialectId::MariaDb, DialectId::Sqlite],
+    )
+}
+
+/// [`fuzz_check`] on `dialects` only.
+fn fuzz_check_in(text: &str, dialects: &[DialectId]) -> Vec<String> {
+    let mut failures = Vec::new();
+    for &d in dialects {
+        for expect in [Expect::SingleStatement, Expect::Script] {
+            let unknown = ClassifyCtx::new(DialectCtx::new(d, None), ClientFlavor::None, expect);
+            let known = unknown.clone().with_known_modes(LexModes::default_for(d));
+            for (modes, c) in [("unknown", unknown), ("known", known)] {
+                let new = classify(text, &c);
+                let old = classify_interim_reference(text, &c);
+                let at = format!("{d:?} {expect:?} modes {modes}");
+                if new.request_class < old.request_class {
+                    failures.push(format!(
+                        "{at}: class {:?} → {:?}",
+                        old.request_class, new.request_class
+                    ));
+                }
+                if !new.request_effects.contains(old.request_effects) {
+                    failures.push(format!(
+                        "{at}: effects {:?} → {:?} (new: {} items, pre-decision {:?})",
+                        old.request_effects,
+                        new.request_effects,
+                        new.items.len(),
+                        new.pre_decision
+                            .iter()
+                            .flatten()
+                            .map(|r| r.code)
+                            .collect::<Vec<_>>()
+                    ));
+                }
+                if !new.flags.contains(old.flags) {
+                    failures.push(format!("{at}: flags {:?} → {:?}", old.flags, new.flags));
+                }
+                let (oc, nc) = (golden::reason_codes(&old), golden::reason_codes(&new));
+                let lost: Vec<&String> = oc.difference(&nc).collect();
+                if !lost.is_empty() {
+                    failures.push(format!("{at}: reasons lost {lost:?}"));
+                }
+                for p in golden::PROFILES {
+                    for a in golden::ACTORS {
+                        let rank = |v: Verdict| match v {
+                            Verdict::Allow => 0,
+                            Verdict::Confirm(_) => 1,
+                            Verdict::Deny(_) => 2,
+                        };
+                        if rank(decide(&new, p, a).verdict) < rank(decide(&old, p, a).verdict) {
+                            failures.push(format!("{at}: {p:?}/{a:?} weaker"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    failures
+}
+
+/// ## m5-t26 (CI 47230034461, the nightly `classify_switch_monotone` crash): a statement our
+/// Strict parser refuses (`"lower"` is a string under MySQL's default modes, so `CALL
+/// 'lower'(1)` is no statement) still carries the second opinion's and the pre-scan's evidence:
+/// the switched report holds the interim one whole, in every reading, as one statement and in a
+/// script.
+#[test]
+fn an_own_parse_failure_keeps_the_union() {
+    let mut failures = Vec::new();
+    for text in [
+        "CALL \"lower\"(1); SELECT 1",
+        "CALL \"lower\"(1)",
+        "SELECT 1; CALL \"lower\"(1)",
+        // Siblings: the other pre-decisions after a reading. A refused statement before a
+        // character-set change and around one; a token disagreement (`ParserDisagreement`); our
+        // Strict limits (`TooComplex`) and the statement bounds of fix round 6 in a script; a
+        // `"` that only one lexing reading makes an identifier.
+        "CALL \"lower\"(1); SET NAMES gbk; SELECT 1",
+        "SET NAMES gbk; CALL \"lower\"(1)",
+        "SELECT 'a\\' , SLEEP(1) -- '; SELECT 1",
+        "CALL \"lower\"(1); SELECT 'a\\' , SLEEP(1) -- '",
+        "DELETE FROM \"t\"; SELECT 1",
+        "SELECT \"a\" FROM t; CALL \"p\"(1); SELECT 2",
+        "CALL \"lower\"(1); SELECT 1 FROM t0 JOIN t1 JOIN t2",
+        "PREPARE s FROM 'SELECT 1'; CALL \"lower\"(1)",
+    ] {
+        failures.extend(
+            fuzz_check(text)
+                .into_iter()
+                .map(|f| format!("{text:?} {f}")),
+        );
+    }
+    let joins: String = (1..=MAX_JOIN_CHAIN + 1)
+        .map(|i| format!(" JOIN t{i}"))
+        .collect();
+    for text in [
+        format!("CALL \"lower\"(1); SELECT * FROM t0{joins}"),
+        format!("SELECT * FROM t0{joins}; CALL \"lower\"(1)"),
+        format!("SELECT 1{}; CALL \"lower\"(1)", " + 1".repeat(1_100)),
+        format!(
+            "CALL \"lower\"(1); SELECT {}1{}",
+            "(".repeat(300),
+            ")".repeat(300)
+        ),
+    ] {
+        failures.extend(
+            fuzz_check(&text)
+                .into_iter()
+                .map(|f| format!("{:?}… {f}", &text[..40])),
+        );
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// ## m5-t26 (CI 47230034461): the same union, swept over every golden case of the own plan's
+/// dialects as a script with a plain read before and after it (an item-level pre-decision, such
+/// as a refused statement before a later one, is what a lone statement never meets).
+#[test]
+fn scripts_of_golden_cases_keep_the_union() {
+    let mut failures = Vec::new();
+    let mut n = 0;
+    for case in golden::cases() {
+        let d = case.ctx.dialect.id;
+        if !matches!(d, DialectId::MySql | DialectId::MariaDb | DialectId::Sqlite) {
+            continue;
+        }
+        for text in [
+            format!("{};\nSELECT 1", case.sql),
+            format!("SELECT 1;\n{}", case.sql),
+        ] {
+            n += 1;
+            for expect_known in [false, true] {
+                let mut c =
+                    ClassifyCtx::new(DialectCtx::new(d, None), ClientFlavor::None, Expect::Script);
+                if expect_known {
+                    c = c.with_known_modes(LexModes::default_for(d));
+                }
+                let new = classify(&text, &c);
+                let old = classify_interim_reference(&text, &c);
+                let (oc, nc) = (golden::reason_codes(&old), golden::reason_codes(&new));
+                if new.request_class < old.request_class
+                    || !new.request_effects.contains(old.request_effects)
+                    || !new.flags.contains(old.flags)
+                    || !oc.is_subset(&nc)
+                {
+                    failures.push(format!(
+                        "{} {d:?} known={expect_known}: effects {:?} → {:?}, reasons lost {:?}",
+                        case.id,
+                        old.request_effects,
+                        new.request_effects,
+                        oc.difference(&nc).collect::<Vec<_>>()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(n >= 5_000, "{n}");
+    assert!(
+        failures.is_empty(),
+        "{} of {n}:\n{}",
+        failures.len(),
+        failures
+            .iter()
+            .take(40)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }
 
 /// The read corpus entries the server itself rejects (R-M5-75 errata, Task 23's

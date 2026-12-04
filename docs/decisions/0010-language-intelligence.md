@@ -9463,3 +9463,16 @@ effects, reasons and gate class, on an unknown version and on 10.6.28.
 - `no_read_false_denials_remain` and `t16c_forms_are_read_by_our_grammar` are live.
 - Carry: our grammar does not yet read MariaDB's `ALTER TABLE … CONVERT`
   (`convert_forms_are_read_by_our_grammar` stays ignored).
+
+## m5-t26-ci — CI run 47230034461 (the record is ADR 0005 `## m5-t26`, "CI round")
+
+- The switch target's crash was `CALL "lower"(1); SELECT 1`. Our Strict parser refuses it and
+  the script is pre-decided, which dropped what the second opinion read. On the switched plans,
+  a pre-decision taken after a reading now keeps its effects, flags and item reasons; the
+  reference keeps its frozen shape. Tests: `an_own_parse_failure_keeps_the_union`,
+  `scripts_of_golden_cases_keep_the_union`.
+- `safe06:mysql.toml#X4` is a sqlparser gap on all five lines because of fix round 6's bound in
+  `second_opinion::read`.
+- R-M5-98: MariaDB `EXECUTE IMMEDIATE` is denied everywhere until a grammar reads it.
+- Carry: a grammar task reads MariaDB `EXECUTE IMMEDIATE` and `CREATE SERVER` as
+  `DynamicSql`/`EffectsUnknown`.
