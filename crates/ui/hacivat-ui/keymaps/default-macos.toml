@@ -1223,3 +1223,12 @@ context = "Problems"
 chord = "enter"
 command = "problems.open"
 context = "Problems"
+
+# ## m5-t39x (R-M5-23; ADR 0010 `## m5-t39x-integration`): Apply fix on the selected problem.
+# Alt+Enter (Option+Enter on macOS), the IntelliJ family's quick-fix chord; Enter stays
+# `problems.open`. No other context binds `alt-enter`.
+
+[[binding]]
+chord = "alt-enter"
+command = "problems.apply_fix"
+context = "Problems"

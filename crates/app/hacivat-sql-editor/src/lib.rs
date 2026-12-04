@@ -68,7 +68,7 @@ mod usage;
 
 pub use origin::DocOrigin;
 // ## m5-t39: the hover presenter the app implements, and the execution-error mapping.
-pub use diagnostics::Presenter;
+pub use diagnostics::{DiagRead, Presenter};
 #[doc(hidden)]
 pub use diagnostics::{PgOracleHold, hold_pg_oracle};
 pub use exec_diagnostics::{ExecEngine, ExecFailure, ServerPosition, error_range};

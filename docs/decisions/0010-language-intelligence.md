@@ -10182,3 +10182,96 @@ the editor half is ADR 0007 `## m5-t38-fr1`.)
   pre-decided alternative reading and two readings cut differently. Mutating each branch fails
   a test.
 - M-2: a pre-decided union always names a deciding reason (`AmbiguousBoundary` by default).
+
+## m5-t39x-integration — one-click fixes in the hover card and the Problems list (the T39 + T40 merge)
+
+(Task 39x, the integration task after Task 39 (`c8d046b2`, fix round 1) and `m5` at `2364215c`
+(Task 38, Task 26, Task 40) were merged; the merge is its own commit with both sides of every
+append kept and `SqlLanguageService`'s fields of both sides initialised in `Default`. Code:
+`hacivat-sql-editor/src/{service,diagnostics,lib}.rs` (named items below),
+`hacivat-app/src/console/lang.rs`, `hacivat-app/src/results/problems.rs`,
+`hacivat-ui-editor/src/{view,hover}.rs` (ADR 0007 `## m5-t39x-integration`), the keymap files
+(block `## m5-t39x`), FTL block `## m5-t39x-apply-fix`. Tests
+`hacivat-app/tests/fixes_m5.rs` (7).)
+
+### `LanguageService::diagnostics` is `editor_diagnostics` (the `## m5-t40-fr1` I4d blocking carry)
+
+- `SqlLanguageService::editor_diagnostics_with(doc, version, range, render)` (new; T40's
+  `editor_diagnostics` is now it with only the message set, so its tests are unchanged) builds
+  each editor item from the analysis diagnostics — range, severity, source (`Parse`/`PgOracle`
+  → `Parse`, `Resolve` → `Semantic`, `Lint`, `Execution`), the full code and **`fixes` from
+  `fix_ids`** — and hands it to `render`. At most `MAX_DRAWN`, the most severe first, then in
+  text order, before anything is rendered (T39-fr1 M6 moved here).
+- The trait's `diagnostics(doc, version, range)` (it answered nothing before) calls it with the
+  app's presenter, then adds the boundary refinement's `MissingSemicolonSuspected` hints. **No
+  presenter, no diagnostics**: nothing unrendered (a raw code or English) is ever answered.
+- `Presenter` gains `diagnostic(doc, &Diag, &DiagRead, &mut EditorDiagnostic)` and
+  `missing_semicolon(doc)` (defaults: nothing changes / the id). `DiagRead` gives the presenter
+  the document's dialect and a reader of its text, since the trait call has no `cx`.
+- The app's `AppPresenter` holds the app's `Arc<L10n>` (a language switch swaps its runtime in
+  place, `l10n_global::switch_locale`), and renders with T39's rules unchanged: the Fluent
+  message of `(code, args)`, the SQLite DQS wording and warning (C-M5-10, `## m5-t39-fr1` I1),
+  and the shown code (a lint rule's id without `lint.`; nothing for the other codes).
+- `console::lang::feed` pushes exactly `LanguageService::diagnostics` over the whole text, split
+  by source into the three whole-document pushes (`Parse`, `Semantic`, `Lint`). The hover card,
+  the squiggles and the Problems list therefore read one list, the fix ids included.
+
+### Apply fix in the hover card
+
+Task 8's card already offered Apply fix for an item's first `FixId` and landed the verified
+edits as one `input.apply_fix` undo group; it now gets the ids. A fix whose rule is `Unsafe`, a
+diagnostic with several candidate fixes, and a mapped (older-version) diagnostic have no id,
+so no button (R-M5-12, `## m5-t40`).
+
+### Apply fix in the Problems list
+
+- `ProblemRow::fixes` (the drawn item's). A row with a fix draws a compact ghost **Apply fix**
+  button (`hv-problems-apply-fix`; not a tab stop: the list keeps the focus and the keyboard
+  uses the command).
+- **`problems.apply_fix`** (context `Problems`, `hv-cmd-problems-apply-fix`, in the palette),
+  enabled only while the selected row has a fix. Both it and the button go through the editor's
+  own path, `EditorView::apply_fix` (the card's, `hover::request_fix`): one undo group,
+  verified at the editor's version, a refusal said by the editor (`hv-hover-fix-not-applied`).
+  The list keeps the focus.
+- **The key: Alt+Enter (⌥↩ on macOS) on every platform**, in the `Problems` context. Enter stays
+  `problems.open` (reveal the problem, focus the editor). Alt+Enter is the quick-fix chord of
+  the IntelliJ family (DataGrip's "Show Context Actions"), so the DataGrip preset needs no row
+  of its own. It collides with nothing: no keymap file or preset binds `alt-enter` in any
+  context; the `Console`/`Workspace` chords around the list are `cmd-.`/`ctrl-.` (cancel) and
+  `cmd-enter`/`ctrl-enter` (run, `Editor` only). Not `cmd-.` (VS Code's quick fix: it is
+  `exec.cancel` in `Console`, which holds the list) and not plain Enter. Enter is not a
+  printable key, so the macOS rule against Option-only printable chords does not apply.
+
+### A fix belongs to one version (pinned)
+
+`fix_ids` remembers each id with the editor's version; `apply_fix` answers `Refused(Stale)` for
+any other version. Applying a fix is an edit, so it moves the version on: the same id asked
+again is stale. After any other edit the old id is refused too, whichever path asks (the
+service, the card, the list). `a_stale_fix_is_refused` pins both: the old id after an edit,
+through the service and through `EditorView::apply_fix`, never changes the text; the new
+version's id applies once, moves the version on, and is refused the second time.
+Mutation check: with `apply_fix`'s version filter removed, the test fails at the first
+refusal (the old id answered `Edits`): the version, not the text recheck, refuses it.
+
+### Tests (`hacivat-app/tests/fixes_m5.rs`)
+
+- `lint_fix_applies_from_the_hover_card_in_{english,turkish}`: the NULL comparison's message is
+  the locale's Fluent text in the drawn item and the Problems row, both carry the one fix, the
+  card's diagnostic part has Apply fix in the locale; Show info twice and Enter apply it
+  (`SELECT * FROM t WHERE a IS NULL;`), the version moved on, one `editor.undo` restores the
+  text.
+- `lint_fix_applies_from_the_problems_list_in_{english,turkish}`: F8 selects the row, the
+  frame declares the row's Apply fix button in the locale, Alt+Enter applies it, the list keeps
+  the focus, one undo restores the text.
+- `an_unsafe_fix_offers_no_apply`: `suspicious.unused-cte` (an `Unsafe` fix): no id on the
+  drawn item, no button in the card or the list, Alt+Enter changes nothing.
+- `a_stale_fix_is_refused` (above).
+- `the_service_diagnostics_are_what_the_editor_draws`: the trait's answer has the drawn item's
+  message and fix ids, no raw id as a message, nothing at a version that is not the editor's.
+
+### Shots
+
+No shot scene draws the hover card or the Problems tab (the shots have no M5 module yet:
+ADR 0010 `## m5-t39`'s carry gives the Problems tab's shots to Task 44). **Carry (T44):** shots
+of the hover card with Apply fix and of the Problems list with a row's Apply fix (EN/TR); the
+existing shards were run for the touched console surfaces.

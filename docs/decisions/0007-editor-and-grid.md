@@ -3657,3 +3657,18 @@ M5 Task 38 (the `## m5-t07` "Left to Task 38" items). Engine side: ADR 0010 `## 
 - Tests: `hacivat-ui-editor/tests/completion_popup.rs` block `## m5-t38-fr1` (the review's
   probes A1–A5 and the service notices; the test `Fake` gained `probe_notice`,
   `probe_decline_from`, `probe_items_from`, named exception).
+
+## m5-t39x-integration — Apply fix from the host (the Problems list)
+
+(ADR 0010 `## m5-t39x-integration` holds the service and app sides.)
+
+- **`EditorView::apply_fix(fix)`** (named item): the hover card's Apply fix path made public for
+  the host. `hover::request_fix` (named item, the card's former inline code) asks
+  `LanguageService::apply_fix` at the editor's version; `hover::fixed` lands the answer as one
+  `input.apply_fix` undo group only when the answer's version, the asked version and the
+  model's version agree, else nothing changes and the editor announces
+  `hv-hover-fix-not-applied`. The card's button and the Problems list's Apply fix (its button
+  and `problems.apply_fix`, Alt+Enter) both come here, so both are one undo group and both
+  refuse a fix of an older version.
+- The card itself is unchanged: it shows Apply fix for an item's first `FixId`; the app's items
+  now carry the service's one-click ids (`## m5-t08` fix round 1's contract, filled).

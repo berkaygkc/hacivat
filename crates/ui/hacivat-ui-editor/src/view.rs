@@ -842,6 +842,20 @@ impl EditorView {
         crate::hover::focus_inside(self, window)
     }
 
+    // ## m5-t39x (named item; ADR 0007 `## m5-t39x-integration`)
+    /// Applies fix `fix` of a drawn diagnostic as the hover card's Apply fix does (the host's
+    /// Apply fix, the Problems list's): the service verifies it at the editor's version and its
+    /// edits land as one `input.apply_fix` undo group; a fix of another version, or one that
+    /// does not verify, changes nothing and the editor says so. `RequestId::NONE` when the
+    /// service declined.
+    pub fn apply_fix(
+        &mut self,
+        fix: crate::diagnostics::FixId,
+        cx: &mut Context<Self>,
+    ) -> crate::service::RequestId {
+        crate::hover::request_fix(self, fix, cx)
+    }
+
     /// Runs the editor command `id`; `false` when there is no such command.
     pub fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(command) = command_by_id(id) else {

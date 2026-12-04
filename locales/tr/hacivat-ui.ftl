@@ -6134,3 +6134,9 @@ hv-compl-detail-join-condition = koşul · { $left } ve { $right }
 hv-compl-detail-all-columns = tüm sütunlar
 # Review: PO
 hv-compl-detail-unverified = { $detail } · doğrulanmadı
+
+## m5-t39x-apply-fix
+# Review: PO
+hv-cmd-problems-apply-fix = Sorunun düzeltmesini uygula
+# Review: PO
+hv-problems-apply-fix = Düzeltmeyi uygula

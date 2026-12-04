@@ -24,12 +24,13 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use hacivat_ui_core::gpui_surface::App;
-use hacivat_ui_editor::{DocId, HoverContent};
+use hacivat_ui_core::gpui_surface::{App, SharedString};
+use hacivat_ui_editor::{DocId, EditorDiagnostic, HoverContent};
 use sql_ide::HoverInfo;
 use sql_ide::diagnostics::{PgFirstError, PgStatement, PgVerdict};
 use sql_oracle_pg::stack::{CoalesceKey, JobError, VersionGate, submit_coalesced};
 use sql_oracle_pg::{refused_by_guard, statement_count};
+use sql_syntax::Diag;
 use sql_text::TextSize;
 
 // ## m5-t39-fr1 (M1): the cache is bounded by the bytes of the texts it keeps, least recently
@@ -343,6 +344,35 @@ impl Drop for PgOracleHold {
 pub trait Presenter: 'static {
     /// The card for `info`, an answer about `doc` (`None`: nothing to show).
     fn hover(&self, doc: DocId, info: &HoverInfo, cx: &App) -> Option<HoverContent>;
+
+    // ## m5-t39x
+    /// Renders diagnostic `d` of `doc` into `item`, the editor's item the service built for it
+    /// (range, severity, source, the full code, the one-click fixes): its message through the
+    /// app's Fluent, and where the app's wording says so its severity and its shown code
+    /// (ADR 0010 `## m5-t39x-integration`). `read.text` reads the document at the item's
+    /// version. Default: nothing changes (the message stays the code: a service without an app
+    /// presenter answers no diagnostics, so this is never drawn).
+    fn diagnostic(&self, doc: DocId, d: &Diag, read: &DiagRead<'_>, item: &mut EditorDiagnostic) {
+        let _ = (doc, d, read, item);
+    }
+
+    // ## m5-t39x
+    /// The message of a boundary refinement's `MissingSemicolonSuspected` hint (SPLIT-03).
+    /// Default: its Fluent id.
+    fn missing_semicolon(&self, doc: DocId) -> SharedString {
+        let _ = doc;
+        SharedString::new_static("hv-diag-missing-semicolon")
+    }
+}
+
+// ## m5-t39x
+/// What a [`Presenter`] may read while it renders a diagnostic: the document's SQL context and
+/// its text at the diagnostic's version.
+pub struct DiagRead<'a> {
+    /// The SQL context the document is read under (`None` before the console's is set).
+    pub dialect: Option<&'a sql_dialect::DialectCtx>,
+    /// The text of `range` (clamped to the document).
+    pub text: &'a dyn Fn(std::ops::Range<usize>) -> String,
 }
 
 #[cfg(test)]

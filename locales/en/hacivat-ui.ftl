@@ -6438,3 +6438,9 @@ hv-compl-detail-all-columns = all columns
 #   $detail (String) - the suggestion's detail, e.g. column · c.
 # Review: PO
 hv-compl-detail-unverified = { $detail } · not verified
+
+## m5-t39x-apply-fix
+# Problems list (the console's Problems tab, while it has the focus): applies the selected problem's one-click fix (a verified, safe fix) to the SQL text.
+hv-cmd-problems-apply-fix = Apply the problem's fix
+# The button on a Problems list row whose problem has a one-click fix (a verified, safe fix of the SQL text).
+hv-problems-apply-fix = Apply fix

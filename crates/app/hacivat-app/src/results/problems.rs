@@ -32,6 +32,15 @@
 //!   `selected` and the list's active descendant (M4).
 //! - **Redraws** (M2): the tile follows the editor entity (an observer compares the field's
 //!   counts and the text version), not timers.
+//!
+//! ## m5-t39x (ADR 0010 `## m5-t39x-integration`)
+//!
+//! - **Apply fix.** A row whose problem has a one-click fix (`EditorDiagnostic::fixes`: only
+//!   verified `Safe` fixes, the service's `fix_ids`) draws an Apply fix button;
+//!   `problems.apply_fix` (Alt+Enter, context `Problems`; enabled only while the selected row
+//!   has a fix) runs the selected row's. Both go through the editor's own Apply path
+//!   (`EditorView::apply_fix`, the hover card's): verified at the editor's version, one undo
+//!   group, a fix of an older version refused. The list keeps the focus.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -39,6 +48,7 @@ use std::rc::Rc;
 
 use hacivat_l10n::{ArgValue, ids};
 use hacivat_ui::actions::{ActionDef, ActionRegistry};
+use hacivat_ui::button::{Button, ButtonKind};
 use hacivat_ui::icon::{Icon, IconName, IconSize};
 use hacivat_ui::popover::{A11yDecl, Declare as _};
 use hacivat_ui::text::{Label, TextSource};
@@ -49,7 +59,8 @@ use hacivat_ui_core::gpui_surface::{
     uniform_list,
 };
 use hacivat_ui_core::theme::Theme;
-use hacivat_ui_editor::{DiagnosticsSummary, EditorDiagnostic, Severity, StatementSpan};
+use hacivat_ui_editor::{DiagnosticsSummary, EditorDiagnostic, FixId, Severity, StatementSpan};
+use smallvec::SmallVec;
 
 use crate::console::{ConsoleId, Consoles};
 use crate::results::tabs::ActiveResult;
@@ -75,6 +86,9 @@ pub const NEXT: &str = "problems.next";
 pub const PREV: &str = "problems.prev";
 /// Reveals the selected problem in the editor and focuses it (Enter).
 pub const OPEN: &str = "problems.open";
+// ## m5-t39x
+/// Applies the selected problem's one-click fix (Alt+Enter); the list keeps the focus.
+pub const APPLY_FIX: &str = "problems.apply_fix";
 
 /// A list row's height.
 const ROW_PX: f32 = 22.0;
@@ -125,6 +139,18 @@ pub(crate) fn register(cx: &mut App) {
             enabled: |cx| Consoles::focused(cx).is_some(),
         });
     }
+    // ## m5-t39x: Apply fix on the selected row (context `Problems`).
+    let _ = reg.register(ActionDef {
+        id: APPLY_FIX,
+        title_id: "hv-cmd-problems-apply-fix",
+        context: PROBLEMS_CONTEXT,
+        run: Rc::new(|_, cx| {
+            if let Some(console) = Consoles::focused(cx) {
+                apply_fix(console, cx);
+            }
+        }),
+        enabled: |cx| Consoles::focused(cx).is_some_and(|c| selected_fix(c, cx).is_some()),
+    });
     // A duplicate keeps the first definition (the filling task registers first).
     let _ = reg.register(ActionDef {
         id: TOGGLE_RESOLVE_MODE,
@@ -152,6 +178,10 @@ pub struct ProblemRow {
     pub statement: usize,
     /// An execution error edited since it ran.
     pub stale: bool,
+    // ## m5-t39x
+    /// Its one-click fixes (the editor's item's: verified `Safe` fixes only); Apply fix runs
+    /// the first.
+    pub fixes: SmallVec<[FixId; 1]>,
 }
 
 /// How many problems of each kind the console has, and how many the editor does not draw.
@@ -300,6 +330,7 @@ fn all_rows(console: ConsoleId, cx: &mut App) -> (Vec<ProblemRow>, usize) {
                 column,
                 statement,
                 stale: d.stale,
+                fixes: d.fixes,
             }
         })
         .collect();
@@ -490,6 +521,53 @@ fn reveal(console: ConsoleId, row: &ProblemRow, cx: &mut App) {
     };
     let at = row.range.start;
     editor.update(cx, |e, cx| e.select_range(at..at, cx));
+}
+
+// ## m5-t39x
+/// The first fix of console `console`'s selected row, read without making the panel (the
+/// command's `enabled`): the row is found among the editor's drawn items as [`selected_in`]
+/// finds it among the rows.
+fn selected_fix(console: ConsoleId, cx: &App) -> Option<FixId> {
+    let p = cx.try_global::<Panels>()?.0.get(&console)?;
+    let (at, message) = p.selected.clone()?;
+    let editor = Consoles::get(cx, console)?.editor.clone()?;
+    let shown: Vec<EditorDiagnostic> = editor
+        .read(cx)
+        .drawn_diagnostics()
+        .into_iter()
+        .filter(|d| slot(d.severity).is_some_and(|i| p.show[i]))
+        .collect();
+    let i = shown
+        .iter()
+        .position(|d| d.range.start == at && d.message == message)
+        .or_else(|| shown.iter().position(|d| d.range.start >= at))?;
+    shown[i].fixes.first().copied()
+}
+
+// ## m5-t39x
+/// Applies the first fix of console `console`'s selected row through the editor's Apply path
+/// (`EditorView::apply_fix`); `false` when the row has none. The list keeps the focus.
+pub fn apply_fix(console: ConsoleId, cx: &mut App) -> bool {
+    let Some(row) = selected(console, cx) else {
+        return false;
+    };
+    apply_row_fix(console, &row, cx)
+}
+
+/// Applies `row`'s first fix (its button, or [`apply_fix`]).
+fn apply_row_fix(console: ConsoleId, row: &ProblemRow, cx: &mut App) -> bool {
+    let Some(fix) = row.fixes.first().copied() else {
+        return false;
+    };
+    let Some(editor) = Consoles::get(cx, console).and_then(|s| s.editor.clone()) else {
+        return false;
+    };
+    select(console, row, cx);
+    editor.update(cx, |e, cx| {
+        let _ = e.apply_fix(fix, cx);
+    });
+    notify_results(console, cx);
+    true
 }
 
 /// Moves the selection one row (↑/↓), no wrap.
@@ -733,6 +811,8 @@ pub(crate) fn render(
     let glyphs = Rc::new(std::cell::RefCell::new(glyphs));
     let at = Rc::new(at);
     let scroll = panel(console, cx).scroll.clone();
+    // ## m5-t39x
+    let apply_label = crate::console::lang::message(cx, "hv-problems-apply-fix", Vec::new());
     let count = lines.len();
     let total = rows.len();
     let list = uniform_list("problems-rows", count, {
@@ -811,6 +891,19 @@ pub(crate) fn render(
                                 t.type_ramp.mono_micro,
                                 c.text_2.to_hsla(),
                             ))
+                            // ## m5-t39x: Apply fix on a row with a one-click fix (the
+                            // keyboard's is Alt+Enter on the selected row; the button is no
+                            // tab stop, the list keeps the focus).
+                            .children((!r.fixes.is_empty()).then(|| {
+                                let fixing = r.clone();
+                                Button::new(("problems-apply", ix), apply_label.clone())
+                                    .kind(ButtonKind::Ghost)
+                                    .compact(true)
+                                    .tab_stop(false)
+                                    .on_click(move |_, _, cx| {
+                                        apply_row_fix(console, &fixing, cx);
+                                    })
+                            }))
                             .into_any_element()
                     }
                 })

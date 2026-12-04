@@ -11,6 +11,9 @@
 //!   resolution as `Semantic`, lint as `Lint`. A whole-document push replaces everything its
 //!   source had, so items computed under an older catalog never outlive the recomputation
 //!   after a refresh.
+//!   ## m5-t39x: the items are the service's `LanguageService::diagnostics` (its
+//!   `editor_diagnostics`: the one-click fixes of `fix_ids` filled, so the hover card and the
+//!   Problems list offer Apply fix for exactly those), rendered by [`AppPresenter`].
 //! - **Hover.** [`AppPresenter`] renders the service's `HoverInfo` into the card's symbol
 //!   part. The card's diagnostic part stays the editor's own (the drawn item at the offset:
 //!   the same aggregated diagnostics, and execution errors the service does not know).
@@ -23,22 +26,24 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use hacivat_exec::UnitStatus;
 use hacivat_exec::status::UnitStatusEntry;
-use hacivat_l10n::ArgValue;
+use hacivat_l10n::{ArgValue, L10n};
 use hacivat_proto::DbmsKind;
 use hacivat_session::session::RunId;
-use hacivat_sql_editor::{ExecEngine, ExecFailure, Presenter, ServerPosition, error_range};
+use hacivat_sql_editor::{
+    DiagRead, ExecEngine, ExecFailure, Presenter, ServerPosition, error_range,
+};
 use hacivat_ui_core::gpui_surface::{App, Entity, Global, SharedString};
 use hacivat_ui_editor::{
     DiagSource, DiagnosticsPush, DocId, EditorDiagnostic, EditorView, HoverContent, HoverPart,
-    HoverRow, MAX_DRAWN, Severity,
+    HoverRow, LanguageService, Severity,
 };
 use smallvec::SmallVec;
-use sql_dialect::{DialectCtx, DialectId};
+use sql_dialect::DialectId;
 use sql_ide::HoverInfo;
 use sql_ide::hover::HoverValue;
 use sql_syntax::{Diag, DiagArg};
@@ -53,7 +58,12 @@ pub(crate) fn attach(console: ConsoleId, editor: &Entity<EditorView>, cx: &mut A
         return;
     };
     let doc = editor.read(cx).doc();
-    service.set_presenter(Rc::new(AppPresenter));
+    // ## m5-t39x: the presenter renders diagnostics too, from the service's
+    // `LanguageService::diagnostics` (no `cx` there): it holds the app's `L10n`, whose runtime
+    // a language switch swaps in place.
+    service.set_presenter(Rc::new(AppPresenter {
+        l10n: cx.try_global::<L10nGlobal>().map(|g| g.l10n.clone()),
+    }));
     service.on_diagnostics(doc, Rc::new(move |cx: &mut App| feed(console, cx)));
     // ## m5-t39-fr1 (M2): the Problems tab follows the editor's field.
     cx.observe(editor, move |_, cx| {
@@ -63,6 +73,10 @@ pub(crate) fn attach(console: ConsoleId, editor: &Entity<EditorView>, cx: &mut A
 }
 
 /// Pushes console `console`'s diagnostics at its editor's version (module docs).
+///
+/// ## m5-t39x: they are the service's `LanguageService::diagnostics` (its
+/// `editor_diagnostics`, rendered by [`AppPresenter`], the one-click fixes filled, the
+/// refinement hints added), split by source into the three whole-document pushes.
 pub(crate) fn feed(console: ConsoleId, cx: &mut App) {
     let Some(state) = Consoles::get(cx, console) else {
         return;
@@ -70,45 +84,20 @@ pub(crate) fn feed(console: ConsoleId, cx: &mut App) {
     let (Some(editor), Some(service)) = (state.editor.clone(), state.service.clone()) else {
         return;
     };
-    let snap = editor.read(cx).snapshot();
-    let doc = editor.read(cx).doc();
-    let version = snap.version;
-    let dialect = service.dialect_of(doc);
-    let diags = service.all_diagnostics(doc, version);
-    let hints = service.refinement_hints(doc, version);
-    let text = |r: Range<usize>| -> String {
-        let end = r.end.min(snap.buffer.len_bytes());
-        let start = r.start.min(end);
-        snap.buffer.slice(start..end).into_owned()
+    let (doc, version, len) = {
+        let e = editor.read(cx);
+        let snap = e.snapshot();
+        (e.doc(), snap.version, snap.buffer.len_bytes())
     };
+    let items = LanguageService::diagnostics(&*service, doc, version, 0..len);
     let mut pushes: [Vec<EditorDiagnostic>; 3] = Default::default();
-    // ## m5-t39-fr1 (M6): the editor draws at most `MAX_DRAWN`, the most severe first, then
-    // in text order; only those are rendered (Fluent runs per item).
-    let mut ranked: Vec<&Diag> = diags.iter().collect();
-    if ranked.len() > MAX_DRAWN {
-        ranked.sort_by_key(|d| {
-            (
-                std::cmp::Reverse(d.severity),
-                d.range.start(),
-                d.range.end(),
-            )
-        });
-        ranked.truncate(MAX_DRAWN);
-    }
-    for d in ranked {
-        let (slot, item) = render(d, dialect.as_ref(), &text, cx);
-        pushes[slot].push(item);
-    }
-    for h in hints {
-        pushes[0].push(EditorDiagnostic {
-            range: h,
-            severity: Severity::Hint,
-            source: DiagSource::Parse,
-            message: message(cx, "hv-diag-missing-semicolon", Vec::new()),
-            code: None,
-            fixes: SmallVec::new(),
-            stale: false,
-        });
+    for item in items.iter() {
+        let slot = match item.source {
+            DiagSource::Semantic | DiagSource::Execution | DiagSource::Safety => 1,
+            DiagSource::Lint => 2,
+            DiagSource::Parse => 0,
+        };
+        pushes[slot].push(item.clone());
     }
     let problems = pushes
         .iter()
@@ -138,8 +127,14 @@ pub(crate) fn feed(console: ConsoleId, cx: &mut App) {
 
 /// Renders `message` id with `args` for the UI.
 pub(crate) fn message(cx: &App, id: &str, args: Vec<(&'static str, ArgValue)>) -> SharedString {
-    match cx.try_global::<L10nGlobal>() {
-        Some(g) => g.l10n.t_dynamic(id, args).into(),
+    message_in(cx.try_global::<L10nGlobal>().map(|g| &*g.l10n), id, args)
+}
+
+// ## m5-t39x
+/// [`message`] with `l10n` (the id itself without one).
+fn message_in(l10n: Option<&L10n>, id: &str, args: Vec<(&'static str, ArgValue)>) -> SharedString {
+    match l10n {
+        Some(l) => l.t_dynamic(id, args).into(),
         None => SharedString::from(id.to_string()),
     }
 }
@@ -174,33 +169,25 @@ fn fluent_args(code: &str, args: &[DiagArg]) -> Vec<(&'static str, ArgValue)> {
 
 /// The message of `code` with `args`.
 pub(crate) fn code_message(cx: &App, code: &str, args: &[DiagArg]) -> SharedString {
-    message(
-        cx,
+    code_message_in(cx.try_global::<L10nGlobal>().map(|g| &*g.l10n), code, args)
+}
+
+// ## m5-t39x
+/// [`code_message`] with `l10n`.
+fn code_message_in(l10n: Option<&L10n>, code: &str, args: &[DiagArg]) -> SharedString {
+    message_in(
+        l10n,
         &sql_ide::diagnostics::fluent_id(code),
         fluent_args(code, args),
     )
 }
 
-/// The push slot (0 syntax, 1 semantic, 2 lint) and the editor's item for `d`. `text` reads the
-/// document at the editor's version.
-fn render(
-    d: &Diag,
-    dialect: Option<&DialectCtx>,
-    text: &dyn Fn(Range<usize>) -> String,
-    cx: &App,
-) -> (usize, EditorDiagnostic) {
-    let range = usize::from(d.range.start())..usize::from(d.range.end());
-    let (slot, source) = match d.source {
-        sql_syntax::DiagSource::Parse | sql_syntax::DiagSource::PgOracle => (0, DiagSource::Parse),
-        sql_syntax::DiagSource::Lint => (2, DiagSource::Lint),
-        sql_syntax::DiagSource::Resolve => (1, DiagSource::Semantic),
-        sql_syntax::DiagSource::Execution => (1, DiagSource::Execution),
-    };
-    let mut severity = match d.severity {
-        sql_syntax::Severity::Error => Severity::Error,
-        sql_syntax::Severity::Warning => Severity::Warning,
-        sql_syntax::Severity::Info => Severity::Info,
-    };
+// ## m5-t39x (supersedes `## m5-t39`'s `render`: the service builds the item, fixes included)
+/// Renders `d` into `item` (the service's item for it: range, severity, source, fixes): its
+/// Fluent message, the SQLite DQS wording (C-M5-10), and the shown code (a lint rule's id, no
+/// `lint.` prefix; nothing for the other codes).
+fn render(l10n: Option<&L10n>, d: &Diag, read: &DiagRead<'_>, item: &mut EditorDiagnostic) {
+    let range = item.range.clone();
     // C-M5-10 (SQLite DQS): a double-quoted word that names no column is read by SQLite as a
     // string constant, so it is not certainly an error.
     // ## m5-t39-fr1 (I1): only a one-part name written as one quoted identifier (`"nope"`); a
@@ -208,12 +195,12 @@ fn render(
     let before = range
         .start
         .checked_sub(1)
-        .map(|b| text(b..range.start))
+        .map(|b| (read.text)(b..range.start))
         .and_then(|t| t.chars().last());
-    let dqs = dialect.is_some_and(|c| c.id == DialectId::Sqlite)
-        && is_sqlite_dqs(&d.code, &text(range.clone()), before);
-    let message = if dqs {
-        severity = severity.min(Severity::Warning);
+    let dqs = read.dialect.is_some_and(|c| c.id == DialectId::Sqlite)
+        && is_sqlite_dqs(&d.code, &(read.text)(range.clone()), before);
+    item.message = if dqs {
+        item.severity = item.severity.min(Severity::Warning);
         let name = d
             .args
             .first()
@@ -222,32 +209,18 @@ fn render(
                 other => format!("{other:?}"),
             })
             .unwrap_or_default();
-        self::message(
-            cx,
+        message_in(
+            l10n,
             "hv-diag-sqlite-dqs",
             vec![("name", ArgValue::Text(name))],
         )
     } else {
-        code_message(cx, &d.code, &d.args)
+        code_message_in(l10n, &d.code, &d.args)
     };
-    let code = d
+    item.code = d
         .code
         .strip_prefix("lint.")
         .map(|rule| SharedString::from(rule.to_string()));
-    (
-        slot,
-        EditorDiagnostic {
-            range,
-            severity,
-            source,
-            message,
-            code,
-            // ## m5-t39: Apply fix (`apply_fix`, a verified Safe fix) is Task 40's; none is
-            // offered before it can be applied.
-            fixes: SmallVec::new(),
-            stale: false,
-        },
-    )
 }
 
 // ## m5-t39-fr1 (I1)
@@ -301,12 +274,30 @@ pub fn visible_bidi(s: &str) -> Cow<'_, str> {
 
 // ---- hover -------------------------------------------------------------------------------------
 
-/// Renders the service's hover answers (the app's Fluent).
-pub(crate) struct AppPresenter;
+/// Renders the service's hover answers and diagnostics (the app's Fluent).
+pub(crate) struct AppPresenter {
+    // ## m5-t39x
+    /// The app's localisation (`None` without one: ids are shown).
+    l10n: Option<Arc<L10n>>,
+}
 
 impl Presenter for AppPresenter {
     fn hover(&self, _doc: DocId, info: &HoverInfo, cx: &App) -> Option<HoverContent> {
         hover_content(info, cx)
+    }
+
+    // ## m5-t39x
+    fn diagnostic(&self, _doc: DocId, d: &Diag, read: &DiagRead<'_>, item: &mut EditorDiagnostic) {
+        render(self.l10n.as_deref(), d, read, item);
+    }
+
+    // ## m5-t39x
+    fn missing_semicolon(&self, _doc: DocId) -> SharedString {
+        message_in(
+            self.l10n.as_deref(),
+            "hv-diag-missing-semicolon",
+            Vec::new(),
+        )
     }
 }
 

@@ -1987,7 +1987,7 @@ impl SqlLanguageService {
     /// draws them: severity and source mapped, `message` rendered by the caller (Fluent, the
     /// app's), and **`fixes` filled from [`Self::fix_ids`]** — so the hover card and the
     /// problems panel offer Apply fix for exactly the one-click fixes, and for no mapped
-    /// diagnostic. `LanguageService::diagnostics` (Task 39) returns these.
+    /// diagnostic. ## m5-t39x: [`Self::editor_diagnostics_with`] with only the message set.
     pub fn editor_diagnostics(
         &self,
         doc: DocId,
@@ -1995,30 +1995,80 @@ impl SqlLanguageService {
         range: Range<usize>,
         message: &dyn Fn(&Diag) -> hacivat_ui_core::gpui_surface::SharedString,
     ) -> Vec<hacivat_ui_editor::EditorDiagnostic> {
+        self.editor_diagnostics_with(doc, version, range, &|d, item| item.message = message(d))
+    }
+
+    // ## m5-t39x
+    /// [`Self::editor_diagnostics`] with the whole item handed to `render` (the app's
+    /// [`crate::Presenter::diagnostic`]: the message, and its own severity and shown code where
+    /// its wording says so). Each item is built first with the range, the mapped severity and
+    /// source, the full code and the one-click fixes of [`Self::fix_ids`]. At most
+    /// `MAX_DRAWN` items, the most severe first, then in text order (the editor draws no more;
+    /// only those are rendered). Empty for a version that is not the editor's.
+    pub fn editor_diagnostics_with(
+        &self,
+        doc: DocId,
+        version: u64,
+        range: Range<usize>,
+        render: &dyn Fn(&Diag, &mut hacivat_ui_editor::EditorDiagnostic),
+    ) -> Vec<hacivat_ui_editor::EditorDiagnostic> {
         use hacivat_ui_editor::{DiagSource as Src, Severity as Sev};
-        self.analysis_diagnostics(doc, version, range)
+        let mut diags = self.analysis_diagnostics(doc, version, range);
+        if diags.len() > hacivat_ui_editor::MAX_DRAWN {
+            diags.sort_by_key(|d| {
+                (
+                    std::cmp::Reverse(d.severity),
+                    d.range.start(),
+                    d.range.end(),
+                )
+            });
+            diags.truncate(hacivat_ui_editor::MAX_DRAWN);
+        }
+        diags
             .iter()
-            .map(|d| hacivat_ui_editor::EditorDiagnostic {
-                range: usize::from(d.range.start())..usize::from(d.range.end()),
-                severity: match d.severity {
-                    sql_syntax::Severity::Info => Sev::Info,
-                    sql_syntax::Severity::Warning => Sev::Warning,
-                    sql_syntax::Severity::Error => Sev::Error,
-                },
-                source: match d.source {
-                    sql_syntax::DiagSource::Parse | sql_syntax::DiagSource::PgOracle => Src::Parse,
-                    sql_syntax::DiagSource::Resolve => Src::Semantic,
-                    sql_syntax::DiagSource::Lint => Src::Lint,
-                    sql_syntax::DiagSource::Execution => Src::Execution,
-                },
-                message: message(d),
-                code: Some(hacivat_ui_core::gpui_surface::SharedString::from(
-                    d.code.to_string(),
-                )),
-                fixes: self.fix_ids(doc, version, d),
-                stale: false,
+            .map(|d| {
+                let mut item = hacivat_ui_editor::EditorDiagnostic {
+                    range: usize::from(d.range.start())..usize::from(d.range.end()),
+                    severity: match d.severity {
+                        sql_syntax::Severity::Info => Sev::Info,
+                        sql_syntax::Severity::Warning => Sev::Warning,
+                        sql_syntax::Severity::Error => Sev::Error,
+                    },
+                    source: match d.source {
+                        sql_syntax::DiagSource::Parse | sql_syntax::DiagSource::PgOracle => {
+                            Src::Parse
+                        }
+                        sql_syntax::DiagSource::Resolve => Src::Semantic,
+                        sql_syntax::DiagSource::Lint => Src::Lint,
+                        sql_syntax::DiagSource::Execution => Src::Execution,
+                    },
+                    message: hacivat_ui_core::gpui_surface::SharedString::from(d.code.to_string()),
+                    code: Some(hacivat_ui_core::gpui_surface::SharedString::from(
+                        d.code.to_string(),
+                    )),
+                    fixes: self.fix_ids(doc, version, d),
+                    stale: false,
+                };
+                render(d, &mut item);
+                item
             })
             .collect()
+    }
+
+    // ## m5-t39x
+    /// The text of `range` of `doc` as the editor last handed it (clamped; empty before
+    /// `open`).
+    fn editor_text(&self, doc: DocId, range: Range<usize>) -> String {
+        let Some(sh) = self.shared_of(doc) else {
+            return String::new();
+        };
+        let lang = sh.lang.borrow();
+        let Some(buffer) = lang.buffer.as_ref() else {
+            return String::new();
+        };
+        let end = range.end.min(buffer.len_bytes());
+        let start = range.start.min(end);
+        buffer.slice(start..end).into_owned()
     }
 
     // ## m5-t40-fr2
@@ -3211,6 +3261,56 @@ impl LanguageService for SqlLanguageService {
     // ## m5-t36
     // ## m5-t39 (the `## m5-t36` carry): the card from `hover_info`, rendered by the app's
     // presenter.
+    // ## m5-t39x (the `## m5-t40-fr1` I4d blocking carry)
+    /// The editor's diagnostics of `doc` touching `range` at the editor's `version`: every
+    /// analysis diagnostic (syntax, libpg_query's, resolution, lint) as
+    /// [`SqlLanguageService::editor_diagnostics_with`] builds it — the one-click fixes of
+    /// `fix_ids` filled — rendered by the app's presenter (Fluent; never the raw code), then
+    /// the boundary refinement's `MissingSemicolonSuspected` hints. Without a presenter: none
+    /// (no unrendered text is ever drawn). The app's console feeds its editor from this
+    /// (`console::lang::feed`).
+    fn diagnostics(
+        &self,
+        doc: DocId,
+        version: u64,
+        range: Range<usize>,
+    ) -> Arc<[hacivat_ui_editor::EditorDiagnostic]> {
+        let Some(presenter) = self.presenter.borrow().clone() else {
+            return Arc::from([]);
+        };
+        let dialect = self.dialect_of(doc);
+        let text = |r: Range<usize>| self.editor_text(doc, r);
+        let read = crate::diagnostics::DiagRead {
+            dialect: dialect.as_ref(),
+            text: &text,
+        };
+        let mut items = self.editor_diagnostics_with(doc, version, range.clone(), &|d, item| {
+            presenter.diagnostic(doc, d, &read, item)
+        });
+        let hints: Vec<Range<usize>> = self
+            .refinement_hints(doc, version)
+            .into_iter()
+            .filter(|h| h.start <= range.end && range.start <= h.end)
+            .collect();
+        if !hints.is_empty() {
+            let message = presenter.missing_semicolon(doc);
+            items.extend(
+                hints
+                    .into_iter()
+                    .map(|h| hacivat_ui_editor::EditorDiagnostic {
+                        range: h,
+                        severity: hacivat_ui_editor::Severity::Hint,
+                        source: hacivat_ui_editor::DiagSource::Parse,
+                        message: message.clone(),
+                        code: None,
+                        fixes: SmallVec::new(),
+                        stale: false,
+                    }),
+            );
+        }
+        items.into()
+    }
+
     fn hover(
         &self,
         doc: DocId,
