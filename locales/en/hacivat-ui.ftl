@@ -6215,3 +6215,143 @@ hv-format-skipped-count = { $n ->
 # Settings › Formatting: in place of the Format on save choices until formatting on save exists.
 # Review: PO
 hv-settings-fmt-on-save-later = Coming later. Hacivat does not format files when they are saved yet.
+
+## m5-t38-completion
+# The completion popup's single row when it has no suggestion to show (design/m5-language NOTES surface 1; UI-EDIT-16 steps 3–4).
+# Shown 200 ms after Ctrl+Space (or ⌘I) while the suggestions are still being worked out, and while the database's names load.
+# Review: PO
+hv-compl-loading = Loading suggestions…
+# Shown for 1.5 s after Ctrl+Space (or ⌘I) when nothing matches at the caret.
+# Review: PO
+hv-compl-none = No suggestions
+# Shown for 1.5 s after Ctrl+Space (or ⌘I) where the editor offers no names at all: a role name, an index name, a statement it does not read.
+# Review: PO
+hv-compl-none-here = No suggestions available here
+# Shown for 1.5 s after Ctrl+Space (or ⌘I) when working out the suggestions took longer than 2 s.
+# Review: PO
+hv-compl-none-timed-out = No suggestions (timed out)
+# What a suggestion is, in the popup's type column and detail pane: a SQL keyword.
+# Review: PO
+hv-compl-kind-keyword = keyword
+# A database schema.
+# Review: PO
+hv-compl-kind-schema = schema
+# A database (a catalog of schemas).
+# Review: PO
+hv-compl-kind-database = database
+# A table.
+# Review: PO
+hv-compl-kind-table = table
+# A view (a stored query read like a table).
+# Review: PO
+hv-compl-kind-view = view
+# A column of a table or view.
+# Review: PO
+hv-compl-kind-column = column
+# A short name given to a table in the statement (customers c).
+# Review: PO
+hv-compl-kind-alias = alias
+# A WITH query of the statement (common table expression); keep "CTE" as written.
+# Review: PO
+hv-compl-kind-cte = CTE
+# A database function.
+# Review: PO
+hv-compl-kind-function = function
+# A stored procedure.
+# Review: PO
+hv-compl-kind-procedure = procedure
+# A data type.
+# Review: PO
+hv-compl-kind-type = type
+# A JOIN clause with its ON condition, written in one go.
+# Review: PO
+hv-compl-kind-join = join
+# A parameter of the statement.
+# Review: PO
+hv-compl-kind-parameter = parameter
+# A variable.
+# Review: PO
+hv-compl-kind-variable = variable
+# A server setting (SET search_path, a MySQL system variable).
+# Review: PO
+hv-compl-kind-setting = setting
+# A value of an enum type, inside quotes.
+# Review: PO
+hv-compl-kind-value = value
+# A column suggestion's detail: the table or alias it belongs to.
+# Variables:
+#   $item (String) - the table or alias, a database name as written, e.g. c.
+# Review: PO
+hv-compl-detail-column = column · { $item }
+# A column of the enclosing query (a correlated subquery reads it).
+# Variables:
+#   $item (String) - the table or alias, a database name as written, e.g. orders.
+# Review: PO
+hv-compl-detail-outer-column = outer column · { $item }
+# A name the statement's select list gives a result column (ORDER BY can use it).
+# Review: PO
+hv-compl-detail-output-column = output column
+# A table or view suggestion's detail.
+# Variables:
+#   $kind (String) - what it is: table or view (hv-compl-kind-table, hv-compl-kind-view).
+#   $schema (String) - its schema, a database name as written, e.g. public.
+# Review: PO
+hv-compl-detail-relation = { $kind } · { $schema }
+# The same with the database's estimate of its row count.
+# Variables:
+#   $kind (String) - what it is: table or view (hv-compl-kind-table, hv-compl-kind-view).
+#   $schema (String) - its schema, a database name as written, e.g. public.
+#   $rows (Number) - the estimated rows, e.g. 12345.
+# Review: PO
+hv-compl-detail-relation-rows = { $kind } · { $schema } · ~{ $rows ->
+        [one] { $rows } row
+       *[other] { $rows } rows
+    }
+# A table the statements above in this file create (not yet in the database).
+# Review: PO
+hv-compl-detail-file-ddl = created in this file
+# A function suggestion's detail.
+# Variables:
+#   $schema (String) - its schema, a database name as written, e.g. public.
+# Review: PO
+hv-compl-detail-function = function · { $schema }
+# A function every server of this kind has (now(), count()).
+# Review: PO
+hv-compl-detail-builtin-function = built-in function
+# A data type suggestion's detail.
+# Variables:
+#   $schema (String) - its schema, a database name as written, e.g. public.
+# Review: PO
+hv-compl-detail-type = type · { $schema }
+# A SQLite PRAGMA name; keep "PRAGMA" as written.
+# Review: PO
+hv-compl-detail-pragma = PRAGMA
+# An enum value suggestion's detail.
+# Variables:
+#   $type (String) - the enum type, a database name as written, e.g. order_status.
+# Review: PO
+hv-compl-detail-enum-label = value of { $type }
+# An alias suggestion's detail.
+# Variables:
+#   $relation (String) - the table it names, a database name as written, e.g. customers.
+# Review: PO
+hv-compl-detail-alias = alias of { $relation }
+# A JOIN suggestion's detail.
+# Variables:
+#   $schema (String) - the joined table's schema, a database name as written, e.g. public.
+# Review: PO
+hv-compl-detail-join = join · { $schema }
+# An ON condition suggestion's detail: the two tables it joins.
+# Variables:
+#   $left (String) - one table, a database name as written, e.g. orders.
+#   $right (String) - the other, e.g. customers.
+# Review: PO
+hv-compl-detail-join-condition = condition · { $left } and { $right }
+# The * suggestion inside count(.
+# Review: PO
+hv-compl-detail-all-columns = all columns
+# A suggestion whose text could not be checked against the database (its names are still loading): it is offered marked.
+# Variables:
+#   $detail (String) - the suggestion's detail, e.g. column · c.
+# Review: PO
+hv-compl-detail-unverified = { $detail } · not verified

@@ -5,6 +5,8 @@
 # dialect: mysql, mariadb, both (unknown versions), mysql8.4, mariadb11.4.
 # ## m5-t16c: rows flipped or split per product by Task 20's server evidence (CI run 46968950308,
 # MySQL 8.0.46/8.4.13, MariaDB 10.6.28/10.11.19/11.4.13); a `gap` row Strict now reads is `ok`.
+# ## m5-t16d: rows flipped or split per product by the same run's server evidence (R-M5-94: the
+# plain reads Task 26's switch denied); `tests/t16d.rs` holds their trees.
 ok	both	SELECT 1
 ok	both	SELECT * FROM t
 ok	both	SELECT t.* FROM t
@@ -199,7 +201,8 @@ err	both	WITH x AS (DELETE FROM t) SELECT 1
 err	both	SELECT * FROM t WHERE a = (WITH x AS (UPDATE t SET a = 1) SELECT 1)
 err	both	SELECT (DELETE FROM t)
 err	both	SELECT 1 UNION (DELETE FROM t)
-err	both	VALUES ROW()
+ok	mysql	VALUES ROW()
+err	mariadb	VALUES ROW()
 err	mysql	VALUES (1)
 ok	mysql	SELECT SQL_CACHE a FROM t
 err	mysql	SELECT a FROM t ORDER BY a OFFSET 1 ROWS
@@ -226,24 +229,24 @@ ok	both	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
 ok	both	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$'))
 err	mysql	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (NESTED '$[*]' COLUMNS (w INT PATH '$'))) AS jt
 err	mariadb	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (NESTED '$[*]' COLUMNS (w INT PATH '$'))) AS jt
-gap	both	SELECT a COLLATE 'utf8mb4_bin' FROM t
+ok	both	SELECT a COLLATE 'utf8mb4_bin' FROM t
 gap	both	SELECT * FROM (a, b) JOIN c ON a.x = c.x
-gap	both	SELECT * FROM a JOIN b JOIN c ON b.x = c.x ON a.x = b.x
+ok	both	SELECT * FROM a JOIN b JOIN c ON b.x = c.x ON a.x = b.x
 gap	mariadb	SELECT 1 UNION SELECT 2 INTO @x
 ok	mysql	SELECT 1 UNION SELECT 2 INTO @x
 ok	mysql	SELECT offset FROM t
 err	mariadb	SELECT offset FROM t
 gap	both	SELECT a FROM t GROUP BY a DESC
-gap	both	SELECT {d '2020-01-01'}
+ok	both	SELECT {d '2020-01-01'}
 gap	both	SELECT INTERVAL(5, 1, 10)
 ok	both	SELECT UTC_DATE
 ok	both	SELECT SUBSTR('abc' FROM 2)
 ok	both	SELECT MID('abc' FROM 2)
 gap	both	SELECT ((SELECT 1) UNION (SELECT 2))
-gap	both	SELECT _latin1'a' 'b'
+ok	both	SELECT _latin1'a' 'b'
 gap	mysql	SELECT @`quoted`
 gap	mysql	SELECT CAST(a AS CHAR ASCII)
-gap	mysql	SELECT CAST(a AS POINT)
+ok	mysql	SELECT CAST(a AS POINT)
 ok	mysql	SELECT LEAD(a) RESPECT NULLS OVER () FROM t
 ok	both	INSERT INTO t VALUES (1)
 ok	both	INSERT t VALUES (1)
@@ -383,8 +386,9 @@ ok	mysql8.0	SELECT array FROM t
 ok	mysql8.4	SELECT array FROM t
 ok	mariadb	SELECT array FROM t
 # CI run 46892724060: ER_WRONG_USAGE (1221) on MariaDB 10.6, 10.11 and 11.4 after a twin 1064
-# (a refusal the twin cannot see).
-err	mariadb	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
+# (a refusal the twin cannot see). ## m5-t16d: read (the grammar takes it; the server refuses it
+# after its parse, so it never runs).
+ok	mariadb	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
 ok	mysql	SELECT a FROM t WHERE a = 1 GROUP BY a WITH ROLLUP ORDER BY a
 err	mariadb	SELECT SQL_CACHE SQL_NO_CACHE a FROM t
 ok	mariadb	SELECT SQL_NO_CACHE a FROM t

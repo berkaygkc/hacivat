@@ -855,10 +855,12 @@ fn t17_carries_are_errors() {
         "SELECT sum(*) FROM t",
         "SELECT count(t.*) FROM t",
         "SELECT a COLLATE x.y FROM t",
-        "SELECT a COLLATE 'utf8mb4_bin' FROM t",
     ] {
         rejects(text);
     }
+    // ## m5-t16d (named exception; server evidence, Task 20's differential): a plain string names
+    // the collation on both products (`tests/t16d.rs`).
+    accepts("SELECT a COLLATE 'utf8mb4_bin' FROM t", StmtKind::Select);
     for text in [
         "SELECT count(*), count(ALL *), count(DISTINCT a, b) FROM t",
         // ## m5-t20-fr2 (named exception; server evidence, Task 20's differential): the bare word `binary` after `COLLATE` is the
@@ -1214,7 +1216,9 @@ fn statement_kinds_from_every_t15_row() {
     }
     // MySQL's VALUES statement needs ROW.
     rejects_in("VALUES (1)", mysql());
-    rejects_in("VALUES ROW()", mysql());
+    // ## m5-t16d (named exception; server evidence, Task 20's differential): MySQL reads `VALUES
+    // ROW()` (3942 after the parse; `tests/t16d.rs`).
+    accepts_in("VALUES ROW()", mysql(), StmtKind::Values);
     // WITH before INSERT or REPLACE: MySQL puts it inside (`INSERT … WITH … SELECT`).
     rejects("WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x");
     accepts(
@@ -1352,10 +1356,11 @@ fn mysql_queries_parse() {
         accepts_in(text, mysql(), StmtKind::Select);
         rejects_in(text, maria_at(11, 4, 0));
     }
-    // ## m5-t20-fr3: see above.
+    // ## m5-t20-fr3: see above. ## m5-t16d (named exception; server evidence, Task 20's
+    // differential): MariaDB's grammar reads it, the 1221 comes after its parse.
     let rollup = "SELECT a FROM t WHERE b = 1 GROUP BY a WITH ROLLUP HAVING COUNT(*) > 1 ORDER BY a DESC LIMIT 5, 10";
     accepts_in(rollup, mysql(), StmtKind::Select);
-    rejects_in(rollup, mariadb());
+    accepts_in(rollup, mariadb(), StmtKind::Select);
     for text in [
         "SELECT id FROM t ORDER BY id OFFSET 1 ROWS FETCH NEXT 2 ROWS ONLY",
         "SELECT id FROM t ORDER BY id FETCH FIRST 2 ROWS WITH TIES",
@@ -1398,8 +1403,9 @@ fn mysql_queries_parse() {
         "SELECT * FROM t USE INDEX (i) AS x",
         // NULLS is not MySQL's.
         "SELECT a FROM t ORDER BY a NULLS FIRST",
-        // MySQL's right-nested joins are not read (fail closed).
-        "SELECT * FROM a JOIN b JOIN c ON c.x = b.x ON b.y = a.y",
+        // ## m5-t16d (named exception; server evidence, Task 20's differential): the right-nested
+        // joins are read now (`tests/t16d.rs`); a third condition still has no join.
+        "SELECT * FROM a JOIN b JOIN c ON c.x = b.x ON b.y = a.y ON 1",
         // ASC/DESC in GROUP BY (MariaDB's, MySQL 5.7's) is not read (`GROUP BY ROLLUP(a)` is a call).
         "SELECT a FROM t GROUP BY a DESC",
     ] {

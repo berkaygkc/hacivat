@@ -455,6 +455,14 @@ pub trait LanguageService: 'static {
         false
     }
 
+    // ## m5-t38-completion (named item)
+    /// `item` of `doc` was accepted (written into the text): the service may count its use
+    /// (R-M5-15). Called after the edit, on the UI thread, never from inside another call of
+    /// this trait. Default: nothing.
+    fn completion_accepted(&self, doc: DocId, item: &crate::completion::PopupItem) {
+        let _ = (doc, item);
+    }
+
     /// Asks what the text at `offset` is (the hover card, `editor.show_info`). Default:
     /// declined, `reply` never called.
     fn hover(

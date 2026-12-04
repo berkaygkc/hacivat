@@ -761,7 +761,9 @@ fn vendor_statements_we_do_not_read_are_notes_never_errors() {
         (mysql(), "LOAD XML INFILE 'x' INTO TABLE t"),
         (mysql(), "LOAD INDEX INTO CACHE t"),
         (mysql(), "ALTER INSTANCE ROTATE INNODB MASTER KEY"),
-        (mariadb(), "SHOW EXPLAIN FOR 1"),
+        // ## m5-t16d (named exception): MariaDB's `SHOW EXPLAIN FOR 1` is read now; another
+        // unread `SHOW` form stands in.
+        (mariadb(), "SHOW SLAVE 'c' STATUS"),
         (mariadb(), "EXECUTE IMMEDIATE 'SELECT 1'"),
         (mariadb(), "START SLAVE"),
         (mariadb(), "SET STATEMENT max_statement_time=1 FOR SELECT 1"),
@@ -769,7 +771,9 @@ fn vendor_statements_we_do_not_read_are_notes_never_errors() {
         (mariadb(), "ANALYZE TABLE t PERSISTENT FOR ALL"),
         (maria114, "EXECUTE IMMEDIATE 'SELECT 1'"),
         (maria114, "SET STATEMENT max_statement_time=1 FOR SELECT 1"),
-        (maria114, "ANALYZE SELECT 1"),
+        // ## m5-t16d (named exception): MariaDB's `ANALYZE SELECT 1` is read now (the statement's
+        // own kind); a form still not read stands in for it.
+        (maria114, "ANALYZE TABLE t PERSISTENT FOR ALL"),
     ];
     for (d, text) in cases {
         let ds = diags(None, d, text);

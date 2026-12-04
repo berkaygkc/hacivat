@@ -9316,3 +9316,490 @@ probe 4 → `sql_mode_facts_never_outlive_their_probe`.)
 - **`keyword_case_scales_linearly` counts, not times:** the service counts `normalize_keywords`
   calls (test hook `normalize_calls`); 500 and 2,000 statements take one call, 4,500 take three,
   for a SQLite reformat and PostgreSQL keyword case alike.
+
+## m5-t16d — the plain reads the classifier switch denied (R-M5-94)
+
+(Task 16d, controller-ruled (R-M5-94: Task 26's switch must not deny a plain read the interim
+path allowed), on Task 16c's tip `eaa48988`. Worklist: the read rows of Task 26's pinned
+`switch_false_denials.tsv` (branch `m5-t26`) that a trial merge with Task 16c leaves: 16 MySQL,
+14 MariaDB, 16 SQLite. Code `src/grammar/sqlite/{mod,select,expr}.rs`,
+`src/grammar/core/atom.rs`, `src/expr.rs` (`COLLATE`), `src/grammar/mysql/{expr,select,utility}.rs`;
+grammar `core.ungram` (regenerated with `cargo xtask gen-syntax`; `xtask/src/gen_syntax.rs`
+learns the `'{'`/`'}'` token literals); tests `sql-parser/tests/t16d.rs` (new),
+`sql-resolve/tests/touched.rs` (`sqlite_t16d_reads`); the probe rows, test assertions and pinned
+listings named below.)
+
+### What the grammar reads now (each from the server's answer)
+
+- **SQLite (3.54.1, the bundled server; its differential runs in every `cargo test`):**
+  - a string alias (`as ::= AS nm | ids`, both taking a `STRING`): `SELECT a AS 'x'`, `SELECT a
+    'x'`, `SELECT 1 'alias'`, `FROM t 'x'`, `FROM t AS 'x'`, a `RETURNING` target's: the
+    `ALIAS`'s own `STRING` token (`Alias = 'AS'? (Name | 'string')`, MySQL's shape), a name and
+    never an expression;
+  - the tokenizer-context words as bare aliases (`tokenize.c`'s `analyze*Keyword`): `OVER` and
+    `FILTER` unless `(` follows, `WINDOW` unless `name AS` follows, `END` (it falls back to a
+    name): `SELECT a end`, `FROM t over`, `FROM t filter`, `FROM t window`;
+  - 3.44's aggregate `ORDER BY` (`idj LP distinct exprlist ORDER BY sortlist RP`) after at least
+    one argument expression: an `ORDER_BY_CLAUSE` inside the call's `ARG_LIST` (the node PG and
+    MySQL already use), its sort expressions walked like any other (a subquery there is a
+    `SUBQUERY_EXPR`); `string_agg`, `count(DISTINCT a ORDER BY a)` and a `FILTER` after it read;
+    an `OVER` after it is `UnsupportedFeature` (the server refuses it after its parse: fail
+    closed); 3.43 and older: `VersionGate` at `ORDER`;
+  - a string collation (`expr COLLATE ids`): `COLLATE 'nocase'`, the `COLLATE_EXPR`'s own token;
+  - `x [NOT] IN [schema.]table` and `x IN [schema.]f(args)` (`expr in_op nm dbnm
+    paren_exprlist`): the operand a `TABLE_REF { QUALIFIED_NAME }` (a relation read: Task 22's
+    `touched_objects` lists it among the reads, pinned) or a `FUNCTION_REF { CALL_EXPR }` (the
+    call walked as any call); a string names a table there on the server, not read (fail
+    closed);
+  - a comma as a join operator (`joinop ::= COMMA | JOIN`): `FROM t, u ON …` and `FROM t, u
+    USING (a)` are `JOIN_EXPR { lhs JOIN_TYPE { ',' } rhs constraint }` (a bounded look ahead
+    over the next table decides; a plain comma list stays one);
+  - R-M5-88 for SQLite: an unknown version reads `RETURNING` (3.35) and `UPDATE … FROM` (3.33)
+    (Task 17 marked them `classifier_unsupported`, so Strict refused every `RETURNING` and
+    `UPDATE … FROM` of a connection whose version it did not know, and the switch lost their DML
+    confirmation); a known older version stays a `VersionGate`. The trees were already the
+    classifier's: the `RETURNING` list a `TARGET_LIST` of walked expressions, `UPDATE … FROM`'s
+    sources a `FROM_CLAUSE` beside the written target (the statement's first `TABLE_REF`),
+    pinned in `t16d.rs` and `touched.rs`.
+- **Both MySQL products:** a string collation in an expression (`collation_name:
+  ident_or_text`: a plain `'…'`/`"…"` string, the `COLLATE_EXPR`'s token; a column's or `SET
+  NAMES`'s `COLLATE 'x'` is a `COLLATE_CONSTRAINT` that holds a name and stays unread); the
+  right-nested joins (below); the ODBC escapes `{d '…'}`, `{t '…'}`, `{ts '…'}` as one `LITERAL {
+  '{' IDENT 'string' '}' }` (the servers take any word and expression there; only these three
+  words with one plain string are read, so the escape holds no expression); plain strings
+  continuing an introduced one (`_latin1'a' 'b'`: `LITERAL { INTRODUCER 'string'* }`, supersedes
+  `## m5-t35-fr1`'s `NotModelled` for it); `SHOW PROFILE [type [, type] …] [FOR QUERY n] [LIMIT
+  …]` (`ShowKind::Profile`; `SHOW PROFILES` was read).
+- **MySQL only:** the spatial cast types (`CAST(a AS POINT|LINESTRING|POLYGON|MULTIPOINT|
+  MULTILINESTRING|MULTIPOLYGON|GEOMETRYCOLLECTION)`, 8.0.24+; a known older server is a
+  `VersionGate`, MariaDB `UnsupportedFeature`); `VALUES ROW()` (an empty row in a query: 3942
+  after the parse; MariaDB has no `ROW` there); `JSON_TABLE`'s table path as a `text_literal`
+  (`'$' '[*]'`: `LITERAL { 'string' 'string'+ }`; a column's path stays one string) and an
+  `ENUM`/`SET` column type.
+- **MariaDB only:** `WITH ROLLUP` with an `ORDER BY` of the same query (its grammar reads it, the
+  1221 comes after its parse: supersedes `## m5-t20-fr3`'s refusal); `SHOW TABLE_STATISTICS` and
+  `SHOW INDEX_STATISTICS` with an optional `LIKE`/`WHERE` (`ShowKind::TableStatistics |
+  IndexStatistics`; `SHOW USER_STATISTICS`/`CLIENT_STATISTICS` stay unread: the interim path
+  denied them too, they show other accounts' activity).
+
+**The right-nested joins.** Both products' grammars shift a join operator that follows a join's
+right table (`%left CONDITIONLESS_JOIN` below the join words), so `t JOIN u JOIN v ON c1 ON c2`
+is `t JOIN (u JOIN v ON c1) ON c2`; a join left without a condition is re-associated to the left
+(`add_cross_join`). The tree follows: an outer join's right operand nests whenever a join follows
+its table (it needs its condition after it); an inner join's nests only when a bounded run (512
+tokens) of the servers' shift/reduce choice over the rest of the chain hands that join a
+condition (`condition_comes_back`); otherwise the chain stays left-deep as before (`t JOIN u JOIN
+v ON c` keeps its tree). The nested chain is one nesting level deeper (`Parser::nest`). Not nested
+(fail closed): a `NATURAL` join's or `STRAIGHT_JOIN`'s right operand, and `USING` after a nested
+outer join's right operand (MariaDB's grammar takes a table factor in those places). A natural
+join no longer takes the `ON` after its table (it is the enclosing join's, or an error as
+before).
+
+**Tightenings (forms the servers refuse; no corpus verdict moved):** MySQL's select alias string
+is a plain `'…'`/`"…"` one (`SELECT a N'x'` was an alias); a `_charset` word is never a
+collation's name (`COLLATE _utf8mb4` was one: the servers lex it as the introducer token).
+
+### Shared-rule changes (named exceptions, `## m5-t16d`)
+
+`core.ungram`: `Literal` (`Introducer 'string'*`, `'{' 'ident' 'string' '}'`), `CollateExpr`
+(`'string'` beside `QualifiedName`), `InExpr` (`TableRef | FunctionRef`), `JoinType` (`','`),
+`ShowStmt` (the `SHOW PROFILE` alternative: words, commas, a number, a limit). No new node kind,
+so no `VisitExhaustive`, walker or diagnostics arm is needed; the generated accessors gain
+`JoinType::comma_token`, `Literal::{l_brace_token, ident_token, r_brace_token}`,
+`InExpr::{table_ref, function_ref}`, `CollateExpr::string_token`, `ShowStmt::{comma_token,
+number_token}`. `xtask/src/gen_syntax.rs`: the `'{'`/`'}'` token literals (`L_BRACE`/`R_BRACE`).
+`sql-safety` is untouched.
+
+Probe and assertion changes (named exceptions, each with this evidence): `probes.txt` (`VALUES
+ROW()` split `ok mysql`/`err mariadb`; `COLLATE 'utf8mb4_bin'`, the nested join, `{d …}`,
+`_latin1'a' 'b'`, `CAST(a AS POINT)`, MariaDB's `WITH ROLLUP … ORDER BY` → `ok`),
+`stmt_probes.txt` (`SHOW PROFILE CPU FOR QUERY 1` → `ok`), `t16b_probes.txt` (the two
+`JSON_TABLE` rows → `ok my`), SQLite's `probes.txt` (five `gap` rows → `ok Select`);
+`tests/core_grammar.rs` (`SQLITE_DML_READS`), `tests/sqlite.rs` (`returning_gated_by_version`,
+`update_from_gated_by_3_33`: an unknown version reads; `what_sqlite_does_not_have_is_an_error`
+loses the three forms read now), `tests/mysql_query.rs` (`t17_carries_are_errors`,
+`t4b_carries_are_read`, `mysql_queries_parse`), `tests/mysql_utility.rs`
+(`show_forms_have_kinds`), `tests/mysql_t16b.rs` (the fuzz model's MySQL-only `ENUM` column and
+table path), `hacivat-exec/tests/m5_t17_review_hostile.rs` (the gate checks: an unknown version
+reads, a known older one stays refused), `hacivat-exec/tests/docker_m5_parse_oracle.rs`
+(`corpora_hold_every_input`: the gap-probe minimums 40 → 35 for the MySQL family and 10 → 6 for
+SQLite, the closed gaps being `ok` now).
+
+### The rates (recomputed as in `## m5-t16c`)
+
+MySQL/MariaDB: no server ran (no Docker); a throw-away harness (not committed) rebuilt every
+corpus statement's server verdict from the pinned listings plus the Strict verdicts at
+`eaa48988` (it reproduced every pinned listing and Task 16c's rates), ran `Report::build` over
+this branch's Strict verdicts at each line's version, and rewrote the listings
+(`HACIVAT_DIFFERENTIAL_WRITE=1`). Every verdict that moved is a we-reject → agree-accept move (a
+statement the server read that Strict now accepts); nothing moved the other way; the post-parse
+answers entered `<line>-accepted-on-error.tsv` (1146 missing table, 1054 missing column, 3942
+empty row, 1221 rollup with order). The corpus is unchanged (the split `VALUES ROW()` and
+`ANALYZE SELECT 1` rows keep their first source).
+
+| line | before (`eaa48988`) | after (predicted) | dangerous | unexplained |
+|---|---|---|---|---|
+| mysql80 (8.0.46) | 982 ‰ (1810/1842) | **983 ‰** (1826/1857) | 0 | 0 |
+| mysql84 (8.4.13) | 982 ‰ (1811/1843) | **983 ‰** (1827/1858) | 0 | 0 |
+| mariadb106 (10.6.28) | 984 ‰ (1802/1831) | **984 ‰** (1818/1846) | 0 | 0 |
+| mariadb1011 (10.11.19) | 984 ‰ (1802/1831) | **984 ‰** (1818/1846) | 0 | 0 |
+| mariadb114 (11.4.13) | 984 ‰ (1804/1833) | **984 ‰** (1820/1848) | 0 | 0 |
+
+The we-reject listings lose 18 rows per MySQL line, 21 on MariaDB 10.6 and 25 on 10.11 and 11.4
+(the `ANALYZE SELECT …` and `SHOW` rows of the two subsections below among them; 1227 answers
+entered the MySQL accepted-on-error listings). SQLite (the live
+differential, `sqlite_dangerous_bucket_is_empty_and_pinned`): 17 rows left
+`sqlite-we-reject.tsv`, two entered `sqlite-accepted-on-name-error.tsv` (`1 IN t`, `a NOT IN
+main.u`: "sub-select returns 2 columns", a check after the parse), dangerous 0; the rate is
+998 ‰ over 745 (997 ‰ over 740 in `## m5-t20`).
+
+
+### MariaDB's `ANALYZE statement` (the controller's addition: a Task 26 merge blocker)
+
+Task 26's `docker-full` run (CI 47029445392) failed `docker_m3b_matrix::
+explain_analyze_dml_is_rolled_back`: `ANALYZE DELETE FROM t WHERE a > 0` on MariaDB 10.6 under the
+production profile answered `deny`, not `confirm` (the test's fix-round-1 ruling: MariaDB's
+`ANALYZE <dml>` runs its statement and is gated exactly like the bare DML). Our grammar kept the
+form `NotModelled` (`## m5-t35-fr1`), so after the switch it was an own-parser gap.
+
+Now MariaDB's `ANALYZE [FORMAT=JSON] SELECT|WITH|INSERT|REPLACE|UPDATE|DELETE …` (the Knowledge
+Base's "ANALYZE Statement": it runs the statement and reports its plan with real counts) is read
+as **the inner statement's own node and kind**: `DELETE_STMT { EXPLAIN_OPTIONS { EXPLAIN_FLAG {
+'ANALYZE' } EXPLAIN_FLAG { 'FORMAT' '=' NAME }? } 'DELETE' … }` (`SELECT_STMT`, `INSERT_STMT`,
+`UPDATE_STMT` alike; `analyze_statement_run`, the inner statement parsed by its own row). Why not
+an `EXPLAIN_STMT` with an `ANALYZE` flag (`EXPLAIN ANALYZE`'s shape): Task 26's second opinion
+reads `ANALYZE <dml>` as the inner statement's kind (`own.rs` `second_reading`), so an `Explain`
+kind from our side would be a `ParserDisagreement` (a denial), and the ruling wants the bare
+DML's gate; the inner kind with its own effects is that gate. The analyze flag stays in the tree
+(the leading `EXPLAIN_OPTIONS { EXPLAIN_FLAG { ANALYZE } }`) for a classifier that wants to mark it;
+Task 26's walk visits `EXPLAIN_OPTIONS` as structure and reads only an `EXPLAIN_STMT`'s flag, so
+the report is the bare statement's. Only `FORMAT=JSON` is read (fail closed); MySQL's `ANALYZE`
+stays `ANALYZE TABLE` (the statement form is `UnsupportedFeature` there); `ANALYZE TABLE` is
+unchanged on both. `core.ungram` (named exception): `SelectStmt`, `InsertStmt`, `UpdateStmt`,
+`DeleteStmt` start with an optional `ExplainOptions` (accessor `explain_options()`); the MySQL
+`ANALYZE` row lists the five statement kinds beside `Analyze`. Pinned by `t16d.rs`
+(`mariadb_analyze_statement`: kinds, the tree, `ANALYZE TABLE`, the near misses) and the
+dispatch table's example list (`grammar/mod.rs`); `sql-ide/tests/diagnostics.rs`
+(`vendor_statements_we_do_not_read_are_notes_never_errors`, named exception: `ANALYZE SELECT 1`
+is read now, MariaDB 11.4's `ANALYZE TABLE t PERSISTENT FOR ALL` stands in). Corpus: `stmt_probes.txt`'s `gap mariadb
+ANALYZE SELECT 1` is `ok mariadb` (with `err mysql` beside it); it and `gaps_t16.sql`'s `ANALYZE
+SELECT * FROM t` and `ANALYZE FORMAT=JSON SELECT * FROM t` (1146 after the parse) left the three
+MariaDB we-reject listings (counted in the rates above).
+
+### The `SHOW` reads Task 26's fix round 5 moved to its read side
+
+Task 26's fix round 5 (`eeb47b4a`: rows split by side, `read` = the interim path allowed the
+statement read-only) put 17 more pinned rows on the read side. The plain reads among them are
+read now, each from the server's answer (Task 20's listings): MariaDB's `SHOW ALL SLAVES STATUS`
+(`ShowKind::ReplicaStatus`), `SHOW CLIENT_STATISTICS` and `SHOW USER_STATISTICS` (like
+`TABLE_STATISTICS`: with an optional filter), `SHOW EXPLAIN [FORMAT=JSON] FOR n` and `SHOW ANALYZE
+[FORMAT=JSON] FOR n` (`ShowKind::Explain|Analyze`; another connection's plan; `FORMAT` and `SHOW
+ANALYZE` are 10.9's, 1064 on 10.6: version gates; the connection a whole number, the server's
+expression not read), and `FOR CHANNEL ch` after `SHOW REPLICA|SLAVE STATUS` and `SHOW RELAYLOG
+EVENTS …` (MySQL, 1227 after the parse; MariaDB 10.7+, 1064 on 10.6: a version gate). `core.ungram`
+(named exception): two more `ShowStmt` alternatives (`'SHOW' 'ident' ('ident' 'op' 'ident')?
+'ident' 'number'`; `… 'ident' 'ident' ('ident' | 'string')` after the limit). Pinned by `t16d.rs`
+(`replication_and_session_show_forms`); `stmt_probes.txt`'s `gap mariadb SHOW EXPLAIN FOR 1` is `ok
+mariadb` (`err mysql` beside it); `sql-ide/tests/diagnostics.rs` (named exception: `SHOW SLAVE 'c'
+STATUS` stands in for `SHOW EXPLAIN FOR 1` as an unread vendor statement); `corpora_hold_every_input`'s
+MySQL-family gap minimum stays 35 (36 stay). Not read, left for the PO list (not plain reads,
+whatever the interim path did): MariaDB's `EXECUTE IMMEDIATE '…'` and `EXECUTE IMMEDIATE
+CONCAT(…)` (dynamic SQL: it runs whatever its string holds, a write included; the interim path's
+read-only allowance looks wrong) and `CREATE SERVER s FOREIGN DATA WRAPPER …` on both products (a
+server definition, DDL).
+
+### The trial merge with Task 26 (R-M5-94)
+
+`git merge --no-commit m5-t26` (tip `eeb47b4a`) over this branch, `cargo xtask gen-syntax`, then
+`cargo test -p sql-safety --test switch_props` (aborted after, never committed):
+`HV-FACT t26 switch_false_denials read: mysql=1 mariadb=3 sqlite=0; write: mysql=38 mariadb=23
+sqlite=11`. The four read rows left are the PO-list ones above (`CREATE SERVER` on each product,
+MariaDB's two `EXECUTE IMMEDIATE`); every plain read is gone (the Task 16c trial left 46 on
+`a1259fbc`'s split, 63 on `eeb47b4a`'s). `switch_false_denials_are_pinned` names 115 pinned rows as
+fixed (96 read, 19 write: Task 16c's writes and these reads), no new row; Task 26 removes them
+at its merge. Its ignored merge gates: `t16c_forms_are_read_by_our_grammar` passes;
+`no_read_false_denials_remain` fails on exactly the four PO-list rows;
+`convert_forms_are_read_by_our_grammar` (MariaDB's `ALTER TABLE … CONVERT`, DDL, "Task 16d or
+later") still fails (carry below). `cargo test -p hacivat-exec --test docker_m3b_matrix --no-run`
+compiles on the merge (Docker itself is the controller's CI). The MariaDB `ANALYZE <dml>` fix,
+checked on the merge with `classify` (a throw-away test, not committed): `ANALYZE DELETE FROM t
+WHERE a > 0`, `ANALYZE UPDATE …` and `ANALYZE INSERT …` report the bare statement's kind, class,
+effects, reasons and gate class, on an unknown version and on 10.6.28.
+
+### Carries
+
+- **Task 26:** remove the 115 fixed rows of `switch_false_denials.tsv` at the merge (re-run
+  `gen-syntax`); the four PO-list read rows (`CREATE SERVER`, `EXECUTE IMMEDIATE`) keep
+  `no_read_false_denials_remain` failing until the PO rules on them; the SQLite `RETURNING` and
+  `UPDATE … FROM` hand probes (`INSERT INTO t DEFAULT VALUES RETURNING *`, `DELETE FROM t WHERE a
+  = 1 RETURNING *`, `UPDATE t SET a = 1 FROM u`) now reach the classifier as their DML kinds at
+  an unknown version; a SQLite `IN t`'s `TABLE_REF` and a `FUNCTION_REF` operand, an aggregate's
+  `ORDER_BY_CLAUSE` in an `ARG_LIST`, `JOIN_TYPE { ',' }`, a `COLLATE_EXPR` string and the
+  `{d '…'}` `LITERAL` are new shapes of existing nodes (the own walk visits them as before).
+- **A later grammar task:** MariaDB's `ALTER TABLE … CONVERT` subcommands (Task 26's
+  `convert_forms_are_read_by_our_grammar`); a column's and `SET NAMES`'s `COLLATE 'x'`; the rest
+  of `## m5-t16c`'s "Left out" list stands.
+- **Controller:** the confirming `docker-full` run (the MySQL/MariaDB listings are predicted from
+  run 46968950308's answers).
+
+## m5-t16d-fr1 — review minors (supersedes the m5-t16d points named below)
+
+(The approved review of `6ec90e9d`: three minors. Code `src/grammar/mysql/{utility,select}.rs`,
+`src/parser.rs` (two fields, one test hook); tests `tests/t16d.rs`
+(`statistics_show_filters_hold_no_query`, `join_chain_lookahead_is_linear`).)
+
+- **F1 (fail closed):** MariaDB's userstat `SHOW` forms (`TABLE_STATISTICS`, `INDEX_STATISTICS`,
+  `CLIENT_STATISTICS`, `USER_STATISTICS`) take `LIKE 'x'` or a `WHERE` that holds no query: a
+  `SELECT`, `WITH`, `VALUES` or `TABLE` word after their `WHERE` is `UnsupportedFeature` (the
+  second opinion reads none of these forms, so a query there would be read by our walk alone).
+  `SHOW INDEX_STATISTICS WHERE a IN (SELECT b FROM mysql.user)` is refused by Strict.
+- **F2 (linear join lookahead; supersedes `## m5-t16d`'s `condition_comes_back`, which ran up to
+  512 tokens for every join):** `simulate_join_chain` runs the servers' shift/reduce choice once
+  per join chain, at its first join operator, and records every join operator's answer by its
+  first token's index (`Parser::join_condition`); a join's answer depends only on what follows
+  it, so one pass is exact. Past 16,384 tokens the open joins are answered no (left-deep, fail
+  closed). The test hook `parser::last_parse_join_scan` counts the tokens stepped over: a
+  1,000-join chain without a condition costs at most 4.5 times a 250-join chain (pinned) and at
+  most four times its tokens.
+- **F3:** the `## m5-t16d` "MariaDB only" point that `SHOW USER_STATISTICS`/`CLIENT_STATISTICS`
+  stay unread is superseded by its "The `SHOW` reads Task 26's fix round 5 moved to its read
+  side" subsection: both are read now. And for the classifiers: these forms only closed the
+  parser gap. `SHOW EXPLAIN|ANALYZE [FORMAT=JSON] FOR n`, `SHOW ALL SLAVES STATUS`, `SHOW
+  USER_STATISTICS|CLIENT_STATISTICS`, `… FOR CHANNEL ch`, and MariaDB's `ANALYZE SELECT|WITH …`
+  and `ANALYZE FORMAT=JSON <dml>` stay `Unknown` (denied on read-only) in both classifiers, the
+  interim path and Task 26's switch (the review's finding). Reading them as reads is a
+  classifier decision (Task 26 or later), not this grammar's.
+
+## m5-t38 — completion end to end with the language service (UI-EDIT-16)
+
+(Task 38: `hacivat-sql-editor/src/completion.rs`, named items in `service.rs`; the editor's
+named items in `hacivat-ui-editor/src/{completion.rs, completion/state.rs, completion/popup.rs,
+service.rs}` (ADR 0007 `## m5-t38`); the app's `console/language.rs` (new) with named lines in
+`console/{mod,view}.rs` and `explorer/live.rs`; `sql-ide` named items for the carries below; FTL
+block `## m5-t38-completion` in `locales/{en,tr}/hacivat-ui.ftl`. Tests
+`hacivat-app/tests/completion_m5.rs`, `sql-ide/tests/outer_qualifier.rs`, unit tests in
+`hacivat-sql-editor/src/completion.rs`.)
+
+### The service answers the editor
+
+- **`request_completion`** calls `SqlLanguageService::complete` (the trigger mapped: `Invoked`,
+  a typed word character → `Typing`, `.`/a space → `Character`) and maps the
+  `CompletionAnswer` (`completion::response`):
+  - kinds: table and view → `Record`, column → `Field`, schema and database → `Namespace`,
+    function and procedure → `Function`, alias, CTE, variable and parameter → `Variable`, a
+    JOIN item → `Snippet`, everything else (types, settings, values) → `Text`;
+  - `valid_for`: `IdentifierPrefix` → `WordExtension`, `Nothing` → `Version`;
+  - the tolerant key is the editor's own `tolerant_fold` of the filter key;
+  - each detail is rendered through Fluent (`hv-compl-detail-*`, `hv-compl-kind-*`): the codes
+    of `## m5-t33a` and `## m5-t34`, an `-unverified` code wrapped in "… · not verified", an
+    unknown code or a missing argument shown as the kind's word. The row estimate is a Fluent
+    number (`UiArg::Count`), so its digits follow the region (L15(d): "~12.345 satır").
+  - **Why an empty answer is empty** (`CompletionResponse::notice`, ADR 0007 `## m5-t38`):
+    `timed_out` → "No suggestions (timed out)"; `CompletionList::unavailable` → "No
+    suggestions available here"; incomplete while the document is bound to a catalog whose
+    subscription runs → "Loading suggestions…" (the editor asks again); otherwise "No
+    suggestions". An unbound console's incomplete list is "No suggestions": nothing will load.
+- **Stale and given-up answers** (the `## m5-t36-fr1` carry): `complete` already drops `Stale`
+  and an automatic `GaveUp`; the editor's next keystroke asks again (UI-EDIT-16 step 2). An
+  explicit invoke that gives up answers `timed_out` (`## m5-t36-fr2` 5), shown as above.
+- **Triggers** (`completion_triggers`, ADR 0007 `## m5-t07`'s carry): `.`; `FROM`, `JOIN`,
+  `INTO`, `UPDATE`, `TABLE`; the quote openers by dialect (PostgreSQL and the others `"`;
+  MySQL/MariaDB `` ` `` and `"`; SQLite `"`, `` ` `` and `[`).
+- **Usage** (R-M5-15): the editor's new accept hook (`completion_accepted`) calls
+  `record_accepted` with the item's kind and label. A JOIN clause and a value (`Snippet`,
+  `Text`) are text, not names, and are never counted. Each request ranks with the profile's
+  `usage_top(200)` (`CompletionConfig::usage`), mapped back to `sql-ide` kinds (a `Record`
+  counts for tables and views).
+
+### Settings (the `## m5-t33b` and `## m5-t42-fr1` carries)
+
+`hacivat_sql_editor::completion_config` maps every `[completion]` key the service reads:
+`after_relation_keyword`; `aliases`; `qualify.{database,schema,table}`; `keyword_case`;
+`suggest_scope` (`SearchPath`/`AllSchemas` one to one); `custom_aliases` (one
+`CustomAliases::insert` per `iter()` pair, table then alias); `join_operand_order`,
+`name_heuristics`, and `joins.use_aliases` (aliases not `off`). `auto_popup` and
+`after_relation_keyword` also stay the editor's (`## m5-t42`). The app sends it at console
+creation and on every settings change. The defaults map to `sql-ide`'s defaults
+(`every_completion_setting_reaches_the_config`).
+
+### The app binds each console (`console::language`, the `## m5-t36` carries)
+
+- `attach(console)` from the console host's `open_editor` (named line), then `sync` whenever
+  the explorer's `CatalogHost`, the consoles' registry, `AppState` or `ConnectionsModel` change,
+  and whenever the console's session reports new schema facts (a watcher on its
+  `SessionSnapshot::schema`). `sync` sends only what changed.
+- **The connection:** while the explorer holds the profile's catalog open
+  (`explorer::live::profile_catalog`, a named item: the hub's `Catalog` and `IntroHandle`),
+  `set_connection` with `CatalogSource::Live { catalog, hooks: lookup_hooks(), search_path }`.
+  - The search path is the session's (`SearchPath::for_pg` from its database, its
+    `search_path` setting and its user; `for_mysql` from its database; `for_sqlite` from its
+    attached schemas). Before the session reported them, the profile's database with an
+    unknown setting: `pg_catalog` resolves and every other unqualified name is `Unknown`.
+  - A new catalog (by identity), a new path, or a binding whose subscription closed
+    (`CatalogFreshness::Failed`) binds again, which gives a fresh connection id (the
+    `## m5-t36-fr1` carry). A profile with no open catalog is unbound.
+  - **Deviation:** `session` stays `None` in the binding; the view's search path carries the
+    session's order (`sql-sema` reads the catalog's order when the session's is unknown).
+- **A publish:** a moved `live::applied(profile)` calls `refresh` (the host drains its bridges,
+  the diagnostics are asked again).
+- **Usage recording:** `set_usage_recording(doc, history.enabled && profile.record_history)`
+  (there is no private console yet, so D-061's other half has nothing to read).
+- **The sink** (`AppUsage`, one per app): `record` sends `history::usage::record` to the
+  store's writer on the core runtime (`HistoryMeta { private: false, origin: Console }`); `top`
+  answers a per-profile cache at once and refreshes it there when it is older than 30 s or a
+  record changed it (`top` never blocks); `clear` clears the cache and the rows. It follows the
+  store (opened only while history is on), the runtime and `completion.usage_ranking` (off:
+  `top` answers nothing).
+- **Not wired:** the profile's `[completion]` virtual-FK rules (`joins.vfk_rules`, the profile
+  data file) stay empty (carry below).
+
+### `sql-ide` (named exceptions)
+
+- **`CompletionList::unavailable`** (`mod.rs`, `providers.rs`): set where a role name or an
+  object name is asked, or the statement is not modelled (the `## m5-t33a-fr1` carry: such a
+  list is "No suggestions available here", not "Loading…").
+- **A relation's row estimate** (`insert.rs` `render_deferred`): `compl.detail.relation`
+  gains a second argument, `DiagArg::Int(rows)`, read for the kept items only (≤ 200 lookups).
+- **Built-ins without a search path** (`providers.rs`, the function provider): an unknown
+  search path no longer ends the provider before the curated built-ins. A MySQL/MariaDB
+  console with no database chosen completes `concat_ws`; no stored routine is listed and the
+  list stays incomplete.
+- **C-M5-11** (`insert.rs`): an unaliased relation inserted where the owning block writes
+  `name.` and an **outer** level's item answers to `name` today would take that qualifier over.
+  `Renderer::rebinds_outer` makes such an alias required (as a self-join's is, whatever
+  `completion.aliases` says); where no alias can be made the relation (or CTE, or file-DDL
+  relation) is refused, and a JOIN item is not offered. The T33b rule is kept when no outer
+  item answers (`SELECT users.name FROM use┃` inserts `users`).
+
+### Reduced mode (R-M5-42)
+
+The plan's `reduced_mode_offers_keywords_only` is inverted, as R-M5-42 rules: in the editor's
+reduced tier completion still reads the statement at the caret, so names are offered. Test
+`reduced_mode_offers_names_not_keywords_only` (renamed for what it asserts).
+
+### Deviations
+
+1. **`completes_in_literal`** keeps the fail-closed default: typing inside a string never opens
+   the list automatically. An explicit invoke inside an enum literal still asks (the editor's
+   `may_ask(explicit)`), and `sql-ide` answers the labels.
+2. **The plan's "~12k rows" example** is written in full ("~12,345 rows" / "~12.345 satır"):
+   the plan's fixed test value is the full number in the region's format; no compact number
+   formatter is used.
+3. **Row estimates for views and CTEs**: only catalog relations carry one.
+4. **Synonyms** (the `## m5-t34` deviation 1 carry) are not shown: the detail line names the
+   owner already.
+5. **MySQL executable comments** (the `## m5-t33a` carries): completion inside `/*! … */` is
+   unchanged (fails closed: fewer items, never a wrong insertion).
+
+### Found while testing (for the controller)
+
+- **System-schema lists are never complete on MySQL/MariaDB**, and on PostgreSQL only with the
+  initdb-only fact (`ServerFacts::system_schema_extras == Some(false)`, rulings R-W5-6/R-W5-7):
+  `SnapshotView::relations` answers such a `Partial` list `Unknown`, so completion lists no
+  relation of `information_schema.` there (the popup says "Loading suggestions…", then "No
+  suggestions" after 5 s). The system views still resolve (point lookups, columns:
+  `SELECT SCHEMA_NA┃ FROM information_schema.SCHEMATA` completes). Offering the known part
+  of a partial list needs a `CatalogView` answer it does not have (a `Lookup` that carries a
+  partial list), a seam change in `sql-catalog`/`hacivat-meta`: not made here.
+  `builtins_complete_offline_per_version` therefore proves the PostgreSQL view by its name
+  (with the initdb fact an offline cache keeps) and the MySQL/MariaDB view by its columns.
+
+### Tests
+
+`completion_m5.rs`: the plan's `corpus_compl_rows_through_the_real_popup` (COMPL-04, -25, -27,
+JOIN-01 typed, completed over the seed and accepted with Enter), `space_after_from_opens_after_100ms`,
+`production_console_completion_never_hides_trust_signals`,
+`reduced_mode_offers_names_not_keywords_only` (R-M5-42),
+`completion_works_on_a_read_only_production_console`, `builtins_complete_offline_per_version`
+(every shipped PostgreSQL, MySQL and MariaDB line: a system view and a built-in function),
+`detail_numbers_follow_the_region_locale`; and `an_empty_explicit_answer_says_so_and_closes`,
+`an_accepted_name_is_counted_and_a_join_clause_is_not`, `a_console_binds_its_profiles_open_catalog`
+(the real binding: the explorer's fake source opens the profile's catalog, the console host's
+console is bound to it and completes its tables). `sql-ide/tests/insertion.rs`
+`an_alias_never_rebinds_written_names` (T33b) now expects `customers c` in its correlated
+case (named exception: that line asserted the C-M5-11 hazard). Mutation checked: with
+`rebinds_outer` answering `false`, two of the three `outer_qualifier.rs` tests fail. `outer_qualifier.rs` (C-M5-11): 3.
+`hacivat-sql-editor` unit tests: 3.
+
+### Carries
+
+- **Task 43:** measure the explicit invoke → visible popup (B3 ≤ 50 ms) through this path; the
+  "Loading…" re-ask runs every 250 ms for at most 5 s.
+- **Task 44:** the notice row in the shots (EN/TR, 960×600), VoiceOver for the notices
+  (announced politely).
+- **Controller (seam):** partial catalog lists for completion (above).
+- **Later (profile data):** `joins.vfk_rules` from the profile's `[completion]` section.
+- **Later (private consoles):** `set_usage_recording` takes the console's private flag once
+  one exists (D-061).
+
+## m5-t38-fr1 — review fix round 1 (supersedes the m5-t38 points named below)
+
+(Strict review of `dc5e1cf1`: C-M5-11, the settings mapping, the triggers, FTL and the binding
+held. The reviewer's probes A1–A5 are tests in `hacivat-ui-editor/tests/completion_popup.rs`;
+the editor half is ADR 0007 `## m5-t38-fr1`.)
+
+- **I1 (↑/↓ under a notice).** `editor.complete_select_{next,prev}` are on only while the popup
+  has rows (`o.notice.is_none()`). Under a notice the keys keep their editor meaning: the caret
+  moves and the notice closes. Test `arrow_keys_under_a_notice_move_the_caret`.
+- **I2 ("Loading suggestions…" forever).** Supersedes `## m5-t38`'s notice rule for Loading:
+  - a re-ask the service declines (`RequestId::NONE`) turns a Loading notice into "No
+    suggestions" at once;
+  - Loading has an overall deadline, `LOADING_LIMIT` = 5 s from its first showing, that does not
+    depend on replies: then the request in flight is cancelled and the popup says "No
+    suggestions" (and closes 1.5 s later). The 20-re-ask cap stays.
+  - Tests `a_declined_reask_ends_loading`, `loading_without_a_reply_ends_after_the_limit`,
+    `loading_retry_is_bounded` (probe A1, pinned: ≤ 22 requests).
+- **I3 (a store opened after `attach`).** `history::set_store` (named line) calls
+  `console::language::refresh_usage`, so the sink takes the store the first Run opens. Test
+  `the_usage_store_follows_the_app_and_clear_empties_the_ranking`.
+- **I4 (Clear left the ranking).** `AppUsage::forget(profile)` drops the cached ranking and
+  moves a generation counter; a `top` read started before a record or a clear is not cached.
+  `history::clear::clear_completion_usage` (Settings' "Clear completion history" and profile
+  deletion, named line) and `UsageSink::clear` both go through it, before the rows are deleted.
+  Same test as I3 (the cache is empty at once; the rows go).
+- **M1.** An answer that replaces a notice is refiltered as a first answer, so an explicit
+  invoke whose answer matches nothing at the caret says "No suggestions". Test
+  `a_nonmatching_answer_after_loading_says_no_suggestions`.
+- **M2.** A re-invoke under a notice drops its hold: the popup says "Loading suggestions…" for
+  the new request (with its own deadline) until it answers. Test
+  `a_reinvoke_during_the_empty_hold_keeps_its_answer`.
+- **M3.** `SqlLanguageService::on_catalog_failed(doc, listener)` (named item): the bound
+  catalog's watch ends when the subscription closes and tells the app (deferred), which binds
+  again at once. Test hook `close_catalog_for_test`.
+- **M4 (row estimates).** `SnapshotView::row_estimate` answers `None` until Task 15b loads the
+  `Statistics` facet, so the real app shows no "~N rows" yet; the tests read them from
+  `MemCatalog` fixtures.
+- **M5 (tests).**
+  - Editor: the TimedOut and NotHere notices, and an automatic request that shows none
+    (`the_service_notices_show_for_explicit_requests_only`).
+  - App, through the real `console::language` sync with a test explorer source whose every
+    open makes a new catalog: `the_binding_follows_publishes_reopens_and_failures` (a publish
+    the explorer applied refreshes and keeps the binding; a reopened catalog is bound in its
+    place; a closed subscription is bound again with no other event), and
+    `usage_gating_and_settings_follow_the_real_sync` (history off and `record_history = false`
+    count nothing; a `[completion]` change reaches an open console). Test hooks:
+    `console::language::{refreshes, app_usage}`, `AppUsage::cached_profiles`,
+    `SqlLanguageService::completion_settings`.
+- **Nits.** Usage recording fails closed without `AppState`. `AppUsage::clear(Some(name))` for
+  a name that is no profile id clears nothing (it cleared every profile's cache).
+- **Probe C** (`sql-ide/src/completion/context.rs`, named line): PostgreSQL's `SELECT … INTO ┃` names a table it creates (`INTO_TABLE`), so it offers nothing: a space after `INTO` (one of the trigger words) no longer opens a list of existing tables to overwrite. The probes B (C-M5-11 shapes, both alias modes, and an alias never equal to an outer one) and C are tests in `sql-ide/tests/outer_qualifier.rs`.
+- **Mutation checks:** with the notice gate on ↑/↓ removed, the declined re-ask's Empty turned off, or the cache `forget` dropped from `clear_completion_usage`, `arrow_keys_under_a_notice_move_the_caret`, `a_declined_reask_ends_loading` and `the_usage_store_follows_the_app_and_clear_empties_the_ranking` fail.
+
+## m5-t38-fr2 — follow-ups after the round 1 approval (supersedes the m5-t38-fr1 points named below)
+
+- **N1.** `the_usage_store_follows_the_app_and_clear_empties_the_ranking` now asserts the sink
+  holds the store in the same update as `history::set_store` (test hook `AppUsage::has_store`).
+  Without the I3 line it passed through a later sync; it now fails without it (checked).
+- **N2.** A re-invoke under "Loading suggestions…" starts its own `LOADING_LIMIT` and resets the
+  re-ask count (supersedes fr1 M2's carried deadline). Test
+  `a_reinvoke_under_loading_gets_its_own_deadline` (the review's probe E).
+- **N3, N4** (`sql-ide` `context.rs`, named items `set_into_roles`, `is_statement`): a SELECT's
+  `INTO` position (a marker inside `INTO_CLAUSE`, PostgreSQL's `INTO_TABLE`, or the fallback's
+  `INTO` after a `SELECT` with no `INSERT`/`REPLACE`/`MERGE` before it) never lists tables:
+  PostgreSQL offers its keywords (`TEMP`, `TEMPORARY`, `UNLOGGED`, `TABLE`; `Keyword` before
+  `NewName`, since a `NewName` primary role offers keywords only once something is typed),
+  MySQL/MariaDB keywords only (`OUTFILE`, `DUMPFILE`), before `FROM` and at the end. Tests
+  `sql-ide/tests/into_positions.rs` (the review's probe D and case h, adopted; `INSERT`,
+  `REPLACE`, `MERGE INTO` and the `FROM` of a SELECT with `INTO` still list tables).
+- **N5.** `clear_completion_usage` calls `AppUsage::forget(profile)` again when its task ends,
+  so a `top` read that ran between the first forget and the delete is not kept.

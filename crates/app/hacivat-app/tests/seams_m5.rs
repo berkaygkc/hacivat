@@ -1114,6 +1114,8 @@ impl LanguageService for CompletionFake {
             replace: start..req.offset,
             valid_for: hacivat_ui_editor::ValidFor::WordExtension,
             is_incomplete: false,
+            // ## m5-t38-completion (named exception: the new field)
+            notice: None,
         };
         cx.spawn(async move |cx| cx.update(|cx| reply(resp, cx)))
             .detach();

@@ -605,6 +605,21 @@ pub enum ShowKind {
     Contributors,
     /// ## m5-t16b: MariaDB `SHOW LOCALES` (the LOCALES plugin's table).
     Locales,
+    /// ## m5-t16d: `SHOW PROFILE [types] [FOR QUERY n] [LIMIT …]` (`SHOW PROFILES` is
+    /// [`ShowKind::Profiles`]).
+    Profile,
+    /// ## m5-t16d: MariaDB `SHOW TABLE_STATISTICS` (the userstat table).
+    TableStatistics,
+    /// ## m5-t16d: MariaDB `SHOW INDEX_STATISTICS` (the userstat table).
+    IndexStatistics,
+    /// ## m5-t16d: MariaDB `SHOW CLIENT_STATISTICS` (the userstat table).
+    ClientStatistics,
+    /// ## m5-t16d: MariaDB `SHOW USER_STATISTICS` (the userstat table).
+    UserStatistics,
+    /// ## m5-t16d: MariaDB `SHOW EXPLAIN [FORMAT=JSON] FOR n` (another connection's plan).
+    Explain,
+    /// ## m5-t16d: MariaDB `SHOW ANALYZE [FORMAT=JSON] FOR n` (10.9+).
+    Analyze,
 }
 
 /// What follows a `SHOW` form's words.
@@ -632,6 +647,12 @@ enum After {
     Events,
     /// An engine's name, then `STATUS | MUTEX | LOGS`.
     EngineName,
+    /// ## m5-t16d: `[type [, type] …] [FOR QUERY n] [LIMIT [o,] n | LIMIT n OFFSET o]`.
+    Profile,
+    /// ## m5-t16d: `[FOR CHANNEL ch]`.
+    ForChannel,
+    /// ## m5-t16d: MariaDB's `[FORMAT = JSON] FOR n`.
+    ExplainFor,
 }
 
 /// One `SHOW` form: its words (`|` alternatives, a `?` suffix an optional word), its kind and
@@ -706,6 +727,13 @@ const SHOW_FORMS: &[ShowForm] = &[
     (
         &["SLAVE|REPLICA", "STATUS"],
         ShowKind::ReplicaStatus,
+        After::ForChannel,
+    ),
+    // ## m5-t16d: MariaDB's multi-source form (`SHOW ALL SLAVES STATUS` reads on 10.6, 10.11 and
+    // 11.4 in Task 20's differential, CI run 46968950308).
+    (
+        &["ALL", "SLAVES", "STATUS"],
+        ShowKind::ReplicaStatus,
         After::Nothing,
     ),
     (&["SLAVE", "HOSTS"], ShowKind::ReplicaHosts, After::Nothing),
@@ -738,10 +766,40 @@ const SHOW_FORMS: &[ShowForm] = &[
     (&["PLUGINS"], ShowKind::Plugins, After::Nothing),
     (&["PRIVILEGES"], ShowKind::Privileges, After::Nothing),
     (&["PROFILES"], ShowKind::Profiles, After::Nothing),
+    // ## m5-t16d: both products (`SHOW PROFILE` and `SHOW PROFILE CPU FOR QUERY 1` read on every
+    // MySQL and MariaDB line of Task 20's differential, CI run 46968950308).
+    (&["PROFILE"], ShowKind::Profile, After::Profile),
     // ## m5-t16b: MariaDB only (`MARIADB_ONLY_SHOW_FORMS`); no filter follows them.
     (&["AUTHORS"], ShowKind::Authors, After::Nothing),
     (&["CONTRIBUTORS"], ShowKind::Contributors, After::Nothing),
     (&["LOCALES"], ShowKind::Locales, After::Nothing),
+    // ## m5-t16d: MariaDB only, the userstat tables with an optional filter (`SHOW
+    // TABLE_STATISTICS`, `SHOW INDEX_STATISTICS` read on MariaDB 10.6, 10.11 and 11.4 in Task
+    // 20's differential, CI run 46968950308; `IDENT_sys wild_and_where` in its grammar).
+    (
+        &["TABLE_STATISTICS"],
+        ShowKind::TableStatistics,
+        After::Filter,
+    ),
+    (
+        &["INDEX_STATISTICS"],
+        ShowKind::IndexStatistics,
+        After::Filter,
+    ),
+    (
+        &["CLIENT_STATISTICS"],
+        ShowKind::ClientStatistics,
+        After::Filter,
+    ),
+    (
+        &["USER_STATISTICS"],
+        ShowKind::UserStatistics,
+        After::Filter,
+    ),
+    // ## m5-t16d: MariaDB only (`SHOW EXPLAIN FOR 1` reads on 10.6, 10.11 and 11.4, `SHOW
+    // EXPLAIN FORMAT=JSON FOR 1` and `SHOW ANALYZE FOR 1` on 10.11 and 11.4: 10.9's forms).
+    (&["EXPLAIN"], ShowKind::Explain, After::ExplainFor),
+    (&["ANALYZE"], ShowKind::Analyze, After::ExplainFor),
 ];
 
 /// ## m5-t20-fr2: the `SHOW` forms one product or version has, at the form's first word (server
@@ -758,6 +816,16 @@ fn show_product_gates(p: &mut Parser<'_>, words: &[&str]) {
         super::apply_gate(p, gate);
     } else if at(0, "EXTENDED") {
         super::only_on(p, false);
+    } else if at(0, "ALL") && is_mariadb(p) {
+        // ## m5-t16d: `SHOW ALL SLAVES STATUS` is MariaDB's (MySQL has no `ALL` form).
+    } else if at(0, "ALL") {
+        p.error(E::UnsupportedFeature);
+    } else if at(0, "ANALYZE") && is_mariadb(p) {
+        // ## m5-t16d: MariaDB 10.9's `SHOW ANALYZE` (1064 on 10.6, read on 10.11 and 11.4).
+        let gate = super::mariadb_since(p, 10, 9, 0);
+        if matches!(gate, super::Gate::No | super::Gate::Older(..)) {
+            super::apply_gate(p, gate);
+        }
     } else if at(0, "REPLICAS") {
         let gate = super::mysql_since(p, 8, 0, 22);
         super::apply_gate(p, gate);
@@ -773,8 +841,17 @@ fn show_product_gates(p: &mut Parser<'_>, words: &[&str]) {
 /// CONTRIBUTORS", "SHOW LOCALES"; MySQL removed the first two in 5.6.8 and never had the third):
 /// `UnsupportedFeature` on MySQL. `SHOW LOCALES` needs MariaDB's LOCALES plugin; without it the
 /// server answers a syntax error (no effect), so reading it is the plugin's server's verdict.
-const MARIADB_ONLY_SHOW_FORMS: &[ShowKind] =
-    &[ShowKind::Authors, ShowKind::Contributors, ShowKind::Locales];
+const MARIADB_ONLY_SHOW_FORMS: &[ShowKind] = &[
+    ShowKind::Authors,
+    ShowKind::Contributors,
+    ShowKind::Locales,
+    ShowKind::TableStatistics,
+    ShowKind::IndexStatistics,
+    ShowKind::ClientStatistics,
+    ShowKind::UserStatistics,
+    ShowKind::Explain,
+    ShowKind::Analyze,
+];
 
 /// ## m5-t16b: `SHOW COUNT(*) WARNINGS | ERRORS` starts here: `COUNT` touching its `(` (the
 /// server reads `COUNT` as the function word only when `(` follows at once; with `IGNORE_SPACE`,
@@ -909,6 +986,9 @@ pub(crate) fn show_statement(p: &mut Parser<'_>) -> StmtKind {
                 limit_clause(p, true);
             }
         }
+        After::Profile => show_profile_tail(p),
+        After::ForChannel => for_channel(p),
+        After::ExplainFor => explain_for(p),
         After::Events => {
             if p.at_kw(kw::IN) {
                 show_from(p, ShowFromValue::String);
@@ -918,6 +998,13 @@ pub(crate) fn show_statement(p: &mut Parser<'_>) -> StmtKind {
             }
             if p.at_kw(kw::LIMIT) {
                 limit_clause(p, true);
+            }
+            // ## m5-t16d: `SHOW RELAYLOG EVENTS … FOR CHANNEL ch`.
+            if refs
+                .first()
+                .is_some_and(|w| w.eq_ignore_ascii_case("RELAYLOG"))
+            {
+                for_channel(p);
             }
         }
         After::FromDbFilter | After::FromTableFilter | After::Filter | After::FromTableWhere => {
@@ -949,12 +1036,230 @@ pub(crate) fn show_statement(p: &mut Parser<'_>) -> StmtKind {
                     missing_expr(p);
                 }
             } else if p.at_kw(kw::WHERE) {
+                // ## m5-t16d-fr1 (F1): a userstat form's `WHERE` holds no query (fail closed:
+                // the second opinion reads none of these forms, so a query there would be read by
+                // our walk alone).
+                if STATISTICS_SHOW_FORMS.contains(&kind) && query_word_ahead(p) {
+                    p.error(E::UnsupportedFeature);
+                }
                 expr_clause(p, K::WHERE_CLAUSE);
             }
         }
     }
     finish_statement(p);
     StmtKind::Show
+}
+
+/// ## m5-t16d-fr1 (F1): MariaDB's userstat `SHOW` forms, whose filter takes no query.
+const STATISTICS_SHOW_FORMS: &[ShowKind] = &[
+    ShowKind::TableStatistics,
+    ShowKind::IndexStatistics,
+    ShowKind::ClientStatistics,
+    ShowKind::UserStatistics,
+];
+
+/// ## m5-t16d-fr1 (F1): whether a word that starts a query (`SELECT`, `WITH`, `VALUES`, `TABLE`)
+/// follows before the statement's end.
+fn query_word_ahead(p: &Parser<'_>) -> bool {
+    let mut n = 1;
+    loop {
+        match p.nth(n) {
+            K::EOF | K::SEMICOLON => return false,
+            K::WORD
+                if [kw::SELECT, kw::WITH, kw::VALUES, kw::TABLE]
+                    .iter()
+                    .any(|k| p.nth_at_kw(n, *k)) =>
+            {
+                return true;
+            }
+            _ => n += 1,
+        }
+    }
+}
+
+/// ## m5-t16d: `SHOW PROFILE`'s tail (both products' `opt_profile_defs opt_profile_args
+/// opt_limit_clause`): `type [, type] …` (`ALL`, `BLOCK IO`, `CONTEXT SWITCHES`, `CPU`, `IPC`,
+/// `MEMORY`, `PAGE FAULTS`, `SOURCE`, `SWAPS`), then `FOR QUERY n` (a whole number), then a
+/// `LIMIT_CLAUSE`; the words and `n` are the `SHOW_STMT`'s own tokens (`IDENT`s, commas, the
+/// number).
+fn show_profile_tail(p: &mut Parser<'_>) {
+    const ONE: &[&str] = &["ALL", "CPU", "IPC", "MEMORY", "SOURCE", "SWAPS"];
+    const TWO: &[(&str, &str)] = &[("BLOCK", "IO"), ("CONTEXT", "SWITCHES"), ("PAGE", "FAULTS")];
+    let profile_type = |p: &mut Parser<'_>| -> bool {
+        if ONE.iter().any(|w| at_word(p, w)) {
+            p.bump_remap(K::IDENT);
+            return true;
+        }
+        if let Some((_, second)) = TWO.iter().find(|(first, _)| at_word(p, first)) {
+            p.bump_remap(K::IDENT);
+            if at_word(p, second) {
+                p.bump_remap(K::IDENT);
+            } else {
+                p.error(E::ExpectedKeyword);
+            }
+            return true;
+        }
+        false
+    };
+    if profile_type(p) {
+        while p.at(K::COMMA) {
+            p.bump();
+            if !profile_type(p) {
+                p.error(E::ExpectedKeyword);
+                break;
+            }
+        }
+    }
+    if p.at_kw(kw::FOR) {
+        p.bump_remap(K::IDENT);
+        if at_word(p, "QUERY") {
+            p.bump_remap(K::IDENT);
+        } else {
+            p.error(E::ExpectedKeyword);
+        }
+        if p.at(K::NUMBER) && p.current_text().bytes().all(|b| b.is_ascii_digit()) {
+            p.bump();
+        } else {
+            p.error(E::UnexpectedToken);
+        }
+    }
+    if p.at_kw(kw::LIMIT) {
+        limit_clause(p, true);
+    }
+}
+
+/// ## m5-t16d: the statements MariaDB's `ANALYZE` runs and reports (`explainable_command`).
+const ANALYZE_RUNS: &[StmtKind] = &[
+    StmtKind::Select,
+    StmtKind::Insert,
+    StmtKind::Replace,
+    StmtKind::Update,
+    StmtKind::Delete,
+];
+
+/// ## m5-t16d: at MariaDB's `ANALYZE`, whether `[FORMAT = word] SELECT|WITH|INSERT|REPLACE|UPDATE|
+/// DELETE` follows (the statement form, not `ANALYZE TABLE`).
+fn analyze_runs_a_statement(p: &Parser<'_>) -> bool {
+    let at = if nth_word(p, 1, "FORMAT") && at_op_n(p, 2, "=") {
+        4
+    } else {
+        1
+    };
+    [
+        kw::SELECT,
+        kw::WITH,
+        kw::INSERT,
+        kw::REPLACE,
+        kw::UPDATE,
+        kw::DELETE,
+    ]
+    .iter()
+    .any(|k| p.nth_at_kw(at, *k))
+}
+
+/// ## m5-t16d: MariaDB's `ANALYZE [FORMAT=JSON] statement` (the Knowledge Base's "ANALYZE
+/// Statement": it runs the statement and reports its plan with the real counts; `ANALYZE DELETE
+/// FROM t WHERE a > 0` deletes). The statement is the inner statement's own node and kind, so the
+/// classifier reads it exactly as the bare statement (Task 26's `docker_m3b_matrix` ruling: gated
+/// like the bare DML): `DELETE_STMT { EXPLAIN_OPTIONS { EXPLAIN_FLAG { 'ANALYZE' } EXPLAIN_FLAG {
+/// 'FORMAT' '=' NAME }? } 'DELETE' … }` (`SELECT_STMT`, `INSERT_STMT`, `UPDATE_STMT` alike). Only
+/// `FORMAT=JSON` is read (fail closed); the inner statement is one of [`ANALYZE_RUNS`] (a `WITH`
+/// statement too), parsed by its own row.
+fn analyze_statement_run(p: &mut Parser<'_>) -> StmtKind {
+    let o = p.start();
+    let f = p.start();
+    p.bump(); // ANALYZE
+    f.complete(p, K::EXPLAIN_FLAG);
+    if at_word(p, "FORMAT") {
+        let f = p.start();
+        p.bump();
+        p.bump(); // =
+        if at_word(p, "JSON") {
+            name_node(p, K::NAME, false);
+        } else {
+            p.error(E::UnexpectedToken);
+        }
+        f.complete(p, K::EXPLAIN_FLAG);
+    }
+    o.complete(p, K::EXPLAIN_OPTIONS);
+    let first = p.current_text();
+    let second = if p.nth(1) == K::WORD {
+        p.nth_text(1)
+    } else {
+        ""
+    };
+    let Some(row) = find_row(&STMT_TABLE, first, second) else {
+        p.error(E::UnexpectedToken);
+        p.skip_unknown_statement();
+        return StmtKind::Unknown;
+    };
+    let kind = (row.parse)(p);
+    if !ANALYZE_RUNS.contains(&kind) {
+        if kind != StmtKind::Unknown {
+            p.error(E::UnexpectedToken);
+        }
+        return StmtKind::Unknown;
+    }
+    kind
+}
+
+/// ## m5-t16d: `FOR CHANNEL ch` after `SHOW REPLICA|SLAVE STATUS` and `SHOW RELAYLOG EVENTS …`,
+/// when one is here (MySQL; MariaDB 10.7+: `SHOW REPLICA STATUS FOR CHANNEL 'c'` reads on
+/// MySQL 8.0/8.4 and MariaDB 10.11/11.4, answers 1064 on MariaDB 10.6 in Task 20's
+/// differential): the words `IDENT`s, the channel a plain string or a name (the `SHOW_STMT`'s
+/// token).
+fn for_channel(p: &mut Parser<'_>) {
+    if !(p.at_kw(kw::FOR) && nth_word(p, 1, "CHANNEL")) {
+        return;
+    }
+    if is_mariadb(p) {
+        let gate = super::mariadb_since(p, 10, 7, 0);
+        if matches!(gate, super::Gate::No | super::Gate::Older(..)) {
+            super::apply_gate(p, gate);
+        }
+    }
+    p.bump_remap(K::IDENT); // FOR
+    p.bump_remap(K::IDENT); // CHANNEL
+    if super::expr::plain_string(p, 0) {
+        p.bump();
+    } else if nth_name_ok(p, 0) || p.at(K::QUOTED_IDENT) {
+        p.bump_remap(K::IDENT);
+    } else {
+        p.error(E::ExpectedIdentifier);
+    }
+}
+
+/// ## m5-t16d: MariaDB's `SHOW EXPLAIN|ANALYZE [FORMAT = JSON] FOR n` tail: `FORMAT = JSON`
+/// (10.9+) then `FOR` and a whole number (the connection's id; the server takes an expression
+/// there: fail closed), the words `IDENT`s, `=` an `OP`, the number the `SHOW_STMT`'s token.
+fn explain_for(p: &mut Parser<'_>) {
+    if at_word(p, "FORMAT") {
+        let gate = super::mariadb_since(p, 10, 9, 0);
+        if matches!(gate, super::Gate::No | super::Gate::Older(..)) {
+            super::apply_gate(p, gate);
+        }
+        p.bump_remap(K::IDENT);
+        if at_op(p, "=") {
+            p.bump();
+        } else {
+            p.error(E::UnexpectedToken);
+        }
+        if at_word(p, "JSON") {
+            p.bump_remap(K::IDENT);
+        } else {
+            p.error(E::UnexpectedToken);
+        }
+    }
+    if p.at_kw(kw::FOR) {
+        p.bump_remap(K::IDENT);
+    } else {
+        p.error(E::ExpectedKeyword);
+    }
+    if p.at(K::NUMBER) && p.current_text().bytes().all(|b| b.is_ascii_digit()) {
+        p.bump();
+    } else {
+        p.error(E::UnexpectedToken);
+    }
 }
 
 /// What a `SHOW_FROM` holds.
@@ -1741,19 +2046,23 @@ fn histogram(p: &mut Parser<'_>, tables: usize) {
 }
 
 /// The `ANALYZE` row: `ANALYZE_STMT { 'ANALYZE' ('NO_WRITE_TO_BINLOG' | 'LOCAL')? ('TABLE' |
-/// 'TABLES') QUALIFIED_NAME (',' QUALIFIED_NAME)* }`. MySQL's histogram forms and MariaDB's
-/// `ANALYZE stmt` (which runs the statement) and `PERSISTENT FOR …` are not read (fail closed).
+/// 'TABLES') QUALIFIED_NAME (',' QUALIFIED_NAME)* }`. MySQL's histogram forms and `PERSISTENT
+/// FOR …` are not read (fail closed). ## m5-t16d: MariaDB's `ANALYZE [FORMAT=JSON] statement`
+/// is read ([`analyze_statement_run`]).
 pub(crate) fn analyze_statement(p: &mut Parser<'_>) -> StmtKind {
     if oracle_mode_unsupported(p) {
         return StmtKind::Unknown;
+    }
+    if is_mariadb(p) && analyze_runs_a_statement(p) {
+        return analyze_statement_run(p);
     }
     p.bump(); // ANALYZE
     if p.at_kw(kw::NO_WRITE_TO_BINLOG) || p.at_kw(kw::LOCAL) {
         p.bump();
     }
     if !(p.at_kw(kw::TABLE) || p.at_kw(kw::TABLES)) {
-        // ## m5-t35-fr1 (R-M5-88): MariaDB's `ANALYZE stmt` is a statement this grammar does
-        // not read; MySQL has none.
+        // ## m5-t35-fr1 (R-M5-88): a MariaDB `ANALYZE stmt` this grammar does not read (## m5-t16d:
+        // it reads `SELECT`, `WITH`, `INSERT`, `REPLACE`, `UPDATE` and `DELETE`); MySQL has none.
         if is_mariadb(p) {
             p.error(E::NotModelled);
         } else {

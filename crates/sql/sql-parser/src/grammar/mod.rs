@@ -363,6 +363,12 @@ mod tests {
             ),
             (MY, "WITH x AS (SELECT 1) UPDATE t SET a = 1", S::Update),
             (MY, "WITH x AS (SELECT 1) DELETE FROM t", S::Delete),
+            // ## m5-t16d: MariaDB's `ANALYZE statement` is the statement's own kind.
+            (MY, "ANALYZE SELECT 1", S::Select),
+            (MY, "ANALYZE INSERT INTO t VALUES (1)", S::Insert),
+            (MY, "ANALYZE REPLACE INTO t VALUES (1)", S::Replace),
+            (MY, "ANALYZE UPDATE t SET a = 1", S::Update),
+            (MY, "ANALYZE DELETE FROM t", S::Delete),
             (MY, "CREATE TABLE t AS SELECT 1", S::CreateTableAs),
             (MY, "CREATE TEMPORARY TABLE t AS SELECT 1", S::CreateTableAs),
             (

@@ -1000,6 +1000,9 @@ impl ConsoleHost {
             .and_then(|s| crate::scripts::tabs::spec(s.read(cx).id, cx))
             .map(|t| (t.library, t.profile));
         crate::console::lint_wiring::attach(console, script_lib, cx);
+        // ## m5-t38-completion (named line): the console's catalog binding, `[completion]`
+        // settings and usage sink (`console::language`).
+        crate::console::language::attach(console, cx);
         // ## m4b-t21-shots (named exception): while a Run-as-script strip shows, this host
         // draws the T2 banner above it (see `render`).
         editor.update(cx, |e, cx| {

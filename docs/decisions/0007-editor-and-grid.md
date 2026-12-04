@@ -3572,3 +3572,47 @@ app `seams_m5.rs` (the three rows filled, enabled and listed; the toast's new si
   service now fills them (`SqlLanguageService::editor_diagnostics`, ADR 0010
   `## m5-t40-fr1`). Wiring the trait's `diagnostics` to it is T39's (blocking carry).
 - **R-M5-97:** the toolbar Format button and Explain ▾ menu are Task 44's.
+
+## m5-t38 — the completion popup's notices and accept hook (UI-EDIT-16 steps 3–4)
+
+M5 Task 38 (the `## m5-t07` "Left to Task 38" items). Engine side: ADR 0010 `## m5-t38`.
+
+- **Named items.** `CompletionNotice { Loading, Empty, NotHere, TimedOut }` with its Fluent id;
+  `CompletionResponse::notice` (why an empty answer is empty) and `PopupView::notice`;
+  `LanguageService::completion_accepted(doc, &PopupItem)` (default nothing), called after an
+  accept's edit landed; `completion::{ui_text, UiArg}` so a language service renders its
+  details with the app's Fluent provider. The two `CompletionResponse` literals in tests
+  (`completion_popup.rs`, `seams_m5.rs`) gained `notice: None` (named exceptions).
+- **Notices are explicit only.** An automatic request with nothing to show stays closed, as
+  before; an open list whose background answer is empty closes, as before.
+  - "Loading suggestions…" shows 200 ms after `editor.complete` while its request is in flight
+    (`LOADING_DELAY`); and when the answer says names are loading (`Loading`): the editor
+    asks again every 250 ms, at most 20 times, then says "No suggestions".
+  - "No suggestions", "No suggestions available here" and "No suggestions (timed out)" show
+    for 1.5 s (`NOTICE_HOLD`), then the popup closes. An explicit first answer whose items
+    match nothing at the caret says "No suggestions" too.
+- **Drawing.** A notice is one 23 px row in the list's width (302 px), caption type in `text_2`,
+  at the place the popup would take (the side rule of `## m5-t07`; a real answer then keeps
+  the place, R-DF-8). No footer: there is nothing to choose. The notice is said politely once.
+- **Keys.** While a notice shows the context is `CompletionOpen` (Escape closes it); nothing is
+  selected, so Enter and Tab keep their editor meaning (R-M5-61's fall-through). Any typing or
+  caret move closes it.
+- **Accept.** After the `input.complete` edit lands, the service hears `completion_accepted`
+  (usage, R-M5-15).
+- **Shots:** the notice row is Task 44's (carry).
+
+## m5-t38-fr1 — the notices, review fix round 1 (supersedes the m5-t38 points named below)
+
+- **Keys under a notice** (supersedes "Keys"): the context is still `CompletionOpen` (Escape
+  closes the notice), but `editor.complete_select_next`/`_prev` are off while a notice shows,
+  so ↑ and ↓ fall through to the editor: the caret moves and the notice closes.
+- **"Loading suggestions…" always ends.** Its overall deadline is `LOADING_LIMIT` (5 s from its
+  first showing), whatever the service answers; a declined re-ask ends it at once. Both say
+  "No suggestions" for 1.5 s, then close.
+- **An answer after a notice** is a first answer (its items are matched afresh, and nothing
+  matching says "No suggestions").
+- **A re-invoke under a notice** drops the old notice's hold and shows "Loading suggestions…"
+  until the new request answers (R-DF-8: the popup keeps its place).
+- Tests: `hacivat-ui-editor/tests/completion_popup.rs` block `## m5-t38-fr1` (the review's
+  probes A1–A5 and the service notices; the test `Fake` gained `probe_notice`,
+  `probe_decline_from`, `probe_items_from`, named exception).

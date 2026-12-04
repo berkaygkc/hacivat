@@ -13,6 +13,8 @@
 # ---- JSON_TABLE: the read corpus's rows
 # ## m5-t16c: rows flipped or split per product by Task 20's server evidence (CI run 46968950308,
 # MySQL 8.0.46/8.4.13, MariaDB 10.6.28/10.11.19/11.4.13); a `gap` row Strict now reads is `ok`.
+# ## m5-t16d: rows flipped or split per product by the same run's server evidence (R-M5-94: the
+# plain reads Task 26's switch denied); `tests/t16d.rs` holds their trees.
 ok	all	Select	SELECT * FROM JSON_TABLE('[1, 2, 3]', '$[*]' COLUMNS (v INT PATH '$')) AS jt
 ok	all	Select	SELECT jt.v FROM JSON_TABLE('[{"v": 1}]', '$[*]' COLUMNS (v INT PATH '$.v')) AS jt
 # ---- JSON_TABLE: the column forms
@@ -99,8 +101,8 @@ ok	maria	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' N
 ok	my	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' NULL ON ERROR NULL ON EMPTY)) AS jt
 ok	my	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' DEFAULT 0 ON EMPTY)) AS jt
 ok	maria	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$' DEFAULT 0 ON EMPTY)) AS jt
-gap	my	Select	SELECT * FROM JSON_TABLE('[1]', '$' '[*]' COLUMNS (v INT PATH '$')) AS jt
-gap	my	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v ENUM('a', 'b') PATH '$')) AS jt
+ok	my	Select	SELECT * FROM JSON_TABLE('[1]', '$' '[*]' COLUMNS (v INT PATH '$')) AS jt
+ok	my	Select	SELECT * FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v ENUM('a', 'b') PATH '$')) AS jt
 gap	my	Select	SELECT * FROM JSON_TABLE('["a"]', '$[*]' COLUMNS (v VARCHAR(10) COLLATE utf8mb4_bin PATH '$')) AS jt
 # ---- SHOW COUNT(*) WARNINGS | ERRORS
 ok	all	Show	SHOW COUNT(*) WARNINGS

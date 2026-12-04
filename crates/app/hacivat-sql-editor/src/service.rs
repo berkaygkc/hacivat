@@ -190,6 +190,10 @@ struct Lang {
     /// Accepted completions of this document may be counted (`set_usage_recording`: the app
     /// says so for a console with history on that is not private, D-061). Off until told.
     record_usage: bool,
+    // ## m5-t38-fr1 (M3)
+    /// Told (from a later task) when the bound catalog's subscription closed, so the app binds
+    /// again at once rather than at its next sync.
+    on_catalog_failed: Option<InvalidateFn>,
     // ## m5-t36-fr1
     /// The diagnostics of both stages mapped to one version (computed once per version, not
     /// per frame).
@@ -708,6 +712,9 @@ pub struct SqlLanguageService {
     // ## m5-t40-fr2
     /// How many `normalize_keywords` calls this service's jobs made (a test reads it).
     normalize_calls: Arc<AtomicUsize>,
+    // ## m5-t38-completion
+    /// The service's own `Rc` (set by its constructors), for replies that outlive a call.
+    this: RefCell<Weak<SqlLanguageService>>,
 }
 
 // ## m5-t36
@@ -786,6 +793,7 @@ impl Default for SqlLanguageService {
             fix_ids: Cell::new(0),
             fix_oracle_down: Arc::default(),
             normalize_calls: Arc::default(),
+            this: RefCell::new(Weak::new()),
         }
     }
 }
@@ -801,7 +809,10 @@ impl fmt::Debug for SqlLanguageService {
 
 impl SqlLanguageService {
     pub fn new() -> Rc<Self> {
-        Rc::new(SqlLanguageService::default())
+        // ## m5-t38-completion: it knows its own `Rc`.
+        let s = Rc::new(SqlLanguageService::default());
+        *s.this.borrow_mut() = Rc::downgrade(&s);
+        s
     }
 
     // ## m5-t36
@@ -809,7 +820,15 @@ impl SqlLanguageService {
     pub fn with_host(host: Arc<AnalysisHost>) -> Rc<Self> {
         let s = SqlLanguageService::default();
         let _ = s.host.set(host);
-        Rc::new(s)
+        // ## m5-t38-completion
+        let s = Rc::new(s);
+        *s.this.borrow_mut() = Rc::downgrade(&s);
+        s
+    }
+
+    // ## m5-t38-completion
+    fn self_weak(&self) -> Weak<SqlLanguageService> {
+        self.this.borrow().clone()
     }
 
     /// The analysis host (the process's, at the first use, when none was handed over).
@@ -1188,6 +1207,13 @@ impl SqlLanguageService {
         *self.completion.borrow_mut() = config;
     }
 
+    // ## m5-t38-fr1 (test hook)
+    /// What completion reads of the settings now.
+    #[doc(hidden)]
+    pub fn completion_settings(&self) -> CompletionConfig {
+        self.completion.borrow().clone()
+    }
+
     fn send_config(&self, doc: DocId, sh: &DocShared) {
         let file = sh.lang.borrow().file;
         if let (Some(file), Some(host)) = (file, self.host.get()) {
@@ -1256,6 +1282,15 @@ impl SqlLanguageService {
                     let Some(sh) = weak.upgrade() else {
                         return;
                     };
+                    // ## m5-t38-fr1 (M3): a closed subscription ends the watch and tells the
+                    // app (deferred: the listener binds again, which replaces this task).
+                    if watched.closed.load(Ordering::Relaxed) {
+                        let listener = sh.lang.borrow().on_catalog_failed.clone();
+                        if let Some(l) = listener {
+                            cx.update(|cx| cx.defer(move |cx| l(cx)));
+                        }
+                        return;
+                    }
                     let asked = sh.lang.borrow().asked_generation;
                     if now <= asked || watched.writes.load(Ordering::Relaxed) <= 1 {
                         continue;
@@ -1279,6 +1314,26 @@ impl SqlLanguageService {
             drop(old);
         }
         self.reconfigure(doc, &sh, cx);
+    }
+
+    // ## m5-t38-fr1 (M3)
+    /// Calls `listener` (from a later task) when `doc`'s bound catalog subscription closes
+    /// (`CatalogFreshness::Failed`): the app binds again.
+    pub fn on_catalog_failed(&self, doc: DocId, listener: InvalidateFn) {
+        if let Some(sh) = self.shared_of(doc) {
+            sh.lang.borrow_mut().on_catalog_failed = Some(listener);
+        }
+    }
+
+    /// Test hook: marks `doc`'s bound catalog subscription closed, as the bridge does when the
+    /// catalog goes (feature `test-support`).
+    #[doc(hidden)]
+    pub fn close_catalog_for_test(&self, doc: DocId) {
+        if let Some(sh) = self.shared_of(doc)
+            && let Some(b) = sh.lang.borrow().binding.as_ref()
+        {
+            b.state.closed.store(true, Ordering::Relaxed);
+        }
     }
 
     /// The bound connection's session changed (a `SET search_path`, a `USE`).
@@ -1387,7 +1442,12 @@ impl SqlLanguageService {
         };
         let id = self.next_id();
         let readers = self.readers.get();
-        let cfg = self.completion.borrow().clone();
+        let mut cfg = self.completion.borrow().clone();
+        // ## m5-t38-completion: the profile's accepted items rank this request (R-M5-15; the
+        // app's sink answers a cached list, never blocking, and none while ranking or history
+        // is off).
+        cfg.usage =
+            crate::completion::usage_stats(&self.usage_top(doc, crate::completion::USAGE_TOP));
         let at = TextSize::from(u32::try_from(offset).unwrap_or(u32::MAX));
         let slot = Slot::new();
         let ticket = Arc::new(Ticket::default());
@@ -1601,6 +1661,19 @@ impl SqlLanguageService {
                 name: Arc::from(name),
             });
         }
+    }
+
+    // ## m5-t38-completion
+    /// Whether `doc` is bound to a catalog whose subscription still runs: an incomplete answer
+    /// then waits for names to load.
+    fn loads_names(&self, doc: DocId) -> bool {
+        self.shared_of(doc).is_some_and(|sh| {
+            sh.lang
+                .borrow()
+                .binding
+                .as_ref()
+                .is_some_and(|b| !b.state.closed.load(Ordering::Relaxed))
+        })
     }
 
     /// The best-used names of `doc`'s profile, best first (none without a bound connection).
@@ -2035,6 +2108,8 @@ fn empty_list(at: TextSize) -> CompletionList {
         replace_range: TextRange::empty(at),
         valid_for: sql_ide::ValidFor::Nothing,
         is_incomplete: false,
+        // ## m5-t38-completion
+        unavailable: false,
     }
 }
 
@@ -2943,6 +3018,49 @@ impl LanguageService for SqlLanguageService {
             out.push(e.highlight.clone());
         }
         out
+    }
+
+    // ## m5-t38-completion (UI-EDIT-16 with the real service)
+    fn request_completion(
+        &self,
+        req: hacivat_ui_editor::CompletionRequest,
+        reply: hacivat_ui_editor::CompletionReply,
+        cx: &mut App,
+    ) -> RequestId {
+        let doc = req.doc;
+        let weak = self.self_weak();
+        let answer: CompletionAnswerReply = Box::new(move |answer, cx| {
+            let bound = weak
+                .upgrade()
+                .is_some_and(|service| service.loads_names(doc));
+            let response = crate::completion::response(&answer, bound, cx);
+            reply(response, cx);
+        });
+        self.complete(
+            doc,
+            req.version,
+            req.offset,
+            crate::completion::trigger_of(req.trigger),
+            answer,
+            cx,
+        )
+    }
+
+    // ## m5-t38-completion
+    fn completion_triggers(&self, doc: DocId) -> hacivat_ui_editor::CompletionTriggers {
+        let dialect = self
+            .docs
+            .borrow()
+            .get(&doc)
+            .map_or(DialectId::Postgres, |e| e.ctx.id);
+        crate::completion::triggers(dialect)
+    }
+
+    // ## m5-t38-completion (R-M5-15)
+    fn completion_accepted(&self, doc: DocId, item: &hacivat_ui_editor::PopupItem) {
+        if crate::completion::counts(item.kind) {
+            self.record_accepted(doc, item.kind, &item.label);
+        }
     }
 
     // ## m5-t36
