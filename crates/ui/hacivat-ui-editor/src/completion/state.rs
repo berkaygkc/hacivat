@@ -711,6 +711,12 @@ pub(crate) fn invoke(v: &mut EditorView, cx: &mut Context<EditorView>) {
         && let Some(asked) = o.pending.clone()
     {
         let start = o.start;
+        // ## m5-t38-fr2 (N2): the new request's own deadline and re-ask count, never the
+        // old Loading's.
+        if let Some(o) = v.completion.open_mut() {
+            o.deadline = None;
+            o.loading_tries = 0;
+        }
         show_notice(
             v,
             &asked.clone(),

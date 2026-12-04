@@ -322,6 +322,13 @@ impl AppUsage {
     pub fn cached_profiles(&self) -> usize {
         self.with(|s| s.cache.values().filter(|e| e.0.is_some()).count())
     }
+
+    // ## m5-t38-fr2 (N1, test hook)
+    /// Whether the sink writes to a history store now.
+    #[doc(hidden)]
+    pub fn has_store(&self) -> bool {
+        self.with(|s| s.store.is_some())
+    }
 }
 
 fn now_ms() -> i64 {

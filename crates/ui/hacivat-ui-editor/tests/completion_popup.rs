@@ -1669,3 +1669,45 @@ fn the_service_notices_show_for_explicit_requests_only(cx: &mut TestAppContext) 
         );
     }
 }
+
+// ## m5-t38-fr2 (N2; the review's probe E, adopted)
+
+/// A re-invoke under "Loading suggestions…" near its deadline gets its own 5 s: 0.6 s later it
+/// still loads, and it says "No suggestions" only 5 s after the re-invoke.
+#[gpui::test]
+fn a_reinvoke_under_loading_gets_its_own_deadline(cx: &mut TestAppContext) {
+    let fake = Fake::with(items(&["customers"]));
+    fake.hold.set(true);
+    let mut o = open(cx, "SELECT * FROM cu", fake.clone());
+    run(&mut o, "editor.complete");
+    advance(&mut o, 200);
+    settle(o.vcx);
+    assert_eq!(notice(&o), Some(CompletionNotice::Loading));
+    // 4.8 s after the invoke, 4.6 s after Loading showed: the user asks again (held too).
+    advance(&mut o, 4600);
+    settle(o.vcx);
+    run(&mut o, "editor.complete");
+    assert_eq!(fake.requests(), 2);
+    assert_eq!(notice(&o), Some(CompletionNotice::Loading));
+    advance(&mut o, 600);
+    settle(o.vcx);
+    assert_eq!(
+        notice(&o),
+        Some(CompletionNotice::Loading),
+        "past the old deadline, the new request still loads"
+    );
+    advance(&mut o, 4300);
+    settle(o.vcx);
+    assert_eq!(
+        notice(&o),
+        Some(CompletionNotice::Loading),
+        "4.9 s after the re-invoke"
+    );
+    advance(&mut o, 200);
+    settle(o.vcx);
+    assert_eq!(
+        notice(&o),
+        Some(CompletionNotice::Empty),
+        "5.1 s after the re-invoke"
+    );
+}

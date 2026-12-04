@@ -437,5 +437,15 @@ pub fn clear_completion_usage(
         .boxed(),
     };
     let work = super::on_core(work, cx);
-    cx.spawn(async move |_| work.await)
+    // ## m5-t38-fr2 (N5, named lines): and again once the rows went, so a `top` read that ran
+    // between the first forget and the delete is not kept.
+    cx.spawn(async move |cx| {
+        let result = work.await;
+        cx.update(|cx| {
+            if let Some(usage) = crate::console::language::app_usage(cx) {
+                usage.forget(profile);
+            }
+        });
+        result
+    })
 }

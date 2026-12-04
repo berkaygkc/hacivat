@@ -9306,3 +9306,22 @@ the editor half is ADR 0007 `## m5-t38-fr1`.)
   a name that is no profile id clears nothing (it cleared every profile's cache).
 - **Probe C** (`sql-ide/src/completion/context.rs`, named line): PostgreSQL's `SELECT … INTO ┃` names a table it creates (`INTO_TABLE`), so it offers nothing: a space after `INTO` (one of the trigger words) no longer opens a list of existing tables to overwrite. The probes B (C-M5-11 shapes, both alias modes, and an alias never equal to an outer one) and C are tests in `sql-ide/tests/outer_qualifier.rs`.
 - **Mutation checks:** with the notice gate on ↑/↓ removed, the declined re-ask's Empty turned off, or the cache `forget` dropped from `clear_completion_usage`, `arrow_keys_under_a_notice_move_the_caret`, `a_declined_reask_ends_loading` and `the_usage_store_follows_the_app_and_clear_empties_the_ranking` fail.
+
+## m5-t38-fr2 — follow-ups after the round 1 approval (supersedes the m5-t38-fr1 points named below)
+
+- **N1.** `the_usage_store_follows_the_app_and_clear_empties_the_ranking` now asserts the sink
+  holds the store in the same update as `history::set_store` (test hook `AppUsage::has_store`).
+  Without the I3 line it passed through a later sync; it now fails without it (checked).
+- **N2.** A re-invoke under "Loading suggestions…" starts its own `LOADING_LIMIT` and resets the
+  re-ask count (supersedes fr1 M2's carried deadline). Test
+  `a_reinvoke_under_loading_gets_its_own_deadline` (the review's probe E).
+- **N3, N4** (`sql-ide` `context.rs`, named items `set_into_roles`, `is_statement`): a SELECT's
+  `INTO` position (a marker inside `INTO_CLAUSE`, PostgreSQL's `INTO_TABLE`, or the fallback's
+  `INTO` after a `SELECT` with no `INSERT`/`REPLACE`/`MERGE` before it) never lists tables:
+  PostgreSQL offers its keywords (`TEMP`, `TEMPORARY`, `UNLOGGED`, `TABLE`; `Keyword` before
+  `NewName`, since a `NewName` primary role offers keywords only once something is typed),
+  MySQL/MariaDB keywords only (`OUTFILE`, `DUMPFILE`), before `FROM` and at the end. Tests
+  `sql-ide/tests/into_positions.rs` (the review's probe D and case h, adopted; `INSERT`,
+  `REPLACE`, `MERGE INTO` and the `FROM` of a SELECT with `INTO` still list tables).
+- **N5.** `clear_completion_usage` calls `AppUsage::forget(profile)` again when its task ends,
+  so a `top` read that ran between the first forget and the delete is not kept.

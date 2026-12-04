@@ -1090,9 +1090,18 @@ fn the_usage_store_follows_the_app_and_clear_empties_the_ranking(cx: &mut TestAp
         cx.global::<hacivat_app::connections::ConnectionsModel>()
             .runtime()
     });
-    b.vcx
+    let usage_sink = b
+        .vcx
         .cx
-        .update(|cx| hacivat_app::history::set_store(None, cx));
+        .read(hacivat_app::console::language::app_usage)
+        .expect("the app's sink");
+    // ## m5-t38-fr2 (N1): the sink follows `set_store` within the same update, before any
+    // other UI event could sync it.
+    let had = b.vcx.cx.update(|cx| {
+        hacivat_app::history::set_store(None, cx);
+        usage_sink.has_store()
+    });
+    assert!(!had, "no store");
     let path = temp_root().join("t38-usage.db");
     let (tx, rx) = std::sync::mpsc::channel();
     rt.spawn(async move {
@@ -1103,9 +1112,11 @@ fn the_usage_store_follows_the_app_and_clear_empties_the_ranking(cx: &mut TestAp
     });
     let store = rx.recv().expect("a store");
     // Opened after the console attached.
-    b.vcx
-        .cx
-        .update(|cx| hacivat_app::history::set_store(Some(store.clone()), cx));
+    let has = b.vcx.cx.update(|cx| {
+        hacivat_app::history::set_store(Some(store.clone()), cx);
+        usage_sink.has_store()
+    });
+    assert!(has, "the sink took the store at once (I3)");
     b.vcx.run_until_parked();
     b.accept_from();
     let rows = |store: Arc<HistoryStore>| {
@@ -1120,11 +1131,6 @@ fn the_usage_store_follows_the_app_and_clear_empties_the_ranking(cx: &mut TestAp
     wait_until(b.vcx, "the accept in the store", |_| {
         rows(store.clone()) == 1
     });
-    let usage_sink = b
-        .vcx
-        .cx
-        .read(hacivat_app::console::language::app_usage)
-        .expect("the app's sink");
     wait_until(b.vcx, "the ranking cached", |_| {
         !b.service.usage_top(b.doc, 10).is_empty()
     });

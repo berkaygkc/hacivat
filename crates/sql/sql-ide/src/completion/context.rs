@@ -893,6 +893,30 @@ fn set_roles(ctx: &mut CompletionContext, roles: &[Role]) {
     ctx.roles = roles.iter().copied().collect();
 }
 
+// ## m5-t38-fr2 (N3, N4)
+/// A SELECT's `INTO` position: PostgreSQL names a table it creates (a new name, and its
+/// keywords); MySQL/MariaDB take `OUTFILE`, `DUMPFILE` or variables: keywords only.
+fn set_into_roles(ctx: &mut CompletionContext, d: &DialectCtx) {
+    // Keyword first: a `NewName` primary role offers keywords only once something is typed.
+    if is_pg(d.id) {
+        set_roles(ctx, &[Role::Keyword, Role::NewName]);
+    } else {
+        set_roles(ctx, &[Role::Keyword]);
+    }
+}
+
+/// A statement node (the ancestor walk of `classify` stops there).
+fn is_statement(k: SyntaxKind) -> bool {
+    matches!(
+        k,
+        SyntaxKind::SELECT_STMT
+            | SyntaxKind::INSERT_STMT
+            | SyntaxKind::UPDATE_STMT
+            | SyntaxKind::DELETE_STMT
+            | SyntaxKind::MERGE_STMT
+    )
+}
+
 /// The roles and clause from the marker's ancestors (step 5, step 6).
 fn classify(ctx: &mut CompletionContext, tok: &SyntaxToken, d: &DialectCtx) {
     let Some(parent) = tok.parent() else {
@@ -916,6 +940,15 @@ fn classify(ctx: &mut CompletionContext, tok: &SyntaxToken, d: &DialectCtx) {
             return;
         }
         _ => {}
+    }
+    // ## m5-t38-fr2 (N3, N4): inside a SELECT's `INTO` clause.
+    if tok
+        .parent_ancestors()
+        .take_while(|n| !is_statement(n.kind()))
+        .any(|n| n.kind() == SyntaxKind::INTO_CLAUSE)
+    {
+        set_into_roles(ctx, d);
+        return;
     }
     match parent.kind() {
         SyntaxKind::NAME_REF => {
@@ -1123,8 +1156,9 @@ fn name_ref_role(ctx: &mut CompletionContext, qn: &SyntaxNode, d: &DialectCtx, q
             }
         }
         // ## m5-t38-fr1 (named line; the review's probe C): PostgreSQL's `SELECT … INTO t`
-        // creates `t`: a new name, never an existing table offered to overwrite.
-        SyntaxKind::INTO_TABLE => set_roles(ctx, &[Role::NewName]),
+        // creates `t`: a new name, never an existing table offered to overwrite. ## m5-t38-fr2
+        // (N4): its keywords (`TEMP`, `UNLOGGED`, `TABLE`) stay.
+        SyntaxKind::INTO_TABLE => set_into_roles(ctx, d),
         // The name a definition creates (fix round 1, I3): a new name, nothing offered.
         SyntaxKind::CREATE_TABLE_STMT
         | SyntaxKind::CREATE_VIEW_STMT
@@ -1374,6 +1408,18 @@ fn fallback(ctx: &mut CompletionContext, before: &str, d: &DialectCtx) {
         || (n >= 4 && kw(words[n - 2]) == Some("REPLACE") && kw(words[n - 4]) == Some("CREATE"));
     if after_create {
         set_roles(ctx, &[Role::NewName]);
+        return;
+    }
+    // ## m5-t38-fr2 (N3, N4): `SELECT … INTO ┃` (a SELECT's INTO, no INSERT, REPLACE or MERGE
+    // before it) never lists existing tables: PostgreSQL creates the table it names (a new
+    // name, and `TEMP`/`UNLOGGED`/`TABLE`), MySQL/MariaDB write variables or a file.
+    let select_into = last_kw == Some("INTO")
+        && words.iter().any(|w| kw(w) == Some("SELECT"))
+        && !words
+            .iter()
+            .any(|w| matches!(kw(w), Some("INSERT" | "REPLACE" | "MERGE")));
+    if select_into {
+        set_into_roles(ctx, d);
         return;
     }
     match last_kw {
