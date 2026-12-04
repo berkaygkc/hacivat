@@ -118,6 +118,9 @@ impl Asked {
     }
 }
 
+/// The verdicts being asked, by `(statement index, version)`: the text and the shared answer.
+type AskedMap = HashMap<(u32, u64), (Arc<str>, Arc<Asked>)>;
+
 /// One document's side of libpg_query's diagnostics jobs: its coalescing id, its current
 /// version (the UI thread stores every editor version; a job asked at an older one is stale),
 /// its verdicts by statement text and the verdicts being asked.
@@ -131,7 +134,7 @@ pub(crate) struct PgShared {
     current: Arc<AtomicU64>,
     verdicts: Mutex<VerdictCache>,
     /// `(statement index, version)` → the text asked and the readers' shared answer.
-    asked: Mutex<HashMap<(u32, u64), (Arc<str>, Arc<Asked>)>>,
+    asked: Mutex<AskedMap>,
 }
 
 impl PgShared {
