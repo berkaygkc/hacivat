@@ -57,7 +57,11 @@ mod diagnostics;
 mod exec_diagnostics;
 mod format;
 mod host;
-mod lint_config;
+// ## m5-t40-lint-config (named exception: public now)
+pub mod lint_config;
+// ## m5-t40-format: a test hook (a busy PG oracle).
+#[doc(hidden)]
+pub use format::OracleLoad;
 mod origin;
 mod status_lang;
 mod usage;
@@ -78,3 +82,5 @@ pub use host::{CompletionReader, DiagnosticsReader, HoverReader, ReaderProbe, Re
 pub use service::{
     CompletionAnswer, CompletionAnswerReply, ConnectionBinding, HoverAnswer, HoverAnswerReply,
 };
+// ## m5-t38-completion: the `[completion]` settings as completion reads them.
+pub use completion::completion_config;

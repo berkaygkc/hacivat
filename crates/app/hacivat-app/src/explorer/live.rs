@@ -458,6 +458,21 @@ pub fn handle(profile: ProfileId, cx: &App) -> Option<hacivat_introspect::IntroH
     }
 }
 
+// ## m5-t38-completion (named item): what a console's language binding reads.
+/// `profile`'s catalog and its engine's handle (for the load hooks), while open.
+pub fn profile_catalog(
+    profile: ProfileId,
+    cx: &App,
+) -> Option<(
+    Arc<hacivat_meta::snapshot::Catalog>,
+    hacivat_introspect::IntroHandle,
+)> {
+    match &cx.try_global::<CatalogHost>()?.entries.get(&profile)?.open {
+        Open::Ready(pc) => Some((pc.catalog.clone(), pc.handle.clone())),
+        _ => None,
+    }
+}
+
 /// How `profile`'s catalog is persisted, once it was opened.
 pub fn cache_mode(profile: ProfileId, cx: &App) -> Option<CacheMode> {
     cx.try_global::<CatalogHost>()?.entries.get(&profile)?.mode

@@ -54,6 +54,8 @@ rows = [
   # Privileges and accounts.
   { variant = "Grant", kind = "Grant", effects = ["PRIVILEGE"], reasons = ["PrivilegeGrant"] },
   { variant = "Revoke", kind = "Revoke", effects = ["PRIVILEGE"], reasons = ["PrivilegeGrant"] },
+  # ## m5-t26 (the T23 review's carry): `GRANT r TO u`, a role grant (sqlparser's `Grant`).
+  { variant = "GrantRole", kind = "Grant", effects = ["PRIVILEGE"], reasons = ["PrivilegeGrant"] },
   { variant = "CreateUser", kind = "Grant", effects = ["PRIVILEGE"], reasons = ["PrivilegeGrant"] },
   { variant = "CreateRole", kind = "Grant", effects = ["PRIVILEGE"], reasons = ["PrivilegeGrant"] },
   # Session state. The `SET` targets come from the lexer's `SET` grammar (`prescan`).

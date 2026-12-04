@@ -107,6 +107,8 @@ impl Global for HistorySource {}
 /// `exec_ui::orchestrator::open_history` calls it when the store answers.
 pub fn set_store(store: Option<Arc<HistoryStore>>, cx: &mut App) {
     cx.default_global::<HistorySource>().store = store;
+    // ## m5-t38-fr1 (I3, named line): completion's usage sink follows the store.
+    crate::console::language::refresh_usage(cx);
 }
 
 /// The history the dialog reads.

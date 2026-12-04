@@ -3693,3 +3693,92 @@ its header tooltip names it (M3c's `hv-grid-sort-*` texts). Otherwise M3's code 
     with the reason.
   - **Task 43:** the local sort by an ICU collation is about 24× the code-point sort (the
     reviewer's 100k-row probe): precompute sort keys.
+
+## m5-t40 — the format commands (SQL-FMT in the editor; R-M5-18)
+
+(Task 40: `hacivat-ui-editor/src/commands/format.rs`; named exceptions `commands/mod.rs` (the
+three stub rows are commands now; `stub`/`not_yet` kept, unused, for a later seam),
+`service.rs` (`FormatOutcome::keyword_case_only`, `LanguageService::keyword_case` with a
+declining default), `view.rs` (`EditorEvent::Formatted`); tests `tests/format_commands.rs`,
+`seams_m5.rs` (`FILLED_BY_T40`, the keyword-case default declines), `commands.rs` (comment);
+app `seams_m5.rs` (the three rows filled, enabled and listed; the toast's new signature).)
+
+- **`editor.reformat`** (⇧⌥F; Linux also Ctrl+Shift+I) asks `LanguageService::format` with the
+  selection's scope: the non-empty ranges of every caret (`FormatScope::Selections`), else the
+  main caret (`Caret`). **`editor.reformat_file`** asks `Document`. **`editor.keyword_case`**
+  asks the new `LanguageService::keyword_case` with the selection's scope (default: declined,
+  F31). A read-only editor asks nothing.
+- **Landing.** The reply is deferred to the editor; its edits land only when the answer's
+  version is the asked one and still the editor's. Then: `seal_history`, one `change`
+  (`input.reformat`), `seal_history` — one undo group that never joins typing. Otherwise
+  nothing changes and `hv-format-not-applied` is announced. An answer with no edits and no
+  skip says `hv-format-already` through the status bar's transient message (`say`). The host
+  hears `EditorEvent::Formatted { outcome, applied }` (the app's format toast).
+- **Carets kept by anchors** (`map_offset`): a caret inside a same-length rewrite (a re-cased
+  keyword) keeps its column in the word; inside another replaced range it goes to the end of
+  the new text; an insertion exactly at a caret stays after it; anything else moves with its
+  text. The selection is passed to the transaction (`Some(..)`), not left to the default map.
+- The commands seal nothing themselves (`seals_history: false`): the seal belongs to the
+  answer that lands later.
+
+## m5-t40-fr1 — review fix round 1 (supersedes the m5-t40 points named below)
+
+- **Carets kept by anchors (I2; supersedes `## m5-t40`'s rule).** Inside a replaced range a
+  caret goes after the same number of non-blank characters in the new text as it had before it
+  in the old text (`map_offset` takes the replaced texts). The real formatter coalesces a
+  re-cased keyword with the blank run beside it into one edit of another length, where the old
+  column rule sent the caret to the edit's end. A caret in blanks goes after the word before
+  them; an insertion exactly at a caret stays after it. Tests:
+  `a_coalesced_keyword_and_blank_edit_keeps_the_caret_in_the_word` (unit) and the app's
+  `a_caret_in_a_keyword_next_to_collapsed_blanks_stays_in_the_word` (the real service).
+- **The status message (m5):** an answer with no edit and nothing skipped says
+  `hv-format-already` only when a statement was formatted, else `hv-format-nothing` ("No
+  statement to format here").
+- **Apply fix (I4d):** the editor still offers the first of `EditorDiagnostic::fixes`; the SQL
+  service now fills them (`SqlLanguageService::editor_diagnostics`, ADR 0010
+  `## m5-t40-fr1`). Wiring the trait's `diagnostics` to it is T39's (blocking carry).
+- **R-M5-97:** the toolbar Format button and Explain ▾ menu are Task 44's.
+
+## m5-t38 — the completion popup's notices and accept hook (UI-EDIT-16 steps 3–4)
+
+M5 Task 38 (the `## m5-t07` "Left to Task 38" items). Engine side: ADR 0010 `## m5-t38`.
+
+- **Named items.** `CompletionNotice { Loading, Empty, NotHere, TimedOut }` with its Fluent id;
+  `CompletionResponse::notice` (why an empty answer is empty) and `PopupView::notice`;
+  `LanguageService::completion_accepted(doc, &PopupItem)` (default nothing), called after an
+  accept's edit landed; `completion::{ui_text, UiArg}` so a language service renders its
+  details with the app's Fluent provider. The two `CompletionResponse` literals in tests
+  (`completion_popup.rs`, `seams_m5.rs`) gained `notice: None` (named exceptions).
+- **Notices are explicit only.** An automatic request with nothing to show stays closed, as
+  before; an open list whose background answer is empty closes, as before.
+  - "Loading suggestions…" shows 200 ms after `editor.complete` while its request is in flight
+    (`LOADING_DELAY`); and when the answer says names are loading (`Loading`): the editor
+    asks again every 250 ms, at most 20 times, then says "No suggestions".
+  - "No suggestions", "No suggestions available here" and "No suggestions (timed out)" show
+    for 1.5 s (`NOTICE_HOLD`), then the popup closes. An explicit first answer whose items
+    match nothing at the caret says "No suggestions" too.
+- **Drawing.** A notice is one 23 px row in the list's width (302 px), caption type in `text_2`,
+  at the place the popup would take (the side rule of `## m5-t07`; a real answer then keeps
+  the place, R-DF-8). No footer: there is nothing to choose. The notice is said politely once.
+- **Keys.** While a notice shows the context is `CompletionOpen` (Escape closes it); nothing is
+  selected, so Enter and Tab keep their editor meaning (R-M5-61's fall-through). Any typing or
+  caret move closes it.
+- **Accept.** After the `input.complete` edit lands, the service hears `completion_accepted`
+  (usage, R-M5-15).
+- **Shots:** the notice row is Task 44's (carry).
+
+## m5-t38-fr1 — the notices, review fix round 1 (supersedes the m5-t38 points named below)
+
+- **Keys under a notice** (supersedes "Keys"): the context is still `CompletionOpen` (Escape
+  closes the notice), but `editor.complete_select_next`/`_prev` are off while a notice shows,
+  so ↑ and ↓ fall through to the editor: the caret moves and the notice closes.
+- **"Loading suggestions…" always ends.** Its overall deadline is `LOADING_LIMIT` (5 s from its
+  first showing), whatever the service answers; a declined re-ask ends it at once. Both say
+  "No suggestions" for 1.5 s, then close.
+- **An answer after a notice** is a first answer (its items are matched afresh, and nothing
+  matching says "No suggestions").
+- **A re-invoke under a notice** drops the old notice's hold and shows "Loading suggestions…"
+  until the new request answers (R-DF-8: the popup keeps its place).
+- Tests: `hacivat-ui-editor/tests/completion_popup.rs` block `## m5-t38-fr1` (the review's
+  probes A1–A5 and the service notices; the test `Fake` gained `probe_notice`,
+  `probe_decline_from`, `probe_items_from`, named exception).

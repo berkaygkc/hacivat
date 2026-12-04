@@ -533,10 +533,20 @@ const CORPUS: [(&str, &[DialectId]); 3] = [
     ("sqlite.toml", &[DialectId::Sqlite]),
 ];
 
+// ## m5-t26 (named exception): corpus statements our Strict parser does not read yet. Since the
+// switch (R-M5-7: either reading failing is a doubt) each is `Unknown`, so its catalog effects
+// are opaque on top of the named ones. Pinned exactly: a grammar fix removes its row (SQLite's
+// schema-qualified index name after `IF NOT EXISTS`: Task 17's grammar, a carry).
+const OWN_GAPS_OPAQUE: [(DialectId, &str); 1] = [(
+    DialectId::Sqlite,
+    "CREATE UNIQUE INDEX IF NOT EXISTS main.i ON t(a)",
+)];
+
 #[test]
 fn corpus_ddl_effects() {
     let mut failures = Vec::new();
     let mut count = 0;
+    let mut pinned_seen = 0;
     for (file, dialects) in CORPUS {
         for case in corpus(file) {
             for d in dialects {
@@ -546,16 +556,26 @@ fn corpus_ddl_effects() {
                     (None, [item]) => rendered(item),
                     _ => vec![format!("<{} items, {:?}>", r.items.len(), r.pre_decision)],
                 };
-                if got != case.ddl {
+                let mut want = case.ddl.clone();
+                if OWN_GAPS_OPAQUE.contains(&(*d, case.sql.as_str())) {
+                    pinned_seen += 1;
+                    want.insert(0, "opaque".to_string());
+                }
+                if got != want {
                     failures.push(format!(
                         "{file} {d:?}: {}\n  want {:?}\n  got  {:?}",
-                        case.sql, case.ddl, got
+                        case.sql, want, got
                     ));
                 }
             }
         }
     }
     assert!(count > 200, "{count} cases");
+    assert_eq!(
+        pinned_seen,
+        OWN_GAPS_OPAQUE.len(),
+        "every pinned gap is a corpus case"
+    );
     assert!(
         failures.is_empty(),
         "{} of {count} cases:\n{}",
@@ -788,13 +808,62 @@ fn key(s: &Stmt) -> String {
     format!("{}\t{:?}\t{:016x}", s.source, s.dialect, hash(&s.sql))
 }
 
+// ## m5-t26 (fix round 3, review 1): the switched twin of
+// `ddl_effects_never_change_the_verdict`. On the switched `classify`, the catalog effects
+// (`StmtReport.ddl`) feed no verdict: every corpus statement decides the same in all 15
+// `Profile` × `Actor` cells, and every item has the same gate class, with `ddl` cleared.
+#[test]
+fn ddl_effects_never_change_the_switched_verdict() {
+    use sql_safety::{Actor, Profile, decide, gate_class};
+    let stmts = existing_corpora();
+    assert!(stmts.len() > 3000, "{} statements", stmts.len());
+    let mut diffs = Vec::new();
+    for s in &stmts {
+        let r = classify(&s.sql, &ctx(s.dialect));
+        let mut bare = r.clone();
+        for item in &mut bare.items {
+            item.ddl.clear();
+        }
+        for p in [
+            Profile::ReadOnly,
+            Profile::ReadOnlyPlusExplain,
+            Profile::ReadWriteDml,
+            Profile::Ddl,
+            Profile::Admin,
+        ] {
+            for a in [Actor::Human, Actor::AiAgent, Actor::Automation] {
+                if decide(&r, p, a).verdict != decide(&bare, p, a).verdict {
+                    diffs.push(format!("{} {p:?}/{a:?}: {}", key(s), s.sql));
+                }
+            }
+        }
+        for (x, y) in r.items.iter().zip(&bare.items) {
+            if gate_class(x) != gate_class(y) {
+                diffs.push(format!("{} gate: {}", key(s), s.sql));
+            }
+        }
+    }
+    assert!(
+        diffs.is_empty(),
+        "{} verdicts depend on ddl:\n{}",
+        diffs.len(),
+        diffs.join("\n")
+    );
+}
+
+// ## m5-t26 (named exception): the golden holds the pre-Task-6 reports of the pre-switch
+// classifier, so it is compared with the interim reference (`classify_interim_reference`, the
+// same orchestration and plan); the switch's own changes are `switch_props.rs`'s (monotone).
 #[test]
 fn ddl_effects_never_change_the_verdict() {
     let stmts = existing_corpora();
     assert!(stmts.len() > 3000, "{} statements", stmts.len());
     let mut now: BTreeMap<String, (u64, String)> = BTreeMap::new();
     for s in &stmts {
-        let p = projection(&classify(&s.sql, &ctx(s.dialect)));
+        let p = projection(&sql_safety::classify_interim_reference(
+            &s.sql,
+            &ctx(s.dialect),
+        ));
         now.insert(key(s), (hash(&p), p));
     }
     if std::env::var_os("UPDATE_GOLDEN").is_some() {

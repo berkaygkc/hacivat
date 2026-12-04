@@ -5999,3 +5999,126 @@ hv-status-catalog-failed-tip = Katalog yüklenemedi; tamamlama ondan ad önermez
 ## m5-t41-fr1
 # Review: PO
 hv-status-wrap-preview = Salt okunur önizlemede satır sarma kapalıdır.
+
+## m5-t40-format
+# Review: PO
+hv-format-not-applied = Biçimlendirme uygulanmadı: hazırlanırken metin değişti.
+# Review: PO
+hv-format-already = Zaten biçimli
+# Review: PO
+hv-format-done = { $n ->
+        [one] 1 ifade biçimlendirildi
+       *[other] { $n } ifade biçimlendirildi
+    }
+# Review: PO
+hv-format-undo-hint = { $key } geri alır
+# Review: PO
+hv-format-left-as-is = { $index }. ifade olduğu gibi bırakıldı
+# Review: PO
+hv-format-verify-note = Biçimlendirme ifadenin yaptığı işi değiştirecekti, bu yüzden içinde hiçbir şey değişmedi. Diğer ifadeler biçimlendirildi.
+# Review: PO
+hv-format-skipped-syntax = { $n ->
+        [one] 1 ifade atlandı: { $index }. ifadede sözdizimi hatası var
+       *[other] { $n } ifade atlandı: { $index }. ifadede sözdizimi hatası var
+    }
+# Review: PO
+hv-format-skipped-unsupported = { $n ->
+        [one] 1 ifade atlandı: { $index }. ifade henüz biçimlendirilemiyor
+       *[other] { $n } ifade atlandı: { $index }. ifade henüz biçimlendirilemiyor
+    }
+# Review: PO
+hv-format-keyword-case = { $n ->
+        [one] 1 ifadede anahtar sözcüklerin harfi değişti
+       *[other] { $n } ifadede anahtar sözcüklerin harfi değişti
+    }
+# Review: PO
+hv-format-sqlite-note = SQLite için henüz biçimlendirici yok; yalnızca anahtar sözcüklerin harfi değişir.
+
+## m5-t40-fr1
+# Review: PO
+hv-format-nothing = Burada biçimlendirilecek ifade yok
+# Review: PO
+hv-format-left-as-is-unplaced = Bir ifade olduğu gibi bırakıldı
+# Review: PO
+hv-format-verify-note-none = Biçimlendirme ifadenin yaptığı işi değiştirecekti, bu yüzden hiçbir şey değişmedi.
+# Review: PO
+hv-format-skipped-count = { $n ->
+        [one] 1 ifade atlandı
+       *[other] { $n } ifade atlandı
+    }
+# Review: PO
+hv-settings-fmt-on-save-later = Daha sonra gelecek. Hacivat dosyaları kaydederken henüz biçimlendirmiyor.
+
+## m5-t38-completion
+# Review: PO
+hv-compl-loading = Öneriler yükleniyor…
+# Review: PO
+hv-compl-none = Öneri yok
+# Review: PO
+hv-compl-none-here = Burada öneri yok
+# Review: PO
+hv-compl-none-timed-out = Öneri yok (zaman aşımı)
+# Review: PO
+hv-compl-kind-keyword = anahtar sözcük
+# Review: PO
+hv-compl-kind-schema = şema
+# Review: PO
+hv-compl-kind-database = veritabanı
+# Review: PO
+hv-compl-kind-table = tablo
+# Review: PO
+hv-compl-kind-view = görünüm
+# Review: PO
+hv-compl-kind-column = sütun
+# Review: PO
+hv-compl-kind-alias = takma ad
+# Review: PO
+hv-compl-kind-cte = CTE
+# Review: PO
+hv-compl-kind-function = fonksiyon
+# Review: PO
+hv-compl-kind-procedure = prosedür
+# Review: PO
+hv-compl-kind-type = tür
+# Review: PO
+hv-compl-kind-join = JOIN
+# Review: PO
+hv-compl-kind-parameter = parametre
+# Review: PO
+hv-compl-kind-variable = değişken
+# Review: PO
+hv-compl-kind-setting = ayar
+# Review: PO
+hv-compl-kind-value = değer
+# Review: PO
+hv-compl-detail-column = sütun · { $item }
+# Review: PO
+hv-compl-detail-outer-column = dış sorgu sütunu · { $item }
+# Review: PO
+hv-compl-detail-output-column = sonuç sütunu
+# Review: PO
+hv-compl-detail-relation = { $kind } · { $schema }
+# Review: PO
+hv-compl-detail-relation-rows = { $kind } · { $schema } · ~{ $rows } satır
+# Review: PO
+hv-compl-detail-file-ddl = bu dosyada oluşturuluyor
+# Review: PO
+hv-compl-detail-function = fonksiyon · { $schema }
+# Review: PO
+hv-compl-detail-builtin-function = yerleşik fonksiyon
+# Review: PO
+hv-compl-detail-type = tür · { $schema }
+# Review: PO
+hv-compl-detail-pragma = PRAGMA
+# Review: PO
+hv-compl-detail-enum-label = { $type } değeri
+# Review: PO
+hv-compl-detail-alias = { $relation } takma adı
+# Review: PO
+hv-compl-detail-join = JOIN · { $schema }
+# Review: PO
+hv-compl-detail-join-condition = koşul · { $left } ve { $right }
+# Review: PO
+hv-compl-detail-all-columns = tüm sütunlar
+# Review: PO
+hv-compl-detail-unverified = { $detail } · doğrulanmadı

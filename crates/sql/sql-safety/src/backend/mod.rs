@@ -51,6 +51,21 @@ pub(crate) trait Backend {
             ParsedFingerprint::NotParsed,
         )
     }
+
+    // ## m5-t26 (R-M5-6): the PostgreSQL cross-check's record.
+    /// [`Backend::analyse_fingerprinted`], and the statement ranges whose kind libpg_query read
+    /// and our Strict cross-check could not (`SafetyReport.own_parser_gap`). None by default:
+    /// only the cross-checked PostgreSQL backend has such a record.
+    fn analyse_checked(
+        &self,
+        sql: &str,
+        items: &[TextRange],
+        ctx: &ClassifyCtx,
+        lexed: Option<&Lexed>,
+    ) -> (Vec<StmtReport>, ParsedFingerprint, Vec<TextRange>) {
+        let (reports, fp) = self.analyse_fingerprinted(sql, items, ctx, lexed);
+        (reports, fp, Vec::new())
+    }
 }
 
 // ## m3b-t20-differential

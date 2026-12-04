@@ -460,6 +460,26 @@ async fn production_consoles_never_split_a_literal() {
             c.shutdown().await;
             continue;
         };
+        // ## m5-t26 (named exception, ruling R-M5-98): after the classifier switch MariaDB's
+        // `EXECUTE IMMEDIATE` (dynamic SQL our grammar does not read yet) is denied in every
+        // profile, `Admin` included, so production has no route to gbk at all: the literal can
+        // never be split there. A later grammar task reads it as `DynamicSql`/`EffectsUnknown`
+        // (carry, ADR 0005 `## m5-t26`), and this row asks first again.
+        if line.engine == hacivat_proto::DbmsKind::MariaDb {
+            assert_eq!(
+                c.plan(change, &[]).await.shapes(),
+                ["deny"],
+                "{id}: `{change}` is denied (R-M5-98)"
+            );
+            table.add(
+                line,
+                c.version.as_ref(),
+                change,
+                "denied (R-M5-98): no product route to gbk",
+            );
+            c.shutdown().await;
+            continue;
+        }
         let mut a = admin(line).await;
         let victim = unique("hv_t31_sec1_orders");
         a.batch(&create(line, &victim, "id int PRIMARY KEY")).await;

@@ -350,7 +350,9 @@ fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext)
     // ## m5-t12b (named exception): Task 12b filled `editor.toggle_soft_wrap`
     // (`hacivat-ui-editor/tests/wrap.rs`).
     // ## m5-t41 (named exception): Task 41 filled `console.toggle_resolve_mode`.
-    const FILLED: [&str; 8] = [
+    // ## m5-t40-format (named exception): Task 40 filled the three format rows
+    // (`hacivat-ui-editor/tests/format_commands.rs`, `tests/format_m5.rs`).
+    const FILLED: [&str; 11] = [
         "console.toggle_resolve_mode",
         "editor.replace",
         "editor.replace_all",
@@ -359,10 +361,14 @@ fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext)
         "editor.show_info",
         "editor.show_problem",
         "editor.toggle_soft_wrap",
+        "editor.reformat",
+        "editor.reformat_file",
+        "editor.keyword_case",
     ];
     // ## m5-t41 (named exception): `console.toggle_resolve_mode` is filled
     // (`tests/status_lang.rs`).
-    assert_eq!(stubs.len(), 4);
+    // ## m5-t40-format: the three format rows are filled.
+    assert_eq!(stubs.len(), 1);
     for r in M5_ROWS {
         let filled = r.id.starts_with("editor.complete") || FILLED.contains(&r.id);
         assert_eq!(stubs.contains(&r.id), !filled, "{} is a stub", r.id);
@@ -391,6 +397,14 @@ fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext)
     assert!(enabled.contains(&"editor.replace") && listed.contains(&"editor.replace"));
     assert!(!enabled.contains(&"editor.replace_all") && !listed.contains(&"editor.replace_all"));
     assert!(listed.contains(&"workspace.open_settings"));
+    // ## m5-t40-format: with the editor focused, the format rows are enabled and listed.
+    for id in [
+        "editor.reformat",
+        "editor.reformat_file",
+        "editor.keyword_case",
+    ] {
+        assert!(enabled.contains(&id) && listed.contains(&id), "{id}");
+    }
     // ## m5-t07-completion: with the popup closed, Show suggestions is on (and listed); the
     // popup's own commands are off and out of the palette, so their keys stay the editor's.
     assert!(enabled.contains(&"editor.complete") && listed.contains(&"editor.complete"));
@@ -692,13 +706,17 @@ fn new_slots_render_nothing_so_m3_shots_hold(cx: &mut TestAppContext) {
     assert_eq!(PROBLEMS_CONTEXT, "Problems");
     assert_eq!(FIND_BAR_CONTEXT, "FindBar");
     // The format toast.
+    // ## m5-t40-format (named exception): the toast reads Fluent now; an answer that changed
+    // nothing and skipped nothing still has no toast (the real toasts: `format_m5.rs`).
     let outcome = FormatOutcome {
         version: 1,
         edits: Arc::from([]),
         formatted: 3,
         skipped: SmallVec::new(),
+        keyword_case_only: false,
+        selected: 3,
     };
-    assert_eq!(format_toast::toast_text(&outcome), None);
+    assert_eq!(cx.read(|cx| format_toast::toast_text(&outcome, cx)), None);
 
     let (vcx, _, editor) = console_with(cx, "SELECT 1");
     enable_registry(vcx);
@@ -1103,6 +1121,8 @@ impl LanguageService for CompletionFake {
             replace: start..req.offset,
             valid_for: hacivat_ui_editor::ValidFor::WordExtension,
             is_incomplete: false,
+            // ## m5-t38-completion (named exception: the new field)
+            notice: None,
         };
         cx.spawn(async move |cx| cx.update(|cx| reply(resp, cx)))
             .detach();

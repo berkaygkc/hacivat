@@ -698,7 +698,8 @@ fn stub_commands_are_disabled_and_not_in_the_palette(cx: &mut TestAppContext) {
     // ## m5-t12a (named exception): and Task 12a's two replace rows.
     // ## m5-t08-diagnostics (named exception): and Task 8's four problem and hover-card rows.
     // ## m5-t12b (named exception): and Task 12b's soft-wrap toggle.
-    assert_eq!(stubs.len(), 3);
+    // ## m5-t40-format (named exception): and Task 40's three format rows: none is left.
+    assert_eq!(stubs.len(), 0);
     assert!(stubs.iter().all(|id| {
         hacivat_ui_editor::commands()
             .iter()

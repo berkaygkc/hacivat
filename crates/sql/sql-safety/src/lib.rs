@@ -12,9 +12,10 @@
 //! classifies a run's units one at a time, and [`changes_context`] says when a unit may have
 //! changed what later ones mean (ADR 0005 `m3b-t14`).
 //!
-//! Backends: libpg_query through `sql-oracle-pg` for PostgreSQL (Task 9) and the interim
-//! `sqlparser` path with a lexer pre-scan for MySQL, MariaDB and SQLite (Task 10). No
-//! `sqlparser` or `pg_query` type appears in this crate's public API.
+//! Backends (## m5-t26, the switch): libpg_query through `sql-oracle-pg` for PostgreSQL (Task 9),
+//! authoritative, with our Strict parse as a kind cross-check (R-M5-6); for MySQL, MariaDB and
+//! SQLite our Strict parser with the `sqlparser` second opinion and the lexer pre-scan (Task 23,
+//! R-M5-7). No `sqlparser` or `pg_query` type appears in this crate's public API.
 
 // Crate-private: no backend type is public (R-M3-54).
 mod backend;
@@ -33,12 +34,17 @@ pub mod report;
 mod visit;
 
 pub use classify::{
-    CLASSIFIER_STACK_BYTES, ClassifyCtx, Expect, MAX_CLONING_WORK, MAX_OPERATOR_CHAIN,
-    carried_switches, changes_context, classify, classify_units, spawn_classifier_thread,
-    unknown_report,
+    CLASSIFIER_STACK_BYTES, ClassifyCtx, Expect, MAX_CLONING_WORK, MAX_JOIN_CHAIN,
+    MAX_OPERATOR_CHAIN, carried_switches, changes_context, classify, classify_units,
+    spawn_classifier_thread, unknown_report,
 };
 // ## m5-t00b-pass-one-context (named exception: M3's crate, the T12 re-review's n2)
 pub use classify::{UnitsCarry, classify_units_carried};
+// ## m5-t26: the pre-switch orchestration, a reference for R-M5-26's property and the nightly
+// `classify_switch_monotone` fuzz target only (out of `plan_for`; Task 45 deletes it). Hidden:
+// not an API, never a classifier.
+#[doc(hidden)]
+pub use classify::classify_interim_reference;
 pub use destructive::{DestructiveKind, DestructiveReason};
 pub use effects::{CoarseClass, EffectSet, RiskFlags};
 pub use fingerprint::classified_hash;
@@ -65,8 +71,8 @@ pub use pragmas::sqlite_read_pragmas;
 pub mod second_opinion;
 pub mod views;
 
-// The own strict backend's harness entry (Task 23; not in `plan_for` before Task 26). Hidden: a
-// test hook, not an API; it takes and gives this crate's types only.
+// The own strict backend's harness entry (Task 23; `classify` runs the backend since Task 26).
+// Hidden: a test hook, not an API; it takes and gives this crate's types only.
 #[doc(hidden)]
 pub use backend::own::classify_own as own_backend_classify;
 // ## m5-t23: the own backend's test hooks (the combiner's stub, the walk's record, the PG

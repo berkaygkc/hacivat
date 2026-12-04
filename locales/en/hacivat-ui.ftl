@@ -6168,3 +6168,223 @@ hv-status-catalog-failed-tip = The catalog could not be loaded, so completion of
 ## m5-t41-fr1
 # The soft-wrap segment's tooltip in the read-only preview of a very large file, where it is disabled.
 hv-status-wrap-preview = Soft wrap is off in the read-only preview.
+
+## m5-t40-format
+# Said politely when a reformat or keyword-case change could not be applied because the text changed while it was computed; nothing changed.
+# Review: PO
+hv-format-not-applied = The format wasn't applied: the text changed while it was being prepared.
+# The status bar's short message when a reformat found nothing to change.
+# Review: PO
+hv-format-already = Already formatted
+# The format toast's title when the statements were formatted.
+# Variables:
+#   $n (Number) - the statements formatted, e.g. 3.
+# Review: PO
+hv-format-done = { $n ->
+        [one] Formatted 1 statement
+       *[other] Formatted { $n } statements
+    }
+# The format toast's second line: the key that undoes the format.
+# Variables:
+#   $key (String) - the Undo key as the keymap writes it, e.g. ⌘Z.
+# Review: PO
+hv-format-undo-hint = { $key } undoes it
+# The format toast's title when a statement was left unformatted because formatting would have changed what it does.
+# Variables:
+#   $index (Number) - the statement's position in what was formatted, from 1, e.g. 2.
+# Review: PO
+hv-format-left-as-is = Statement { $index } left as it was
+# The format toast's second line under hv-format-left-as-is.
+# Review: PO
+hv-format-verify-note = Formatting would have changed what it does, so nothing in it changed. The other statements are formatted.
+# The format toast's second line when statements with a syntax error were skipped.
+# Variables:
+#   $n (Number) - the statements skipped, e.g. 1.
+#   $index (Number) - the first skipped statement's position in what was formatted, from 1, e.g. 4.
+# Review: PO
+hv-format-skipped-syntax = { $n ->
+        [one] 1 skipped: statement { $index } has a syntax error
+       *[other] { $n } skipped: statement { $index } has a syntax error
+    }
+# The format toast's second line when statements the formatter cannot lay out yet were skipped.
+# Variables:
+#   $n (Number) - the statements skipped, e.g. 1.
+#   $index (Number) - the first skipped statement's position in what was formatted, from 1, e.g. 4.
+# Review: PO
+hv-format-skipped-unsupported = { $n ->
+        [one] 1 skipped: statement { $index } can't be formatted yet
+       *[other] { $n } skipped: statement { $index } can't be formatted yet
+    }
+# The format toast's title when only the keywords' case changed (Keyword case: UPPER, or a reformat on SQLite).
+# Variables:
+#   $n (Number) - the statements whose keywords changed, e.g. 1.
+# Review: PO
+hv-format-keyword-case = { $n ->
+        [one] Keyword case changed in 1 statement
+       *[other] Keyword case changed in { $n } statements
+    }
+# The format toast's second line on SQLite, which has no formatter yet.
+# Review: PO
+hv-format-sqlite-note = SQLite has no formatter yet; only keyword case changes.
+
+## m5-t40-fr1
+# The status bar's short message when a reformat found no statement to format (the caret between statements, or a region marked -- hacivat-format: off).
+# Review: PO
+hv-format-nothing = No statement to format here
+# The format toast's title when a statement was left unformatted because formatting would have changed what it does, and its place is not known.
+# Review: PO
+hv-format-left-as-is-unplaced = A statement was left as it was
+# The format toast's second line under hv-format-left-as-is when no statement was formatted.
+# Review: PO
+hv-format-verify-note-none = Formatting would have changed what it does, so nothing changed.
+# The format toast's second line when statements were skipped and the first one's place is not known.
+# Variables:
+#   $n (Number) - the statements skipped, e.g. 1.
+# Review: PO
+hv-format-skipped-count = { $n ->
+        [one] 1 statement skipped
+       *[other] { $n } statements skipped
+    }
+# Settings › Formatting: in place of the Format on save choices until formatting on save exists.
+# Review: PO
+hv-settings-fmt-on-save-later = Coming later. Hacivat does not format files when they are saved yet.
+
+## m5-t38-completion
+# The completion popup's single row when it has no suggestion to show (design/m5-language NOTES surface 1; UI-EDIT-16 steps 3–4).
+# Shown 200 ms after Ctrl+Space (or ⌘I) while the suggestions are still being worked out, and while the database's names load.
+# Review: PO
+hv-compl-loading = Loading suggestions…
+# Shown for 1.5 s after Ctrl+Space (or ⌘I) when nothing matches at the caret.
+# Review: PO
+hv-compl-none = No suggestions
+# Shown for 1.5 s after Ctrl+Space (or ⌘I) where the editor offers no names at all: a role name, an index name, a statement it does not read.
+# Review: PO
+hv-compl-none-here = No suggestions available here
+# Shown for 1.5 s after Ctrl+Space (or ⌘I) when working out the suggestions took longer than 2 s.
+# Review: PO
+hv-compl-none-timed-out = No suggestions (timed out)
+# What a suggestion is, in the popup's type column and detail pane: a SQL keyword.
+# Review: PO
+hv-compl-kind-keyword = keyword
+# A database schema.
+# Review: PO
+hv-compl-kind-schema = schema
+# A database (a catalog of schemas).
+# Review: PO
+hv-compl-kind-database = database
+# A table.
+# Review: PO
+hv-compl-kind-table = table
+# A view (a stored query read like a table).
+# Review: PO
+hv-compl-kind-view = view
+# A column of a table or view.
+# Review: PO
+hv-compl-kind-column = column
+# A short name given to a table in the statement (customers c).
+# Review: PO
+hv-compl-kind-alias = alias
+# A WITH query of the statement (common table expression); keep "CTE" as written.
+# Review: PO
+hv-compl-kind-cte = CTE
+# A database function.
+# Review: PO
+hv-compl-kind-function = function
+# A stored procedure.
+# Review: PO
+hv-compl-kind-procedure = procedure
+# A data type.
+# Review: PO
+hv-compl-kind-type = type
+# A JOIN clause with its ON condition, written in one go.
+# Review: PO
+hv-compl-kind-join = join
+# A parameter of the statement.
+# Review: PO
+hv-compl-kind-parameter = parameter
+# A variable.
+# Review: PO
+hv-compl-kind-variable = variable
+# A server setting (SET search_path, a MySQL system variable).
+# Review: PO
+hv-compl-kind-setting = setting
+# A value of an enum type, inside quotes.
+# Review: PO
+hv-compl-kind-value = value
+# A column suggestion's detail: the table or alias it belongs to.
+# Variables:
+#   $item (String) - the table or alias, a database name as written, e.g. c.
+# Review: PO
+hv-compl-detail-column = column · { $item }
+# A column of the enclosing query (a correlated subquery reads it).
+# Variables:
+#   $item (String) - the table or alias, a database name as written, e.g. orders.
+# Review: PO
+hv-compl-detail-outer-column = outer column · { $item }
+# A name the statement's select list gives a result column (ORDER BY can use it).
+# Review: PO
+hv-compl-detail-output-column = output column
+# A table or view suggestion's detail.
+# Variables:
+#   $kind (String) - what it is: table or view (hv-compl-kind-table, hv-compl-kind-view).
+#   $schema (String) - its schema, a database name as written, e.g. public.
+# Review: PO
+hv-compl-detail-relation = { $kind } · { $schema }
+# The same with the database's estimate of its row count.
+# Variables:
+#   $kind (String) - what it is: table or view (hv-compl-kind-table, hv-compl-kind-view).
+#   $schema (String) - its schema, a database name as written, e.g. public.
+#   $rows (Number) - the estimated rows, e.g. 12345.
+# Review: PO
+hv-compl-detail-relation-rows = { $kind } · { $schema } · ~{ $rows ->
+        [one] { $rows } row
+       *[other] { $rows } rows
+    }
+# A table the statements above in this file create (not yet in the database).
+# Review: PO
+hv-compl-detail-file-ddl = created in this file
+# A function suggestion's detail.
+# Variables:
+#   $schema (String) - its schema, a database name as written, e.g. public.
+# Review: PO
+hv-compl-detail-function = function · { $schema }
+# A function every server of this kind has (now(), count()).
+# Review: PO
+hv-compl-detail-builtin-function = built-in function
+# A data type suggestion's detail.
+# Variables:
+#   $schema (String) - its schema, a database name as written, e.g. public.
+# Review: PO
+hv-compl-detail-type = type · { $schema }
+# A SQLite PRAGMA name; keep "PRAGMA" as written.
+# Review: PO
+hv-compl-detail-pragma = PRAGMA
+# An enum value suggestion's detail.
+# Variables:
+#   $type (String) - the enum type, a database name as written, e.g. order_status.
+# Review: PO
+hv-compl-detail-enum-label = value of { $type }
+# An alias suggestion's detail.
+# Variables:
+#   $relation (String) - the table it names, a database name as written, e.g. customers.
+# Review: PO
+hv-compl-detail-alias = alias of { $relation }
+# A JOIN suggestion's detail.
+# Variables:
+#   $schema (String) - the joined table's schema, a database name as written, e.g. public.
+# Review: PO
+hv-compl-detail-join = join · { $schema }
+# An ON condition suggestion's detail: the two tables it joins.
+# Variables:
+#   $left (String) - one table, a database name as written, e.g. orders.
+#   $right (String) - the other, e.g. customers.
+# Review: PO
+hv-compl-detail-join-condition = condition · { $left } and { $right }
+# The * suggestion inside count(.
+# Review: PO
+hv-compl-detail-all-columns = all columns
+# A suggestion whose text could not be checked against the database (its names are still loading): it is offered marked.
+# Variables:
+#   $detail (String) - the suggestion's detail, e.g. column · c.
+# Review: PO
+hv-compl-detail-unverified = { $detail } · not verified

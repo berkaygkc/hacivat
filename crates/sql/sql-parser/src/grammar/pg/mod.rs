@@ -21,7 +21,7 @@ pub(crate) mod select;
 pub(crate) mod special;
 pub(crate) mod types;
 
-pub(crate) static STMT_TABLE: [StmtEntry; 72] = [
+pub(crate) static STMT_TABLE: [StmtEntry; 73] = [
     StmtEntry {
         first: "SELECT",
         second: None,
@@ -296,6 +296,14 @@ pub(crate) static STMT_TABLE: [StmtEntry; 72] = [
         kinds: &[StmtKind::Drop],
         parse: ddl::drop_statement,
     }, // T14b (## m5-t14b)
+    // ## m5-t26 (R-M5-92, named exception): `DROP OWNED BY`, a statement of its own.
+    StmtEntry {
+        first: "DROP",
+        second: Some("OWNED"),
+        kind: StmtKind::DropOwned,
+        kinds: &[StmtKind::DropOwned],
+        parse: ddl::drop_owned_statement,
+    },
     StmtEntry {
         first: "TRUNCATE",
         second: None,

@@ -1001,6 +1001,17 @@ impl ConsoleHost {
             },
         );
         exec_attach(console, &editor, window, cx);
+        // ## m5-t40-lint-config (named lines): the console's format and lint configuration; a
+        // script tab's library project file.
+        let script_lib = self
+            .script
+            .as_ref()
+            .and_then(|s| crate::scripts::tabs::spec(s.read(cx).id, cx))
+            .map(|t| (t.library, t.profile));
+        crate::console::lint_wiring::attach(console, script_lib, cx);
+        // ## m5-t38-completion (named line): the console's catalog binding, `[completion]`
+        // settings and usage sink (`console::language`).
+        crate::console::language::attach(console, cx);
         // ## m4b-t21-shots (named exception): while a Run-as-script strip shows, this host
         // draws the T2 banner above it (see `render`).
         editor.update(cx, |e, cx| {
@@ -1030,6 +1041,8 @@ impl ConsoleHost {
             cx.on_focus(&focus_handle, window, move |_, window, cx| {
                 if Consoles::focused(cx) != Some(console) {
                     Consoles::set_focused(cx, Some(console));
+                    // ## m5-t40-lint-config (named line): Settings shows this tab's project file.
+                    crate::console::lint_wiring::front(Some(console), cx);
                     hacivat_ui::frame::request_next_frame(window, cx.weak_entity());
                 }
             }),
@@ -1119,6 +1132,15 @@ impl ConsoleHost {
             // ## m5-t07-completion (named exception): the completion popup's key contexts
             // follow it on the editor's focus.
             EditorEvent::KeyContextsChanged => sync_completion_contexts(editor, cx),
+            // ## m5-t40-format (named item): the format toast.
+            EditorEvent::Formatted { outcome, applied } => {
+                let sqlite = self
+                    .console()
+                    .and_then(|c| Consoles::get(cx, c))
+                    .and_then(|s| s.sql)
+                    .is_some_and(|c| c.id == sql_dialect::DialectId::Sqlite);
+                crate::console::format_toast::show(outcome, *applied, sqlite, cx);
+            }
             _ => {}
         }
     }

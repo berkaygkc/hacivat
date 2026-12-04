@@ -187,6 +187,14 @@ pub enum EditorEvent {
         seed: Option<String>,
         all: bool,
     },
+    // ## m5-t40-format (named item)
+    /// `editor.reformat`, `editor.reformat_file` or `editor.keyword_case` answered (Task 40):
+    /// `applied` says whether its edits landed (one undo group). The host says what happened
+    /// (the format toast, or "Already formatted"; NOTES surface 8).
+    Formatted {
+        outcome: crate::service::FormatOutcome,
+        applied: bool,
+    },
 }
 
 /// The focused editor, for the app's commands (`enabled` = an editor is focused).
