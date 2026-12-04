@@ -23,6 +23,8 @@ struct Console {
     vcx: &'static mut VisualTestContext,
     id: ConsoleId,
     editor: Entity<EditorView>,
+    /// The session's connection (what it heard).
+    fake: std::sync::Arc<FakeDriver>,
 }
 
 fn profile(name: &str, engine: DbmsKind) -> hacivat_session::profile::Profile {
@@ -148,7 +150,7 @@ fn console(
             .core_runtime()
             .handle()
     });
-    let (session, _fake) =
+    let (session, fake) =
         futures::executor::block_on(hacivat_session::testing::fake_session(rt, fake, p));
     let id = register_test_console(vcx, profile, session);
     wait_until(vcx, "the console's SQL context", |vcx| {
@@ -160,7 +162,12 @@ fn console(
             .and_then(|s| s.editor.clone())
             .expect("the console has an editor")
     });
-    Console { vcx, id, editor }
+    Console {
+        vcx,
+        id,
+        editor,
+        fake,
+    }
 }
 
 impl Console {
@@ -417,6 +424,117 @@ fn utf8_server_position_stays_in_characters(cx: &mut TestAppContext) {
     let errors = c.of(DiagSource::Execution);
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].range, 30..31);
+    stop_core_runtime_test(cx);
+}
+
+// ## m5-t39-fr2 (F1)
+/// A positioned error inside the user's transaction (Manual mode: `BEGIN`, the statement under
+/// `SAVEPOINT hv_cursor`), then `SHOW server_encoding` refused: the server's 25P02, which
+/// fails the transaction. Nothing is latched and the error stays in characters. After the
+/// rollback, the next positioned error asks again and is placed by bytes (`SQL_ASCII`).
+#[gpui::test]
+fn a_refused_encoding_question_is_asked_again_after_rollback(cx: &mut TestAppContext) {
+    use hacivat_driver::fake::{FakeCall, FakeExec};
+    use hacivat_driver::{RawError, RawErrorKind, TxStatus};
+    use hacivat_session::session::{Request, TxCommand, TxMode};
+    let text = "SELECT 'ü', * FROM t WHERE x = 'a' + 1";
+    let fails = || {
+        failing(
+            "SELECT 'ü'",
+            server("22P02", None, "invalid input syntax", Some(30)),
+        )
+    };
+    let refused = FakeExec {
+        prefix: "SHOW server_encoding",
+        result: Err(RawError {
+            kind: RawErrorKind::Db,
+            server: Some(server(
+                "25P02",
+                None,
+                "current transaction is aborted, commands ignored until end of transaction block",
+                None,
+            )),
+        }),
+        delay: Duration::ZERO,
+        tx_after: Some(TxStatus::Failed),
+        panics: false,
+    };
+    let fake = FakeDriver::new(DbmsKind::Postgres)
+        .tracks_transactions()
+        .exec(
+            probes("SHOW standard_conforming_strings", &["on"])
+                .into_iter()
+                .chain(probes(
+                    "SELECT pg_catalog.current_setting('standard_conforming_strings')",
+                    &["on", "\"$user\", public"],
+                ))
+                .chain([refused])
+                .chain(probes("SHOW server_encoding", &["SQL_ASCII"]))
+                .collect(),
+        )
+        .queries(vec![fails(), fails()]);
+    let c = console(cx, profile("orders-dev", DbmsKind::Postgres), fake);
+    let asked = |c: &Console| {
+        c.fake
+            .call_log()
+            .iter()
+            .filter(|call| matches!(call, FakeCall::Statement(s) if s == "SHOW server_encoding"))
+            .count()
+    };
+    let session = c.vcx.cx.read(|cx| {
+        Consoles::get(cx, c.id)
+            .and_then(|s| s.session.clone())
+            .expect("a session")
+    });
+    let state = |c: &Console| {
+        c.vcx
+            .cx
+            .read(|cx| hacivat_app::console::lang::server_encoding_state(c.id, cx))
+    };
+    let tx = || session.state().borrow().tx.clone();
+    let _ticket = session.submit(Request::Tx(TxCommand::SetMode(TxMode::Manual)));
+    c.wait("Manual mode", |_| tx().mode == TxMode::Manual);
+    c.set_text(text);
+    c.run_at(0);
+    // Characters: P 30 is the 30th character, the `ü` one of them.
+    let chars = 30..31;
+    c.wait("the error in the user's transaction", |c| {
+        is_only(
+            &c.of(DiagSource::Execution)
+                .iter()
+                .map(|d| d.range.clone())
+                .collect::<Vec<_>>(),
+            chars.clone(),
+        )
+    });
+    c.wait("the refused question", |c| {
+        asked(c) == 1 && tx().status == TxStatus::Failed
+    });
+    c.wait("the refused question to latch nothing", |c| {
+        state(c).is_none()
+    });
+    for _ in 0..40 {
+        c.vcx.executor().advance_clock(Duration::from_millis(5));
+        c.vcx.run_until_parked();
+    }
+    assert_eq!(state(&c), None, "a refusal is no answer");
+    assert_eq!(
+        c.of(DiagSource::Execution)
+            .iter()
+            .map(|d| d.range.clone())
+            .collect::<Vec<_>>(),
+        [chars]
+    );
+    let _ticket = session.submit(Request::Tx(TxCommand::Rollback));
+    c.wait("the rollback", |_| tx().status == TxStatus::Idle);
+    c.run_at(0);
+    c.wait("the error placed by bytes", |c| {
+        c.of(DiagSource::Execution)
+            .iter()
+            .any(|d| d.range == (29..30))
+    });
+    assert_eq!(state(&c), Some("bytes"));
+    assert_eq!(asked(&c), 2, "asked again after the refusal");
     stop_core_runtime_test(cx);
 }
 

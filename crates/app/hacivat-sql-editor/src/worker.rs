@@ -934,7 +934,10 @@ fn submit_refinement(job: RefineJob) -> Result<(), ()> {
         // provisional split stands).
         let _ = sql_text::stack::spawn_big_stack("hacivat-refine".into(), move || {
             while let Ok(job) = rx.recv() {
-                job();
+                // ## m5-t39-fr2 (F3): a panicking job ends only itself (its answer's sender
+                // drops: the refinement fails closed, the provisional split stands); the
+                // thread lives on for every later refinement of the process.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
             }
         });
         std::sync::Mutex::new(tx)
@@ -1132,6 +1135,28 @@ mod tests {
     use sql_dialect::DialectId;
 
     use super::*;
+
+    // ## m5-t39-fr2 (F3)
+    /// A panicking refinement job ends only itself: the refinement thread runs the next one.
+    #[test]
+    fn a_panicking_refinement_job_leaves_the_thread_running() {
+        assert!(
+            submit_refinement(Box::new(|| panic!("a refinement job panics (scripted)"))).is_ok()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(
+            submit_refinement(Box::new(move || {
+                let _ = tx.send(on_big_stack());
+            }))
+            .is_ok(),
+            "the queue still takes jobs"
+        );
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(30)),
+            Ok(true),
+            "the next job ran, on the big stack"
+        );
+    }
 
     fn apply(old: &str, edit: &TextEdit) -> String {
         let mut s = old.to_owned();

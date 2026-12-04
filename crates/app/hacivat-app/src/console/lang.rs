@@ -33,7 +33,7 @@ use hacivat_exec::UnitStatus;
 use hacivat_exec::status::UnitStatusEntry;
 use hacivat_l10n::{ArgValue, L10n};
 use hacivat_proto::DbmsKind;
-use hacivat_session::session::RunId;
+use hacivat_session::session::{RunId, SessionId};
 use hacivat_sql_editor::{
     DiagRead, ExecEngine, ExecFailure, Presenter, ServerPosition, error_range,
 };
@@ -438,15 +438,50 @@ pub(crate) fn unit_ended(console: ConsoleId, entry: &UnitStatusEntry, cx: &mut A
 }
 
 // ## m5-t39-fr1 (the `## m5-t37-fr1` I3 carry)
-/// Each console's PostgreSQL `server_encoding` as far as positions go: `true` when its `P`
-/// counts bytes (`SQL_ASCII`), `false` for characters; absent until asked.
+/// Each console's PostgreSQL `server_encoding` as far as positions go, for the session it was
+/// asked on. ## m5-t39-fr2 (F1): keyed by that session (a rebind to another server asks
+/// again), and latched only by a real answer: a refused `SHOW` (25P02 inside a failed
+/// transaction, a lost connection) clears the entry, so a later positioned error asks again.
 #[derive(Default)]
-struct Encodings(HashMap<ConsoleId, bool>);
+struct Encodings(HashMap<ConsoleId, (SessionId, Encoding)>);
 
 impl Global for Encodings {}
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Encoding {
+    /// `SHOW server_encoding` sent, no answer yet: characters meanwhile, not asked again.
+    Asking,
+    /// `P` counts characters (UTF8 and every other encoding but `SQL_ASCII`).
+    Chars,
+    /// `P` counts bytes (`SQL_ASCII`).
+    Bytes,
+}
+
+fn session_id(console: ConsoleId, cx: &App) -> Option<SessionId> {
+    Some(Consoles::get(cx, console)?.session.as_ref()?.id())
+}
+
+/// The entry of `console`'s current session (an entry of an earlier session is none).
+fn encoding_of(console: ConsoleId, cx: &App) -> Option<Encoding> {
+    let (asked_on, encoding) = *cx.try_global::<Encodings>()?.0.get(&console)?;
+    (Some(asked_on) == session_id(console, cx)).then_some(encoding)
+}
+
+/// `Some(true)` when the console's current session counts `P` in bytes, `Some(false)` for
+/// characters (an answer still on its way included); `None` until asked on this session.
 fn server_bytes(console: ConsoleId, cx: &App) -> Option<bool> {
-    cx.try_global::<Encodings>()?.0.get(&console).copied()
+    encoding_of(console, cx).map(|e| e == Encoding::Bytes)
+}
+
+/// What [`ask_server_encoding`] holds for `console`'s current session: `"asking"`,
+/// `"chars"`, `"bytes"`, or `None` (nothing latched).
+#[doc(hidden)]
+pub fn server_encoding_state(console: ConsoleId, cx: &App) -> Option<&'static str> {
+    encoding_of(console, cx).map(|e| match e {
+        Encoding::Asking => "asking",
+        Encoding::Chars => "chars",
+        Encoding::Bytes => "bytes",
+    })
 }
 
 fn is_pg(console: ConsoleId, cx: &App) -> bool {
@@ -454,10 +489,11 @@ fn is_pg(console: ConsoleId, cx: &App) -> bool {
         .is_some_and(|p| engine_of(p.engine) == ExecEngine::Postgres)
 }
 
-/// The console's session is asked `SHOW server_encoding` once, after the first PostgreSQL
-/// error with a position (an internal statement, never at connect: most consoles never need
-/// it). Under `SQL_ASCII` the error just pushed is placed again with `P` as bytes. No answer
-/// keeps characters (UTF8, every other encoding a server shows as characters too).
+/// The console's session is asked `SHOW server_encoding` after the first PostgreSQL error
+/// with a position (an internal statement, never at connect: most consoles never need it).
+/// Under `SQL_ASCII` the error just pushed is placed again with `P` as bytes. An answer
+/// without a value keeps characters; a refusal latches nothing (the next positioned error
+/// asks again).
 fn ask_server_encoding(
     console: ConsoleId,
     version: u64,
@@ -469,29 +505,49 @@ fn ask_server_encoding(
     let Some(session) = crate::exec_ui::orchestrator::live_session(cx, console) else {
         return;
     };
-    // Asked once: later errors wait for this answer's value.
-    cx.default_global::<Encodings>().0.insert(console, false);
+    let asked_on = session.id();
+    // Later errors wait for this answer with characters (asked once per answer).
+    cx.default_global::<Encodings>()
+        .0
+        .insert(console, (asked_on, Encoding::Asking));
     let ticket = session.submit(Request::Exec {
         sql: "SHOW server_encoding".to_string(),
         opts: hacivat_driver::ExecOpts::values(1),
         origin: ExecOrigin::Internal { idempotent: true },
     });
     cx.spawn(async move |cx| {
-        let value = match ticket.reply.await {
-            Ok(Ok(summary)) => summary
-                .rows
-                .first()
-                .and_then(|r| r.first())
-                .cloned()
-                .flatten(),
+        // `None`: refused (no answer); `Some(None)`: answered without a value.
+        let answer = match ticket.reply.await {
+            Ok(Ok(summary)) => Some(
+                summary
+                    .rows
+                    .first()
+                    .and_then(|r| r.first())
+                    .cloned()
+                    .flatten(),
+            ),
             _ => None,
         };
-        let bytes = value.is_some_and(|v| v.eq_ignore_ascii_case("SQL_ASCII"));
-        if !bytes {
-            return;
-        }
         cx.update(|cx| {
-            cx.default_global::<Encodings>().0.insert(console, true);
+            let encodings = &mut cx.default_global::<Encodings>().0;
+            // Only this ask's own entry moves (a rebind since owns the console's entry).
+            if encodings.get(&console) != Some(&(asked_on, Encoding::Asking)) {
+                return;
+            }
+            let Some(value) = answer else {
+                encodings.remove(&console);
+                return;
+            };
+            let bytes = value.is_some_and(|v| v.eq_ignore_ascii_case("SQL_ASCII"));
+            let encoding = if bytes {
+                Encoding::Bytes
+            } else {
+                Encoding::Chars
+            };
+            encodings.insert(console, (asked_on, encoding));
+            if !bytes {
+                return;
+            }
             let Some(item) = execution_item(console, &entry, &view, true, cx) else {
                 return;
             };

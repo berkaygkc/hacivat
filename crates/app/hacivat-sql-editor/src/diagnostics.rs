@@ -438,6 +438,33 @@ mod tests {
         drop(hold);
     }
 
+    // ## m5-t39-fr2 (F4, carried to T44; ADR 0010 `## m5-t39-fr2`)
+    /// The window a cached-only hover can disagree with the squiggles: while the diagnostics'
+    /// libpg_query job of a statement is in flight, a hover at the same version answers
+    /// `Unavailable` (the statement's own errors stand; the drawn squiggles may still be the
+    /// held previous version's, R-M5-13); once the verdict lands the hover reads it.
+    #[test]
+    fn a_hover_reads_no_verdict_until_the_diagnostics_verdict_lands() {
+        let s = PgShared::new();
+        s.set_version(3);
+        let stmt = || PgStatement {
+            index: 0,
+            range: sql_text::TextRange::new(0.into(), 1.into()),
+            text: "SELEC 1 FROM probe_hover",
+        };
+        let hold = hold_pg_oracle();
+        let diagnostics = {
+            let o = s.at(3);
+            std::thread::spawn(move || o.first_error(&stmt()))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(s.cached_at(3).first_error(&stmt()), PgVerdict::Unavailable);
+        drop(hold);
+        let verdict = diagnostics.join().expect("the diagnostics read");
+        assert!(matches!(verdict, PgVerdict::Rejects { .. }), "{verdict:?}");
+        assert_eq!(s.cached_at(3).first_error(&stmt()), verdict);
+    }
+
     // ## m5-t39-fr1 (M1)
     #[test]
     fn the_cache_is_bounded_by_bytes_least_recently_used_out() {
