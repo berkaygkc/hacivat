@@ -269,6 +269,42 @@ pub(crate) fn overlay(
     let t = theme.tokens;
     let c = t.colors;
     let ty = t.type_ramp;
+    // ## m5-t38-completion: a notice ("Loading suggestions…", "No suggestions", …) is one row
+    // in the list's width, at the list's place; no footer (there is nothing to choose).
+    if let Some(notice) = view.notice {
+        let text = crate::commands::message(cx, notice.message_id(), &[]);
+        let row = div()
+            .id("completion-notice")
+            .debug_selector(|| "completion-notice".to_string())
+            .h(px(ROW_PX))
+            .px(px(8.0))
+            .flex()
+            .items_center()
+            .child(
+                Label::new(text, TextSource::Fluent, ty.caption, c.text_2.to_hsla()).truncate(true),
+            );
+        let surface = popover_surface(&theme)
+            .id("completion-popup")
+            .w(px(LIST_PX + 2.0))
+            .debug_selector(|| "completion-popup".to_string())
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .overflow_hidden()
+            .py(px(LIST_PAD_PX))
+            .px(px(LIST_PAD_PX))
+            .child(row);
+        let corner = match side {
+            PopupSide::Below => Anchor::TopLeft,
+            PopupSide::Above => Anchor::BottomLeft,
+        };
+        let placed = anchored()
+            .position(anchor)
+            .anchor(corner)
+            .snap_to_window()
+            .child(surface);
+        return Some(deferred(placed).with_priority(1).into_any_element());
+    }
     let kinds = rows(&o.matches);
     let data: Rc<Vec<Option<RowData>>> = Rc::new(
         kinds

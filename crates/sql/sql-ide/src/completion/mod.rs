@@ -166,6 +166,11 @@ pub struct CompletionList {
     pub replace_range: TextRange,
     pub valid_for: ValidFor,
     pub is_incomplete: bool,
+    // ## m5-t38 (named item, ADR 0010 `## m5-t33a-fr1`'s carry)
+    /// The position names something no catalog list holds (a role, an index, a sequence) or a
+    /// statement the grammar does not read: an empty list here is "No suggestions available
+    /// here", never "Loading…".
+    pub unavailable: bool,
 }
 
 /// One candidate a provider offers, before ranking.
@@ -195,6 +200,7 @@ pub fn completions(
         replace_range: TextRange::empty(at),
         valid_for: ValidFor::Nothing,
         is_incomplete: false,
+        unavailable: false,
     };
     let Some(mut det) = context::detect_full(a, file, at, trigger)? else {
         return Ok(none);
@@ -230,6 +236,8 @@ pub fn completions(
             ValidFor::IdentifierPrefix
         },
         is_incomplete,
+        // ## m5-t38
+        unavailable: out.unavailable,
     })
 }
 

@@ -6,7 +6,9 @@
 //! Task 1a records the **current phase**: the editor reads the lexer and splitter; the
 //! classifier runs libpg_query for PG and the interim `sqlparser` path with the lexer pre-scan
 //! for MySQL, MariaDB and SQLite; every other dialect denies. The own parser joins a row only
-//! when its task lands (Tasks 23, 26, 33a, 35, 46), each as a named exception.
+//! when its task lands (Tasks 23, 26, 33a, 35, 46), each as a named exception. ## m5-t26: the
+//! classifier rows are the switch's (libpg_query with our Strict cross-check for PG; our Strict
+//! parser, `sqlparser` and the pre-scan for MySQL, MariaDB and SQLite).
 
 use crate::DialectId;
 
@@ -78,12 +80,21 @@ const PG_DIAGNOSTICS: ParsePlan = ParsePlan {
     backends: &[Backend::LibPgQuery],
     combine: Combine::First,
 };
+// ## m5-t26 (named exception; ADR 0005 `## m5-t26`): the classifier switch. PostgreSQL:
+// libpg_query authoritative, our Strict parse the kind cross-check (R-M5-6). MySQL, MariaDB,
+// SQLite: our Strict parser, the `sqlparser` second opinion and the lexer pre-scan, the most
+// dangerous reading of all, any failure denying (R-M5-7). `sql_safety`'s `plan_for` is the
+// switch itself; this row records it.
 const PG_CLASSIFY: ParsePlan = ParsePlan {
-    backends: &[Backend::LibPgQuery],
+    backends: &[Backend::LibPgQuery, Backend::OwnStrict],
     combine: Combine::AuthoritativeThenCrossCheck,
 };
-const INTERIM_CLASSIFY: ParsePlan = ParsePlan {
-    backends: &[Backend::OwnLexerPreScan, Backend::SqlparserRs],
+const OWN_CLASSIFY: ParsePlan = ParsePlan {
+    backends: &[
+        Backend::OwnStrict,
+        Backend::SqlparserRs,
+        Backend::OwnLexerPreScan,
+    ],
     combine: Combine::MostDangerousOfAll {
         deny_if_any_fails: true,
     },
@@ -108,7 +119,7 @@ pub fn parse_plan(d: DialectId, purpose: Purpose) -> ParsePlan {
         Purpose::Diagnostics if pg => PG_DIAGNOSTICS,
         Purpose::Diagnostics => NONE,
         Purpose::SafetyClassify if pg => PG_CLASSIFY,
-        Purpose::SafetyClassify if interim => INTERIM_CLASSIFY,
+        Purpose::SafetyClassify if interim => OWN_CLASSIFY,
         Purpose::SafetyClassify => NONE,
     }
 }
@@ -119,13 +130,20 @@ mod tests {
 
     #[test]
     fn classify_rows_are_the_current_phase_and_unknown_dialects_deny() {
-        assert_eq!(
-            parse_plan(DialectId::Postgres, Purpose::SafetyClassify).backends,
-            [Backend::LibPgQuery]
-        );
+        // ## m5-t26 (named exception): the switch.
+        let pg = parse_plan(DialectId::Postgres, Purpose::SafetyClassify);
+        assert_eq!(pg.backends, [Backend::LibPgQuery, Backend::OwnStrict]);
+        assert_eq!(pg.combine, Combine::AuthoritativeThenCrossCheck);
         for d in [DialectId::MySql, DialectId::MariaDb, DialectId::Sqlite] {
             let p = parse_plan(d, Purpose::SafetyClassify);
-            assert_eq!(p.backends, [Backend::OwnLexerPreScan, Backend::SqlparserRs]);
+            assert_eq!(
+                p.backends,
+                [
+                    Backend::OwnStrict,
+                    Backend::SqlparserRs,
+                    Backend::OwnLexerPreScan
+                ]
+            );
             assert_eq!(
                 p.combine,
                 Combine::MostDangerousOfAll {
@@ -144,7 +162,8 @@ mod tests {
                 "{d:?}"
             );
         }
-        // No purpose reads the own parser before its task lands.
+        // No purpose reads the own parser before its task lands (## m5-t26: the classifier's
+        // has, above).
         for d in [DialectId::Postgres, DialectId::MySql, DialectId::Sqlite] {
             for p in [
                 Purpose::Highlight,
@@ -154,7 +173,6 @@ mod tests {
                 Purpose::Format,
                 Purpose::Lint,
                 Purpose::Diagnostics,
-                Purpose::SafetyClassify,
             ] {
                 let b = parse_plan(d, p).backends;
                 assert!(

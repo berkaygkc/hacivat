@@ -568,13 +568,16 @@ fn an_unverified_item_is_not_preselected() {
 /// I3: an inserted alias never rebinds a name already written. The block that owns the new
 /// item writes `customers.` as a qualifier, so the relation keeps its name; a self-join needs
 /// an alias only against an item of the same FROM level (with aliases off too).
+/// ## m5-t38 (named exception, carry C-M5-11): except where an outer item answers that
+/// qualifier today: a bare inner `customers` would take `customers.city` over, so it gets an
+/// alias (`sql-ide/tests/outer_qualifier.rs`).
 #[test]
 fn an_alias_never_rebinds_written_names() {
     let d = CompletionConfig::default;
     let text = "SELECT * FROM customers WHERE EXISTS \
                 (SELECT 1 FROM custom┃ WHERE customers.city = 'x')";
     let l = complete(SEED, d(), text);
-    assert_eq!(inserts(&l, "customers"), vec!["customers"]);
+    assert_eq!(inserts(&l, "customers"), vec!["customers c"]);
     let l = complete(SEED, d(), "SELECT customers.city FROM custom┃");
     assert_eq!(inserts(&l, "customers"), vec!["customers"]);
     let l = complete(SEED, d(), "SELECT c.city FROM custom┃");

@@ -216,3 +216,9 @@ kinds = ["RefreshMaterializedView"]
 [[also_accepted]]
 node = "AlterObjectSchemaStmt"
 kinds = ["AlterOther"]
+
+# ## m5-t26 (ruling R-M5-92, M5 ledger): `DROP OWNED BY role, …`, accepted by Strict since Task 26
+# closed the gap (outside R-M5-10's list).
+[[also_accepted]]
+node = "DropOwnedStmt"
+kinds = ["DropOwned"]

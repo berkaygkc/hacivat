@@ -44,6 +44,8 @@ use super::{
     CompletionRequest, CompletionResponse, CompletionTrigger, MatchTier, PopupBottom, PopupItem,
     PopupRow, PopupSide, PopupView, ValidFor,
 };
+// ## m5-t38-completion
+use super::CompletionNotice;
 use crate::config::{COMPLETION_OPEN_CONTEXT, COMPLETION_SELECTED_CONTEXT};
 use crate::service::RequestId;
 use crate::view::{EditorEvent, EditorView};
@@ -57,6 +59,20 @@ pub(crate) const REST: Duration = Duration::from_millis(75);
 pub(crate) const INCOMPLETE_DEBOUNCE: Duration = Duration::from_millis(30);
 /// How far back a word is looked for (a longer run is no name anyone completes).
 const WORD_REACH: usize = 256;
+// ## m5-t38-completion (UI-EDIT-16 steps 3–4)
+/// An explicit invoke with no answer yet shows "Loading suggestions…" after this long.
+pub(crate) const LOADING_DELAY: Duration = Duration::from_millis(200);
+/// "No suggestions" (and the other empty notices) show this long, then the popup closes.
+pub(crate) const NOTICE_HOLD: Duration = Duration::from_millis(1500);
+/// While names load (an incomplete, empty answer to an explicit invoke) the editor asks again
+/// this often …
+pub(crate) const LOADING_RETRY: Duration = Duration::from_millis(250);
+/// … this many times (5 s), then says "No suggestions".
+const LOADING_TRIES: u8 = 20;
+// ## m5-t38-fr1 (I2)
+/// "Loading suggestions…" says "No suggestions" this long after it first showed, whatever the
+/// service answers or fails to answer (a declined or lost re-ask, a reply that never comes).
+pub(crate) const LOADING_LIMIT: Duration = Duration::from_secs(5);
 
 /// The contexts while open, without and with a selected row.
 const OPEN: &[&str] = &[COMPLETION_OPEN_CONTEXT];
@@ -87,6 +103,9 @@ struct Requested {
     start: usize,
     /// A stale reply was already dropped and asked again once.
     retried: bool,
+    // ## m5-t38-completion
+    /// An explicit invoke's "Loading suggestions…" timer ([`LOADING_DELAY`]).
+    _loading: Option<Task<()>>,
 }
 
 pub(crate) struct Open {
@@ -130,6 +149,16 @@ pub(crate) struct Open {
     /// A background request (an incomplete list, a shorter prefix, an explicit refresh).
     pending: Option<Asked>,
     refresh: Option<Task<()>>,
+    // ## m5-t38-completion
+    /// The one row shown instead of items (`items` is then empty).
+    pub(crate) notice: Option<CompletionNotice>,
+    /// The notice's timer: the hold before it closes, or the next ask while names load.
+    hold: Option<Task<()>>,
+    /// How often the names were asked again while loading.
+    loading_tries: u8,
+    // ## m5-t38-fr1 (I2)
+    /// "Loading suggestions…"'s overall deadline ([`LOADING_LIMIT`]), kept while it shows.
+    deadline: Option<Task<()>>,
 }
 
 /// An item's identity across answers: two items are the same suggestion when their label,
@@ -344,9 +373,12 @@ pub(crate) fn enabled(v: &EditorView, id: &str, now: Instant) -> Option<bool> {
     Some(match id {
         "editor.complete" => !v.config.read_only,
         // m-1: only while drawn (a popup that cannot be placed is closed).
-        "editor.complete_dismiss"
-        | "editor.complete_select_next"
-        | "editor.complete_select_prev" => open.is_some_and(|o| o.placement.is_some()),
+        "editor.complete_dismiss" => open.is_some_and(|o| o.placement.is_some()),
+        // ## m5-t38-fr1 (I1): a notice has no row to select, so ↑/↓ keep their editor
+        // meaning (the caret moves, and the notice closes).
+        "editor.complete_select_next" | "editor.complete_select_prev" => {
+            open.is_some_and(|o| o.placement.is_some() && o.notice.is_none())
+        }
         // Only once drawn, and not while the accept guard holds (R-M5-61): before the user saw
         // the list, or right after the selected item moved under the key, Enter and Tab keep
         // their editor meaning through the dispatcher's fall-through.
@@ -433,9 +465,28 @@ fn request(
         if v.completion.open().is_none() {
             v.completion.phase = Phase::Idle;
         }
+        // ## m5-t38-fr1 (I2): "Loading suggestions…" waits for nothing now.
+        let loading = v
+            .completion
+            .open()
+            .is_some_and(|o| o.notice == Some(CompletionNotice::Loading));
+        if loading {
+            show_notice(v, &asked, start, CompletionNotice::Empty, None, cx);
+            return;
+        }
         sync_contexts(v, cx);
         return;
     }
+    // ## m5-t38-completion: an explicit invoke says "Loading suggestions…" when nothing came
+    // within LOADING_DELAY (UI-EDIT-16 step 3).
+    let loading =
+        (trigger == CompletionTrigger::Invoked && v.completion.open().is_none()).then(|| {
+            let timer = cx.background_executor().timer(LOADING_DELAY);
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |v, cx| loading_shows(v, ticket, cx));
+            })
+        });
     match &mut v.completion.phase {
         Phase::Open(o) => o.pending = Some(asked),
         phase => {
@@ -443,10 +494,182 @@ fn request(
                 asked,
                 start,
                 retried,
+                _loading: loading,
             })
         }
     }
     sync_contexts(v, cx);
+}
+
+// ## m5-t38-completion
+/// The explicit request `ticket` has no answer after [`LOADING_DELAY`]: "Loading suggestions…"
+/// shows while it is still in flight.
+fn loading_shows(v: &mut EditorView, ticket: u64, cx: &mut Context<EditorView>) {
+    let asked = match &v.completion.phase {
+        Phase::Requested(r) if r.asked.ticket == ticket => r.asked.clone(),
+        _ => return,
+    };
+    let Some((start, _)) = word_at(v) else {
+        return;
+    };
+    show_notice(
+        v,
+        &asked,
+        start,
+        CompletionNotice::Loading,
+        Some(asked.clone()),
+        cx,
+    );
+}
+
+// ## m5-t38-fr1 (I2)
+/// "Loading suggestions…" reached [`LOADING_LIMIT`]: the request in flight is dropped and the
+/// popup says "No suggestions" (then closes after [`NOTICE_HOLD`]).
+fn loading_ends(v: &mut EditorView, cx: &mut Context<EditorView>) {
+    let Some(o) = v
+        .completion
+        .open()
+        .filter(|o| o.notice == Some(CompletionNotice::Loading))
+    else {
+        return;
+    };
+    let asked = asked_of(o, v.model.selection().main().head);
+    let start = o.start;
+    cancel_inflight(v);
+    show_notice(v, &asked, start, CompletionNotice::Empty, None, cx);
+}
+
+/// What `o` was asked for, as a request that is no longer in flight.
+fn asked_of(o: &Open, caret: usize) -> Asked {
+    Asked {
+        ticket: 0,
+        id: RequestId::NONE,
+        trigger: o.trigger,
+        version: o.resp_version,
+        offset: caret,
+        start: o.start,
+        prefix: o.asked_prefix.clone(),
+    }
+}
+
+/// Shows `notice` in place of items (explicit requests only): the popup opens, or the one on
+/// screen keeps its place (R-DF-8). `pending`: the request still in flight. "Loading…" asks
+/// again every [`LOADING_RETRY`] while names load (an answer, not a pending request, said
+/// so), at most [`LOADING_TRIES`] times; the other notices close after [`NOTICE_HOLD`].
+fn show_notice(
+    v: &mut EditorView,
+    asked: &Asked,
+    start: usize,
+    notice: CompletionNotice,
+    pending: Option<Asked>,
+    cx: &mut Context<EditorView>,
+) {
+    let carried = v.completion.open_mut().map(|o| {
+        (
+            o.placement.take(),
+            o.visible,
+            o.list.clone(),
+            o.loading_tries,
+            // ## m5-t38-fr1 (I2): a Loading notice keeps the deadline it started with.
+            o.deadline
+                .take()
+                .filter(|_| o.notice == Some(CompletionNotice::Loading)),
+        )
+    });
+    let (placement, visible, list, tries, deadline) =
+        carried.unwrap_or((None, false, popup::ListScroll::default(), 0, None));
+    let answered_loading = notice == CompletionNotice::Loading && pending.is_none();
+    let (notice, tries) = if answered_loading && tries >= LOADING_TRIES {
+        (CompletionNotice::Empty, tries)
+    } else if answered_loading {
+        (notice, tries + 1)
+    } else {
+        (notice, tries)
+    };
+    let caret = v.model.selection().main().head.max(start);
+    let open = Open {
+        items: Arc::from([]),
+        prepared: Arc::from([]),
+        resp_version: v.model.version(),
+        replace: start..start,
+        is_incomplete: false,
+        version_only: true,
+        start,
+        asked_prefix: asked.prefix.clone(),
+        trigger: asked.trigger,
+        prefix: text(v, start..caret),
+        matches: Vec::new(),
+        selected: None,
+        by_user: false,
+        guard_from: None,
+        placement,
+        visible,
+        list,
+        pane: false,
+        rest: None,
+        said: None,
+        pending,
+        refresh: None,
+        notice: Some(notice),
+        hold: None,
+        loading_tries: tries,
+        deadline: None,
+    };
+    v.completion.phase = Phase::Open(Box::new(open));
+    let trigger = asked.trigger;
+    // ## m5-t38-fr1 (I2): "Loading suggestions…" ends after LOADING_LIMIT, whatever happens.
+    let deadline = if notice == CompletionNotice::Loading {
+        deadline.or_else(|| {
+            let timer = cx.background_executor().timer(LOADING_LIMIT);
+            Some(cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, loading_ends);
+            }))
+        })
+    } else {
+        None
+    };
+    let hold = if notice == CompletionNotice::Loading {
+        // Names load: ask again (a request in flight answers first, when there is one).
+        answered_loading.then(|| {
+            let timer = cx.background_executor().timer(LOADING_RETRY);
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |v, cx| {
+                    let still = v.completion.open().is_some_and(|o| {
+                        o.notice == Some(CompletionNotice::Loading) && o.pending.is_none()
+                    });
+                    if still {
+                        request(v, trigger, true, cx);
+                    }
+                });
+            })
+        })
+    } else {
+        let timer = cx.background_executor().timer(NOTICE_HOLD);
+        Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |v, cx| {
+                if v.completion
+                    .open()
+                    .is_some_and(|o| o.notice == Some(notice))
+                {
+                    close(v, cx);
+                }
+            });
+        }))
+    };
+    if let Some(o) = v.completion.open_mut() {
+        o.hold = hold;
+        o.deadline = deadline;
+    }
+    let said = crate::commands::message(cx, notice.message_id(), &[]);
+    if v.completion.said != said {
+        v.completion.said = said.clone();
+        v.announce(said, cx);
+    }
+    sync_contexts(v, cx);
+    cx.notify();
 }
 
 /// Arms the activation timer (every keystroke re-arms it).
@@ -478,7 +701,31 @@ pub(crate) fn invoke(v: &mut EditorView, cx: &mut Context<EditorView>) {
     if matches!(v.completion.phase, Phase::Armed(_)) {
         v.completion.phase = Phase::Idle;
     }
+    // ## m5-t38-fr1 (M2): a re-invoke under a notice drops its hold: the popup says
+    // "Loading suggestions…" for the new request (with its own deadline) until it answers.
+    let notice = v.completion.open().is_some_and(|o| o.notice.is_some());
     request(v, CompletionTrigger::Invoked, false, cx);
+    if notice
+        && let Some(o) = v.completion.open()
+        && o.notice.is_some()
+        && let Some(asked) = o.pending.clone()
+    {
+        let start = o.start;
+        // ## m5-t38-fr2 (N2): the new request's own deadline and re-ask count, never the
+        // old Loading's.
+        if let Some(o) = v.completion.open_mut() {
+            o.deadline = None;
+            o.loading_tries = 0;
+        }
+        show_notice(
+            v,
+            &asked.clone(),
+            start,
+            CompletionNotice::Loading,
+            Some(asked),
+            cx,
+        );
+    }
 }
 
 /// The text `typed` was just inserted by plain typing (not an IME composition): arms or asks.
@@ -574,11 +821,18 @@ fn on_reply(
     if !fresh {
         // UI-EDIT-16 step 6: dropped, and asked again once.
         let ask_again = !retried && word_at(v).is_some() && may_ask(v, false);
+        // ## m5-t38-completion: "Loading suggestions…" waits for an answer, so it asks again.
+        let loading = v
+            .completion
+            .open()
+            .is_some_and(|o| o.notice == Some(CompletionNotice::Loading));
         if v.completion.open().is_none() {
             v.completion.phase = Phase::Idle;
             if ask_again {
                 request(v, asked.trigger, true, cx);
             }
+        } else if loading && word_at(v).is_some() {
+            request(v, asked.trigger, true, cx);
         }
         sync_contexts(v, cx);
         return;
@@ -587,6 +841,18 @@ fn on_reply(
         close(v, cx);
         return;
     };
+    // ## m5-t38-completion (UI-EDIT-16 step 4): an empty answer to an explicit invoke says why
+    // (an open list's background answer, or an automatic one, closes it as before).
+    if resp.items.is_empty() {
+        let showing = v.completion.open().map(|o| o.notice.is_some());
+        if asked.trigger == CompletionTrigger::Invoked && showing != Some(false) {
+            let notice = resp.notice.unwrap_or(CompletionNotice::Empty);
+            show_notice(v, &asked, start, notice, None, cx);
+        } else {
+            close(v, cx);
+        }
+        return;
+    }
     let replace = resp.replace.clone();
     if replace.start != start || replace.start > caret {
         // The reply names another word than the one at the caret: nothing to refilter.
@@ -606,6 +872,7 @@ fn on_reply(
         return;
     }
     let prepared: Arc<[Prepared]> = items.iter().map(Prepared::new).collect();
+    let was_notice = v.completion.open().is_some_and(|o| o.notice.is_some());
     // A background answer replaces a list on screen: it keeps the place (R-DF-8), the scroll,
     // the detail pane, the guard and what was said, and the selection the user made (by the
     // item's identity, I-2) or the one shown (to compare rows for the guard).
@@ -620,7 +887,8 @@ fn on_reply(
         by_user: o.by_user,
         trigger: o.trigger,
     });
-    let refresh = carried.is_some();
+    // ## m5-t38-fr1 (M1): an answer that replaces a notice opens the list: a first answer.
+    let refresh = carried.is_some() && !was_notice;
     let c = carried.unwrap_or(Carried {
         placement: None,
         visible: false,
@@ -655,6 +923,11 @@ fn on_reply(
         said: c.said,
         pending: None,
         refresh: None,
+        // ## m5-t38-completion
+        notice: None,
+        hold: None,
+        loading_tries: 0,
+        deadline: None,
     };
     v.completion.phase = Phase::Open(Box::new(open));
     let why = if refresh {
@@ -765,6 +1038,18 @@ fn refilter(v: &mut EditorView, why: Why, cx: &mut Context<EditorView>) {
         }
     };
     let Some((selection_moved, refresh, debounce)) = outcome else {
+        // ## m5-t38-completion (UI-EDIT-16 step 4): an explicit invoke whose first answer
+        // holds nothing for the word at the caret says "No suggestions".
+        let explicit = v
+            .completion
+            .open()
+            .filter(|o| matches!(why, Why::FirstAnswer) && o.trigger == CompletionTrigger::Invoked);
+        if let Some(o) = explicit {
+            let mut asked = asked_of(o, caret);
+            asked.start = start;
+            show_notice(v, &asked, start, CompletionNotice::Empty, None, cx);
+            return;
+        }
         close(v, cx);
         return;
     };
@@ -1108,6 +1393,10 @@ fn accept_item(v: &mut EditorView, item: PopupItem, word: bool, cx: &mut Context
         cx,
     );
     v.completion.accepting = false;
+    // ## m5-t38-completion: the service may count the item's use (R-M5-15).
+    if done {
+        v.service.completion_accepted(v.doc, &item);
+    }
     sync_contexts(v, cx);
     cx.notify();
     // UI-EDIT-16 step 9: a schema or an alias asks again at once.
@@ -1202,6 +1491,8 @@ pub(crate) fn view(v: &EditorView) -> Option<PopupView> {
         pane: o.pane,
         detail: o.selected.filter(|_| o.pane),
         announcement: v.completion.said.clone(),
+        // ## m5-t38-completion
+        notice: o.notice,
     })
 }
 

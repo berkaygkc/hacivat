@@ -411,6 +411,8 @@ const CASES: &[(&str, &str, &str)] = &[
     ("editor.replace", "a«b┃c", "a«b┃c"),
     ("editor.replace_all", "ab ab┃", "ab ab┃"),
     ("editor.toggle_soft_wrap", "a┃b", "a┃b"),
+    // ## m5-t40-format (named exception): commands now, which ask the service; a service that
+    // declines (this table's) changes nothing (`tests/format_commands.rs`).
     ("editor.reformat", "select   1┃", "select   1┃"),
     (
         "editor.reformat_file",

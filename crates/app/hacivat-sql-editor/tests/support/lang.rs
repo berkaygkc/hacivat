@@ -269,6 +269,8 @@ pub fn ident_completion(
         replace_range: tr(start..end),
         valid_for: ValidFor::IdentifierPrefix,
         is_incomplete: false,
+        // ## m5-t38-completion (named exception: the new field)
+        unavailable: false,
     })
 }
 
@@ -291,6 +293,8 @@ pub fn resolving_completion(
         replace_range: TextRange::empty(at),
         valid_for: ValidFor::Nothing,
         is_incomplete: false,
+        // ## m5-t38-completion (named exception: the new field)
+        unavailable: false,
     })
 }
 

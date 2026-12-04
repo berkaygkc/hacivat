@@ -106,6 +106,15 @@ test = false
 doc = false
 bench = false
 
+# ## m5-t26 (named exception, GC "Dependencies"): the switch's monotonicity, interim reference
+# vs switched `classify` (R-M5-26), nightly in `m5-fuzz` until the gate.
+[[bin]]
+name = "classify_switch_monotone"
+path = "fuzz_targets/classify_switch_monotone.rs"
+test = false
+doc = false
+bench = false
+
 # Copied from the root `Cargo.toml` (P-M3b-15); keep in step with it.
 [patch.crates-io]
 mysql_async = { path = "../third_party/mysql_async" }

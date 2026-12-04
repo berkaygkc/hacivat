@@ -144,7 +144,8 @@ pub(super) fn choices(key: &str) -> Option<Vec<Choice>> {
             msg("after", ids::hv::SETTINGS_FMT_LINE_END),
         ],
         BLANK_LINES => vec![data("1", "1"), data("2", "2")],
-        VALUES_MATRIX | ALIGN_ALIASES | ON_SAVE | ALIGN_COLUMN_DEFS | ALIGN_ASSIGNMENTS
+        // ## m5-t40-fr1 (ruling): `format.on_save` offers no choice yet ("Coming later").
+        VALUES_MATRIX | ALIGN_ALIASES | ALIGN_COLUMN_DEFS | ALIGN_ASSIGNMENTS
         | SEMICOLON_NEWLINE | FINAL_NEWLINE => on_off_choices(),
         _ => return None,
     })
@@ -621,6 +622,26 @@ impl FormatControls {
                             ink,
                         )
                         .id("settings-fmt-names-value"),
+                    )
+                    .into_any_element(),
+            ),
+            // ## m5-t40-fr1 (ruling): nothing formats on save yet, so the row offers no choice:
+            // it says "Coming later" (its value stays in the file, off by default, D-060).
+            ON_SAVE => Some(
+                div()
+                    .w_full()
+                    .child(
+                        paragraph(
+                            crate::explorer::live::text(
+                                cx,
+                                "hv-settings-fmt-on-save-later",
+                                Vec::new(),
+                            ),
+                            TextSource::Fluent,
+                            t.type_ramp.body,
+                            ink,
+                        )
+                        .id("settings-fmt-on-save-later"),
                     )
                     .into_any_element(),
             ),

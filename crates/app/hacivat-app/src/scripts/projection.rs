@@ -1368,6 +1368,24 @@ pub(crate) fn with_view<R>(
     Some(f(&lib))
 }
 
+// ## m5-t40-lint-config (named item)
+/// The canonical root and display name of `library` as the connection `profile` sees it
+/// (`None` profile: an unbound tab, which sees no `@`-scoped library); `None` when it is not
+/// registered or not shown there. The console's lint wiring reads its `.hacivat/sql.toml`.
+pub(crate) fn library_root(
+    library: LibraryId,
+    profile_id: Option<ProfileId>,
+    cx: &App,
+) -> Option<(std::path::PathBuf, String)> {
+    let snap = host(cx)?.snapshot()?;
+    let env = profile_id
+        .and_then(|p| profile(p, cx))
+        .and_then(|p| p.environment);
+    let view = snap.view(env);
+    let lib = view.library(library)?;
+    Some((lib.library().root.canonical.clone(), library_name(&lib)))
+}
+
 /// A library's folder name for display (escaped, NFC).
 pub(crate) fn library_name(lib: &LibraryView<'_>) -> String {
     lib.library()

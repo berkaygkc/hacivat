@@ -404,6 +404,11 @@ pub fn clear_completion_usage(
     profile: Option<ProfileId>,
     cx: &mut App,
 ) -> Task<Result<UsageCleared, HistoryError>> {
+    // ## m5-t38-fr1 (I4, named line): completion's cached ranking (and any read in flight) goes
+    // before the rows do.
+    if let Some(usage) = crate::console::language::app_usage(cx) {
+        usage.forget(profile);
+    }
     let Some(path) = history_path(cx) else {
         return Task::ready(Err(HistoryError::Disabled));
     };
@@ -432,5 +437,15 @@ pub fn clear_completion_usage(
         .boxed(),
     };
     let work = super::on_core(work, cx);
-    cx.spawn(async move |_| work.await)
+    // ## m5-t38-fr2 (N5, named lines): and again once the rows went, so a `top` read that ran
+    // between the first forget and the delete is not kept.
+    cx.spawn(async move |cx| {
+        let result = work.await;
+        cx.update(|cx| {
+            if let Some(usage) = crate::console::language::app_usage(cx) {
+                usage.forget(profile);
+            }
+        });
+        result
+    })
 }

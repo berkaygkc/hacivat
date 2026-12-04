@@ -83,10 +83,19 @@ fn replies_from(service: &dyn LanguageService, cx: &mut TestAppContext) -> u32 {
             Box::new(move |_, _| c.set(c.get() + 1)),
             cx,
         );
-        [completion, hover, format, fix]
+        // ## m5-t40-format (named item): the keyword-case request's default declines too.
+        let c = calls.clone();
+        let case = service.keyword_case(
+            doc,
+            1,
+            FormatScope::Caret(3),
+            Box::new(move |_, _| c.set(c.get() + 1)),
+            cx,
+        );
+        [completion, hover, format, fix, case]
     });
     // Declined: nothing to cancel, nothing pending.
-    assert_eq!(ids, [RequestId::NONE; 4]);
+    assert_eq!(ids, [RequestId::NONE; 5]);
     service.cancel(doc, ids[0]);
     cx.run_until_parked();
     calls.get()
@@ -140,10 +149,13 @@ const FILLED_BY_T8: usize = 4;
 // ## m5-t12b (named exception): Task 12b filled `editor.toggle_soft_wrap` (its tests:
 // `wrap.rs`).
 const FILLED_BY_T12B: usize = 1;
+// ## m5-t40-format (named exception): Task 40 filled the last three (reformat, reformat file,
+// keyword case; their tests: `format_commands.rs`).
+const FILLED_BY_T40: usize = 3;
 
 #[test]
 fn m5_editor_commands_are_stub_rows() {
-    let filled = FILLED_BY_T7 + FILLED_BY_T8 + FILLED_BY_T12B;
+    let filled = FILLED_BY_T7 + FILLED_BY_T8 + FILLED_BY_T12B + FILLED_BY_T40;
     let stubs: Vec<&str> = commands().iter().filter(|c| c.stub).map(|c| c.id).collect();
     assert_eq!(stubs, M5_EDITOR_COMMANDS[filled..]);
     for id in &M5_EDITOR_COMMANDS[..filled] {

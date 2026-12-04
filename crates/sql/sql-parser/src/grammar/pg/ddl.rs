@@ -3711,6 +3711,28 @@ pub(crate) fn drop_statement(p: &mut Parser<'_>) -> StmtKind {
     StmtKind::Drop
 }
 
+// ## m5-t26 (R-M5-92, named exception)
+/// The `DROP OWNED` row: `DROP_OWNED_STMT { 'DROP' 'OWNED' 'BY' NAME (',' NAME)* ('CASCADE' |
+/// 'RESTRICT')? }`, each role a `RoleSpec` (`CURRENT_ROLE`, `CURRENT_USER`, `SESSION_USER` or a
+/// non-reserved word; never `none`). `DROP OWNED` without `BY` is an `UNKNOWN_STMT`.
+pub(crate) fn drop_owned_statement(p: &mut Parser<'_>) -> StmtKind {
+    if !nth_word(p, 2, "BY") {
+        p.skip_unknown_statement();
+        return StmtKind::Unknown;
+    }
+    p.bump(); // DROP
+    p.bump(); // OWNED
+    p.bump(); // BY
+    loop {
+        if !role_spec(p) || !p.eat(K::COMMA) {
+            break;
+        }
+    }
+    drop_behavior(p);
+    finish_statement(p);
+    StmtKind::DropOwned
+}
+
 /// `DROP_TARGET { QUALIFIED_NAME PARAM_LIST? | OBJECT_SIGNATURE }`.
 fn drop_target(p: &mut Parser<'_>, naming: Naming) {
     let m = p.start();

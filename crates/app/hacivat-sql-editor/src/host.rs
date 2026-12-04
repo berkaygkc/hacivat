@@ -2,8 +2,8 @@
 //! The analysis host (UI-EDIT-15; R-M5-5, R-M5-25; Task 36): the salsa writer thread on a
 //! 16 MiB stack, the owner of the parse pool, and the `LanguageService` methods M5 adds
 //! (completion, hover, diagnostics, format, fixes, status). (## m5-t36: the host is written;
-//! the trait's completion, hover, diagnostics, format and fix methods still decline until
-//! Tasks 38-40 render the host's answers.)
+//! the trait's completion, hover and diagnostics methods still decline until Tasks 38-39
+//! render the host's answers. ## m5-t40-fr1 (m9): format, keyword case and fixes answer.)
 // ## m5-t36-host
 //!
 //! **One host per process** ([`AnalysisHost::shared`]; ADR 0010 `## m5-t36`). The app makes a

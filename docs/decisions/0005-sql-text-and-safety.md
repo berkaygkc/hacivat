@@ -2571,3 +2571,661 @@ not). The MySQL-family Docker test also checks what a routine restores and what 
   charset tables `mysql_async` does not expose (an `encoding_rs` dependency: a manifest edit).
 - **C-SEC1-2 (optional hardening):** a vendored `COM_SET_OPTION` so a read-write MySQL connection
   carries `CLIENT_MULTI_STATEMENTS` only while a Run as one is sent.
+
+## m5-t26 — the classifier switch
+
+M5 Task 26 (SQL-SAFE-02 step 5 "from P3", SQL-PARSE-01, R-M5-6, R-M5-7, R-M5-26; P-5). Two
+commits, in this order: `test(sql-safety): interim verdicts for the T20 corpora` (the golden's new
+rows, computed by the still-live interim path), then the switch.
+
+### The plan (`backend/plan.rs`)
+
+| Dialect | `plan_for` | Backends recorded (`SafetyReport.backends`) |
+|---|---|---|
+| PostgreSQL, PG-wire flavours | `Plan::PgWithCrossCheck` | `libpg_query 18.1.0`, `sql-parser <rev>` |
+| MySQL, MariaDB, SQLite | `Plan::OwnPlusSecondOpinion` | `sql-parser <rev>`, `sqlparser 0.64.0`, `lexer-prescan 1` |
+| every other dialect | `Plan::Unsupported` | none (`UnsupportedDialect`) |
+
+No engine stays on the interim path (P-5): `plan_for` never answers `Plan::Pg` (libpg_query
+alone) or `Plan::Interim`; only `reference_plan_for` does, for `classify_interim_reference`.
+`sql_dialect::purpose`'s `SafetyClassify` rows record the same (named exception: PG `[LibPgQuery,
+OwnStrict]` `AuthoritativeThenCrossCheck`; MySQL/MariaDB/SQLite `[OwnStrict, SqlparserRs,
+OwnLexerPreScan]` `MostDangerousOfAll { deny_if_any_fails: true }`).
+
+`<rev>` is `option_env!("HACIVAT_GIT_SHA")` at build time, `unversioned` without it (no build
+script, no manifest edit); a release pipeline that sets it records the revision. The libpg_query
+entry keeps its `libpg_query`/`18.1.0` name (the plan's `pg_query 18.1.0 / PG 18.6` wording is not
+taken: tests and the audit record already read that name).
+
+The orchestration around the backend is unchanged: L0 (size, lexing, token count, nesting) and
+the operator-chain/cloning bounds run before any parser wherever `sqlparser` reads
+(`Plan::bounds_operator_chains`: the T16b carry, `deep_json_table_nesting_is_refused_before_any_parser`),
+then the pre-pass, the execution-mode split, the lexing-mode readings, the context-change taint
+and the producer contract; `copy_to_client` and the PG `standard_conforming_strings` readings key
+on `Plan::is_pg`.
+
+### R-M5-6: the PostgreSQL cross-check, with both citations
+
+libpg_query stays the authority (P-04); our Strict parse cross-checks each statement's kind
+(`backend::pg::PgCrossChecked`, calling Task 23's `own::pg_cross_check` on the statement's own
+bytes after libpg_query's report is built). The spec conflict, as R-M5-6 names it:
+
+- `alg/13` SQL-SAFE-02 step 5 (`13-sql-safety-lint-format.md:154`): "PG: libpg_query
+  authoritative + own strict cross-check; *any backend failure* → `Deny(ParseError)`".
+- `alg/11` SQL-PARSE-01's per-dialect matrix (`11-sql-parsing-and-semantics.md:79`): PostgreSQL
+  "Deny if: libpg_query fails; kinds disagree" (our own failure is not listed).
+
+This switch follows PARSE-01: two known kinds that differ → `Unknown` + `ParserDisagreement`
+(every profile, admin included); our gap (a Strict refusal, `UNKNOWN_STMT`, a kind without an
+own-kinds row) is recorded in the new `SafetyReport.own_parser_gap` (the statement ranges;
+carry to M8: the audit record is to keep it, later Karagöz's too; nothing reads it yet) and is
+never a denial. Only a kind libpg_query read
+(a statement-table row) is checked. `Agree` changes nothing: the PG report equals the
+reference's but for `backends` and `own_parser_gap` (`pg_cross_check_through_classify`,
+`pg_cross_check_agrees_on_the_t14b_carries`). **PG-wire flavours** take the same rule (they
+share PostgreSQL's plan; R-M5-6 names PostgreSQL only). **Open for the controller:** PARSE-01's
+PG-wire row reads "+ own PG strict | either fails" at P3, i.e. our gap would deny on Cockroach,
+Redshift, Yugabyte. A first cut did that and broke M3's Redshift production gate test
+(`hacivat-exec/tests/gate.rs` `production_one_typed_name_approves_one_occurrence`: `DROP OWNED BY`
+is our gap, so the gate answered `ParseError` instead of its several-targets denial), so it was
+withdrawn pending a ruling: denying there turns each of our 67 PG gap forms into a PG-wire false
+denial.
+
+Fixed while wiring it (Task 23's table met the PG backend's refinements for the first time): the
+backend calls a top-level `VALUES` list `Values` and `SELECT … INTO t` `CreateTable`, where
+`data/pg/own_kinds.toml` gives `Select`; every `VALUES` read was a `ParserDisagreement` (the read
+corpus's `VALUES (1, 'a'), (2, 'b')` found it). The cross-check now refines `SELECT … INTO` to
+`CreateTable` and compares `Select` and `Values` as one query kind (`pg_same_kind`; both
+`KindRule::Effects`, libpg_query gives the effects). Over the golden's 1,122 PostgreSQL and
+PG-wire cases the cross-check adds no reason at all; 67 cases record a gap (`SELECT … INTO`,
+`SET SESSION CHARACTERISTICS`, `CHECKPOINT`, role and database DDL, rules, …).
+
+### R-M5-7: MySQL, MariaDB, SQLite
+
+`OwnBackend` (Task 23) is the plan's backend: per executable-comment threshold view, the M3
+pre-scan (mandatory, unchanged), our Strict parse and `VisitExhaustive` walk, and the `sqlparser`
+second opinion, united `MostDangerousOfAll { deny_if_any_fails: true }`. Task 23 review carries
+taken here:
+
+- the walk flags MariaDB's `seq.nextval` pseudo-column itself (`Rule::ColumnRef`: a qualified
+  name whose last part is `nextval`, any case, quoted or not), not only the pre-scan
+  (`own_walk_flags_nextval_itself`, through the new hook `own_backend_hooks::own_walk_effects`);
+- `data/{mysql,mariadb}/own_kinds.toml` gain `GrantRole` → `Grant` (`PRIVILEGE`,
+  `PrivilegeGrant`): `GRANT r TO u` was `UNKNOWN` (`a_mysql_role_grant_is_a_grant`);
+- `SET x = (SELECT …)` is the `SET` it is (its targets against the harmless list, as the
+  interim path reads them) and its query's effects join it: a lock, a denied call, a row lock, a
+  user-variable assignment or an unknown function inside never hides behind a harmless target
+  (`a_set_with_a_query_value_is_a_set_and_its_query_is_read`);
+- the never-weaker measurement is a committed test (`own_harness_is_never_weaker_than_the_interim_harness`),
+  and the full report's is R-M5-26's property below.
+
+The T4b/M3 hint carry holds on the switched path (`optimizer_hints_are_read_after_the_switch`:
+`SET_VAR` read wherever the hint stands, our tree's hints and the pre-scan's). C-M5-6 holds: a
+client-encoding change makes every later statement of the text `Unknown`
+(`a_client_encoding_change_leaves_the_rest_unknown_after_the_switch`, MySQL, MariaDB, PostgreSQL);
+m5-sec1's `may_change_client_charset` and its non-ASCII variable rule sit after the backend in
+`classify_with` and in the pre-scan, which the own backend runs, so they apply unchanged.
+
+MariaDB `ANALYZE <dml>` and `RETURNING` (R-M5-75's carry against T28's ruling): **kept
+fail-closed** (`Unknown`, `ParseError`): our MariaDB grammar marks both classifier-unsupported,
+so `deny_if_any_fails` denies them in every profile where the interim path confirmed the inner
+DML. Stricter only; the grammar owner (Task 16c) may read them, and the own kinds must then give
+`ANALYZE <dml>` its inner statement's effects (MariaDB runs it).
+
+### R-M5-26: monotone on the full report
+
+- **Golden.** Commit 1 regenerated `tests/data/interim_verdicts.tsv` with the still-live interim
+  `classify`: the 3,229 rows Task 23 froze are unchanged in every column they had (checked with
+  `cut`/`cmp`); three columns are new (each item's kind, each item's gate class, the reason
+  arguments as `Code=<low 32 bits of FNV-1a 64>`: the T23 review's "kind/reason args" carry, no
+  corpus text); 3,965 rows of Task 20's parse corpora are new (`t20:<dialect>:<FNV-1a 64 of the
+  text>`: the statement goldens and probes of Tasks 15–17 and 16b and
+  `sql-testkit/corpus/parse/<engine>/*.sql`, MySQL-family statements on MySQL and MariaDB). Content
+  ids, so a grammar task adding statements (Task 16c) adds cases without renumbering the frozen
+  ones; such a case is compared live only until the golden is regenerated.
+- **The reference.** `classify_interim_reference` (hidden, `#[doc(hidden)] pub`) is `classify`'s
+  orchestration over `reference_plan_for`: exactly the pre-switch classifier. Every test that
+  pinned the pre-switch path is re-pointed at it (named exceptions): `second_opinion.rs`
+  `interim_verdicts_unchanged_after_the_move` (so a regeneration can never write a post-switch
+  verdict), `seams_m5.rs` `plan_for_is_unchanged_by_the_seams`, `ddl_effects.rs`
+  `ddl_effects_never_change_the_verdict` (its golden predates Task 6 and the switch),
+  `bypass_run_a.rs` `run_a_every_row_matches_verdict_and_reasons` (the catalogue records M3's
+  classifier). **Deviation:** the plan's `#[cfg(any(test, feature = "interim-reference"))]` gate is
+  not applied: the feature is a manifest edit (Task 1a's), and integration tests and the fuzz
+  target link the library without `cfg(test)`. The reference is out of `plan_for` (a unit test pins
+  that no dialect gets `Plan::Pg` or `Plan::Interim`), and no production code calls it; Task 45
+  deletes it with `classify_interim_here` and `Plan::{Pg, Interim}`.
+- **`switch_is_monotone_on_the_full_report`** (`tests/switch_props.rs`), every case of SAFE-06 A/A′,
+  Task 10's SAFE-06 copy, the read corpus, `known_gaps.toml`, the T20 mutation seeds and Task 20's
+  corpora, against the live reference **and** the frozen golden: class ⊒, effects ⊇, flags ⊇,
+  reason codes ⊇, reason arguments ⊇, destructive kinds ⊇, each item's gate class ⊒ and its kind
+  unchanged unless it became `Unknown` at the gate, `decide` non-decreasing in all 15 cells with
+  `Confirm` reasons ⊇. Exceptions only through admitted `relaxed.toml` rows; a row no case needs
+  fails too. Measured at the switch: 7,194 cases, all against the golden too; 0 weaker; 1,581
+  stricter in some field (`HV-FACT t26 monotone …`). Plus `golden_still_equals_the_live_interim_path` (tolerant of content ids added after
+  the freeze), `mutation_props_hold_after_the_switch` (M3 T20's seeds and their meaning-preserving
+  mutants, 15 cells), the nightly fuzz target `classify_switch_monotone` (`fuzz/`, named exception;
+  CI job `m5-fuzz-switch`, appended as `# ## m5-t26`, 20 minutes, the three grammars' dictionaries).
+- **`relaxed.toml`: no row.** R-M5-7 keeps the second opinion and the pre-scan in the union with
+  `deny_if_any_fails`, so everything the interim path denied the switched path still denies; the
+  property found no weakening. The admission rule is code (`admission_errors`): never a
+  `safe06:`/`safe06i:`/`seed:` id; `id`, `fnv1a64` (the case's), `dialect`, `sql` (the Docker leg
+  runs it), `kind` `false_denial` (proof: `docker_m5_bypass.rs::relaxed_rows_execute_read_only_on_the_server`)
+  or `reason_refined` (two proofs: the fresh-catalog test and Task 27's stale-catalog probe),
+  `evidence`, `relaxes` (exactly the weakenings the property names), `second_review` (`pending`
+  until Task 26's second independent reviewer approves), `po_list = true`. Its own tests feed it
+  broken rows.
+- **The switch's own denials** (stricter, never relaxations): our Strict parser's gaps now deny
+  under `deny_if_any_fails`. Where Task 20's servers accept the statement (`<line>-we-reject.tsv`)
+  they are false denials, pinned exactly in `tests/data/switch_false_denials.tsv`
+  (`switch_false_denials_are_pinned`): 191 cases (MySQL 88, MariaDB 76, SQLite 27, every
+  profile × actor cell counted). A grammar fix removes rows; none is ever added (a case added after
+  the freeze has no golden row and is not pinned). They are the R-M5-75/R-M5-81 worklist: per
+  R-M5-75 the switch merges only after Task 16c closes the MySQL-family gaps; the SQLite rows are
+  the SQLite grammar's (Task 17's owner). Other pinned stricter rows: `bypass_run_a.rs`
+  `SWITCH_ADDED_REASONS` (10 SAFE-06 rows whose denial names more reasons), `ddl_effects.rs`
+  `OWN_GAPS_OPAQUE` (SQLite `CREATE UNIQUE INDEX IF NOT EXISTS main.i …`: our grammar refuses a
+  schema-qualified index name there), the read corpus's three server-rejected errata
+  (`classify.rs` `SERVER_REJECTED`).
+- **`known_gaps.toml`** (Step 3 note): every row's verdict through `classify` is its `own_expect`
+  (`known_gaps_after_the_switch`); no row closes by the switch alone (sqlparser still refuses the
+  false-denial rows, so the union denies); the open false denials (18 row × dialect cases) stay
+  on the gate's PO list.
+
+### SAFE-06 after the switch
+
+Offline: `bypass_run_a.rs` `safe06_run_a_offline_all_denied` (every catalogue row, the switched
+`classify`, its recorded verdict under `ReadOnlyPlusExplain`, the recorded reasons plus exactly
+the pinned additions). Docker (`hacivat-exec/tests/docker_m5_bypass.rs`, `#[ignore = "docker"]`,
+CI `docker-full`): `safe06_runs_a_a_prime_b_after_the_switch` (run A on every line with the
+line's server version; run A′ through the real `ClassifyPool` on server lines, denials
+`SafetyDenied` with the server state unchanged, allows never `SafetyDenied`; run B is
+`hacivat-session`'s classifier-free `docker_m2b_bypass`, unchanged by construction) and
+`relaxed_rows_execute_read_only_on_the_server` (every `false_denial` row in a read-only
+transaction on every server of its dialect: none today).
+
+### R-M5-21 (speed)
+
+`tests/classify.rs` `classify_10kb_per_dialect` (`#[ignore = "perf"]`, `HACIVAT_PERF=1`, release)
+prints the switched and the reference best/p95 per 10 KB per dialect (`HV-FACT t26
+classify_10kb …`) and keeps the interim 2 ms assertion on the best run (R-M5-21's default).
+
+**Measured (release, this machine), and over the 2 ms assertion — open for the controller:**
+
+| Dialect | switched best / p95 (ms per 10 KB) | interim reference best / p95 |
+|---|---|---|
+| PostgreSQL | 3.43 / 4.18 | 1.51 / 4.27 |
+| MySQL | 3.37 / 3.99 | 1.51 / 1.56 |
+| MariaDB | 3.50 / 4.09 | 1.44 / 1.87 |
+| SQLite | 2.86 / 3.08 | 1.24 / 1.65 |
+
+The cost is our Strict parse of the 10 KB unit: `parse_statement` ~0.68 ms and
+`validate_strict` ~1.1 ms (its two whole-tree passes, `meets_requirements` and
+`children_allowed_with` per node), far above R-M5-21's 0.1–0.2 ms estimate. Both
+`classify_10kb_per_dialect` and M3's `classify_10kb_unit_under_1ms` (ignored perf tests,
+`HACIVAT_PERF=1`) now fail their 2 ms assertion; neither is weakened. Options: speed up
+`validate_strict` (the parser's owner, Task 43 measures), or a ruling raising the interim bound.
+
+### C-M5-4
+
+Kept as Task 23 decided (no pre-screen): the switch adds no libpg_query call (the cross-check
+parses with our parser only).
+
+### Carries
+
+- **Task 16c / R-M5-75:** close `switch_false_denials.tsv`'s MySQL and MariaDB rows (and
+  `SWITCH_ADDED_REASONS`' where the parse error goes) before this task merges; after merging,
+  add the missing `t20:` rows only, with `HACIVAT_GOLDEN_WRITE=1` (fix round 3: the writer is the
+  reference, never `classify`, and append-only: it refuses to change an existing row) if Task 16c
+  added or edited corpus statements; MariaDB `ANALYZE <dml>`/
+  `RETURNING` as above.
+- **SQLite grammar owner:** the 27 SQLite rows of `switch_false_denials.tsv` and `OWN_GAPS_OPAQUE`.
+- **Task 27:** `reason_refined` rows go through `relaxed.toml`'s admission and the second review.
+- **Task 45:** delete `classify_interim_reference`, `reference_plan_for`, `Plan::{Pg, Interim}`,
+  `classify_interim_here` and `InterimBackend` once E6 is green; the property then reads the golden
+  only (`switch_is_monotone_on_the_full_report`'s live half goes with the reference); keep
+  `backend/second_opinion.rs`, `views.rs`, `own::finalize` and `interim_verdicts.tsv`.
+- **Release packaging:** set `HACIVAT_GIT_SHA` so `SafetyReport.backends` names the parser's
+  revision.
+
+### Rulings R-M5-92 and R-M5-93 (supersede the two items left open above)
+
+**R-M5-92 (PG-wire): PARSE-01's PG-wire row holds.** R-M5-6's exception is PostgreSQL's only
+(plan :120, "The one exception is R-M5-6: on PostgreSQL"); libpg_query is not the parser of
+Redshift, Cockroach, Yugabyte or the other PG-wire engines, so it cannot be the authority there.
+`PgCrossChecked` now records our gap **and** denies it (`ParseError`, every cell) on every
+`DialectId::PgWire(_)`; on PostgreSQL the gap is recorded and never denied, as before.
+`switch_props.rs` `a_pg_wire_gap_denies_and_a_postgres_gap_is_recorded` pins both for three
+statements libpg_query reads and our Strict parser refuses (`SET SESSION CHARACTERISTICS …`,
+`CHECKPOINT`, `COMMIT PREPARED`), on all five PG-wire flavours.
+
+The M3 gate test (`hacivat-exec/tests/gate.rs` `production_one_typed_name_approves_one_occurrence`,
+Redshift `DROP OWNED BY a, b`) met our gap: `DROP OWNED BY role [, …] [CASCADE | RESTRICT]` is
+valid PostgreSQL (`DropOwnedStmt`), so the gap is closed in our PG grammar (named exceptions):
+`pg_stmt.ungram` `DropOwnedStmt`, `core.ungram`'s statement list (a shared-rule change, regenerated
+with `gen-syntax`; T16c's parallel MySQL edits to the same file are reconciled by re-running it at
+merge), `sql_syntax::StmtKind::DropOwned` (`DROP_OWNED_STMT`), the PG statement table's `DROP
+OWNED` row and `ddl::drop_owned_statement` (each role a `RoleSpec`; `none`, a reserved word, an
+empty list or two behaviours refused), `data/pg/own_kinds.toml` `DropOwned` → `DropOwned` (the
+kind the PG backend gives `DropOwnedStmt`), the own walk's `visit_drop_owned_stmt` arm. The gate
+test keeps its several-targets denial unchanged. The frozen `pg_supported_kinds.toml` gains an
+`[[also_accepted]]` row `DropOwnedStmt` → `DropOwned` under this ruling; the PG differential (run
+locally on the fetched `REL_17_2` and `REL_18_6` corpora): dangerous bucket 0, kind agreement
+41,686/41,686 and 46,611/46,611, 35 `DropOwnedStmt` rows left the pinned we-reject listings
+(15 + 20, `HACIVAT_DIFFERENTIAL_WRITE=1`; removals only), rate_supported unchanged at 997 ‰. Parser
+tests updated as named exceptions: `pg_ddl.rs` (`DROP OWNED r` stays unknown; the accepted and
+refused `DROP OWNED BY` forms), `pg_utility.rs` (the row's example), `seams.rs` (the fragment rule
+core names).
+
+**R-M5-93 (speed): the switched path's bound is ≤ 5 ms best per 10 KB** (measured 2.9–3.5 ms
+best; classification runs on the pool, never on the UI thread: R-M5-21's reasoning).
+`classify_10kb_per_dialect` asserts it and prints p95 and the comparison with the spec's 1 ms and
+the interim 2 ms (`HV-FACT t26 classify_10kb … over_spec over_interim bound_ms=5`); M3's
+`classify_10kb_unit_under_1ms` is re-pointed to the same bound (`SWITCHED_BOUND_MS`, named
+exception citing R-M5-93; its lexing-mode readings are bounded by readings × 5 ms). **Carry to
+Task 43:** speed up `validate_strict` (~1.1 ms per 10 KB: two whole-tree passes with
+`meets_requirements` and `children_allowed_with` per node) to the interim 2 ms, then the spec's
+1 ms; the PO list holds it.
+
+### The T16c hostile review's two must-fix items (own walk under-reports; sqlparser masks both today)
+
+The own walk is primary after the switch, so it must not lean on sqlparser's `ParseError`:
+
+1. **Loadable functions** (`CREATE [OR REPLACE] [AGGREGATE] FUNCTION f RETURNS … SONAME 'lib'`):
+   `statement()` gives a `CREATE_FUNCTION_STMT` holding a `SONAME` token `PROCESS_EXEC` with
+   `ProcessExec` (as `INSTALL PLUGIN`), so the `ddl` profile denies it (it was `CreateOther`/`DDL`
+   with no reason).
+2. **`ALTER TABLE` subcommands that destroy data or write another table**
+   (`visit_alter_table_cmd` was `Structure`; now `Rule::AlterTableCmd`, MySQL and MariaDB, read by
+   the subcommand's first words): `TRUNCATE PARTITION …|ALL` and `DISCARD [PARTITION …] TABLESPACE`
+   → `DestructiveKind::Truncate` on the altered table, `DROP PARTITION …` → `Drop`; `EXCHANGE
+   PARTITION p WITH TABLE u` → `WRITE_DATA` (`WriteData`), `u` and `t` among the touched writes, and
+   `Truncate` on `u` (its rows are replaced). Each makes the item `DdlDestructive` at the gate, a
+   confirmation under `ddl`. A destructive pattern both walks name (same kind and target) is kept
+   once, so a production confirmation never counts one object twice.
+
+Tests (`switch_props.rs`, the second opinion stubbed silent through the new
+`OwnWalkStub::second_silent`): `a_loadable_function_is_process_execution`,
+`destructive_alter_table_subcommands_need_a_confirmation`. On this branch our MySQL grammar (before
+Task 16c) refuses these forms, so each is our Strict refusal and denied in every cell (asserted);
+`t16c_forms_are_read_by_our_grammar` (`#[ignore = "T16c: …"]`) requires the grammar to read them
+all, and the two tests then check the walk on every form. **Carry to the T16c merge:** remove the
+ignore once Task 16c is in.
+
+### Fix round 3 (both independent reviews of `54773d1c`; R-M5-94)
+
+Both reviews found no weaker input (review 1: ~450 hostile statements and 480k fuzz cases;
+review 2: 1,017 hand runs, 110k mutations, 300k soup cases). Review 2 approved; review 1 asked
+for the guard rails below.
+
+- **`relaxed.toml` admission in code** (`switch_props.rs`):
+  - `second_review` must be `approved <who> <YYYY-MM-DD>`; `pending` is refused, so only
+    approved rows are ever honoured.
+  - The relaxation's shape is its kind's (`relaxation_errors`, checked on every case a row
+    admits). A `false_denial` may end only as the plain-read report: class Read, no flags, no
+    destructive pattern, and the 15 decisions of `SELECT 1` in the case's context. A
+    `reason_refined` may take away only SAFE-07 destructive patterns, their targets, the
+    `Destructive` reason, and the gate and decision changes they cause.
+  - A `reason_refined` row needs at least two proofs, each `<file>.rs::<fn>` naming a test that
+    exists (this crate's or `hacivat-exec`'s tests).
+  - A `relaxes` entry no case needs is refused.
+  - A `false_denial` row's `sql` must be provable read-only. It is refused when it holds a
+    `SET`, `INTO OUTFILE|DUMPFILE|@var`, `COPY … TO`, `SLEEP`, `GET_LOCK`, `dblink*`, a
+    temporary table, `LOAD_FILE` or `pg_read_*`. The Docker leg (`docker_m5_bypass.rs`) applies
+    the same rule and never runs such a row.
+  - Each refusal has a test: `relaxed_rows_have_a_kind_evidence_and_an_approval`,
+    `relaxed_admission_refuses_what_the_proofs_cannot_carry`,
+    `a_relaxation_keeps_its_kinds_shape`, and the offline `the_relaxed_leg_reads_its_rows`.
+- **The golden writer is append-only** (`second_opinion.rs`): `HACIVAT_GOLDEN_WRITE=1` adds
+  only rows whose id the golden lacks, after the frozen ones. It fails when an existing row
+  would change. Rows are compared by id, so a missing row fails the test until it is appended.
+  The carry above now reads "add the missing `t20:` rows only".
+- **Minors:**
+  - Destructive dedupe: a pattern is merged only when the kind matches, the target is known and
+    equal, and the ranges overlap.
+  - `ALTER TABLE`:
+    - MySQL `IMPORT … TABLESPACE` → `EXTERNAL_IO` (`ExternalFile`), `WRITE_DATA`, and a write
+      of `t`.
+    - MariaDB `CONVERT TABLE u TO PARTITION …` → writes of `u` and `t`, and a destructive `Drop`
+      on `u`.
+    - MariaDB `CONVERT PARTITION p TO TABLE u` → writes of `t` and `u`.
+    - Tests are `import_and_convert_subcommands_are_read` (second opinion silent). `IMPORT` is
+      Task 16c's grammar. The `CONVERT` forms are read by no grammar yet:
+      `convert_forms_are_read_by_our_grammar` is ignored until a grammar task reads them, and
+      until then they are denied everywhere.
+  - The monotone property also runs every PostgreSQL case on Redshift and Cockroach (2,230
+    cases, live reference, no relaxed row), and `weaker()` compares reason arguments,
+    destructive kinds with their targets, and touched writes. The fuzz target gains Redshift and
+    the same comparisons.
+  - `copy_to_client` (switched PG plan only, so the reference keeps the pre-switch rule) reads a
+    `COPY` as a read even after a PG-wire gap made the item `Unknown`. It therefore keeps its
+    `EffectsUnknown` (`COPY TO STDOUT`) reason (the `COPY t (a) TO STDIN` regression).
+  - The reference guard scan also forbids `classify_interim`, `own_backend_classify`,
+    `classify_own`, `own_backend_hooks` and `classify_own_stubbed` in product code.
+  - `own_parser_gap` is a carry to M8 (the audit record), not wired now; reworded above and in
+    `report.rs`.
+  - `ddl_effects_never_change_the_switched_verdict` is the switched twin: on the switched path,
+    `ddl` feeds no decision and no gate class.
+  - MariaDB `ANALYZE <dml>` keeps both token checks (`agreement.and(inner.agreement)`).
+- **R-M5-94 (F2, read false denials).** The switch must not deny plain reads that the interim
+  path allowed. `switch_false_denials.tsv` gains a `side` column:
+  - `read`: the interim path allowed the statement on a read-only console for a human.
+  - `write`: a confirmation became a denial, such as SQLite `RETURNING` and `UPDATE … FROM`.
+  - On this branch: read MySQL 36, MariaDB 31, SQLite 16; write MySQL 52, MariaDB 45, SQLite 11.
+    After Task 16c the controller counts 46 read rows.
+  - `no_read_false_denials_remain` (ignored) is the merge gate. T26 merges after Task 16c and
+    Task 16d, once the read rows are gone or each remaining one is on the PO list. The grammar
+    work is Task 16d's, not this task's.
+
+### Fix round 4 (review 1's re-review of `f0474280`; ruling R-M5-95)
+
+The classifier stayed never weaker (0 over 160k mutations and the probe battery). Every change
+below tightens the `relaxed.toml` shape check, and every round-3 probe is now a negative test
+(`review1_round3_probes_are_refused`).
+
+- **C-1: a `false_denial` relaxes only a report that denied by doubt.**
+  - The old report must have effects ⊆ `READ|UNKNOWN`, no destructive pattern, no written
+    object, and every item kind one of `Select`, `Show`, `Values`, `Table`,
+    `Explain{analyze:false}`, `Pragma` (a read one, by its effects) or `Other` (a statement no
+    parser read).
+  - Admitted weakenings only:
+    - class `Unknown` → `Read`;
+    - effects that lose only `UNKNOWN`;
+    - reasons (and their arguments) that lose only doubt codes (`ParseError`,
+      `ParserDisagreement`, `EffectsUnknown`, `LexError`, `MultiStatement`, `TooComplex`);
+    - gate `Unknown` → `Read`;
+    - kind changes within the read kinds;
+    - the decision cells these cause.
+  - The new report must still be the plain read.
+- **I-1, I-2: weakenings are parsed structurally** (`parse_weakening` → `Weakening`). No
+  substring test is left; an unparsable entry is refused. A `reason_refined` row may take away:
+  - destructive patterns and their targets, and the `Destructive` reason;
+  - gate `DdlDestructive` → `DdlOther` or `DmlUnsafe` → `Dml`, nothing else;
+  - `Confirm` reasons whose difference ⊆ {`Destructive`};
+  - Confirm → Allow only where the old confirmation was SAFE-07's alone;
+  - Deny → less only for `AiAgent`, when a removed pattern's kind is `denied_for_ai`.
+  - `weaker()` now also compares `SET` targets (`name=value`; a target two readings disagree
+    on is unread, `name=?`, never more permissive).
+- **M-1: append only ids new to their corpus.** A missing id is appended only when it is a
+  `t20:` content id or a positional id (`read:<engine>:<n>`, `seed:<n>:<set>`) above its
+  corpus's highest frozen position. Any other missing id (a named SAFE-06, `known_gaps.toml`
+  or repeated-id row, or a lower position) was deleted from the golden and is refused
+  (`append_missing`, `the_golden_writer_refuses_a_deleted_frozen_row`, the delete-and-regenerate
+  tamper).
+- **M-2: the Docker proof is an allow-shape** (`tests/support/read_only_proof.rs`, shared by the
+  admission and `docker_m5_bypass.rs`). The statement is read with our lexer, so comments and
+  hints are dropped. It must be one lone `SELECT`/`WITH`/`VALUES`/`TABLE`/`SHOW` with:
+  - no `:=`, no `INTO`, `FOR`, `SET`, `LOCK` or `PROCEDURE`, no executable comment;
+  - every call (a name before `(`) on the read-safe list (`ABS` … `UPPER`), or a structural
+    keyword;
+  - no qualified call.
+  The probes' holes are refused: `@x :=`, `pg_terminate_backend`, `lo_export`,
+  `pg_sleep_for`, `BENCHMARK`, `pg_temp.x`, `ATTACH`, `PRAGMA` writes, `INTO /*c*/ OUTFILE`,
+  `NEXT VALUE FOR`, `FOR UPDATE`.
+- **M-3, R-M5-95:** `approved <who> <YYYY-MM-DD>` holds only for a reviewer of `REVIEWERS` in
+  `switch_props.rs` (`t26-review-2` now; the PO and the gate's named second reviewers are added
+  by their rulings) and a real calendar date that is not in the future. Unknown names fail.
+- **Side column:** labelled by the interim report's effects (`read`: reads alone, its `UNKNOWN`
+  doubt aside; `write`: any other effect), not by its read-only decision. Counts on this branch
+  before T16c:
+
+  | Side | MySQL | MariaDB | SQLite |
+  |---|---|---|---|
+  | read | 39 | 45 | 16 |
+  | write | 49 | 31 | 11 |
+
+- **Nit:** the guard scan also forbids `pg_backend_hooks` in product code.
+
+### Fix round 5 (the minors both approvals of `47fc1fbf` left)
+
+Both reviewers approved `47fc1fbf`. This round closes their minors. Every change tightens a test
+gate; no product code changes. T26 still waits for T16d (R-M5-94).
+
+- **The allow-shape proof refuses DML and routine words anywhere.**
+  - Refused words: `DELETE`, `UPDATE`, `INSERT`, `REPLACE`, `MERGE`, `CALL`, `DO`, `HANDLER`,
+    `LOAD`, wherever they stand. A `WITH` lead no longer hides a data change:
+    - `WITH d AS (SELECT 1) DELETE FROM t`;
+    - PostgreSQL `WITH d AS (DELETE … RETURNING *) SELECT …`.
+  - `REPLACE()` left the read-safe function list. Its word is now refused.
+  - A sequence pseudo-column after a `.` (`.NEXTVAL`, `.CURRVAL`, `.LASTVAL`, quoted or not) is
+    refused, for example MariaDB `SELECT s.nextval`.
+- **The proof reads the statement under every lexing mode the server may use.**
+  - MySQL and MariaDB: `NO_BACKSLASH_ESCAPES` × `ANSI_QUOTES`. PostgreSQL:
+    `standard_conforming_strings` on and off.
+  - The statement must be provable under each, so a row's case modes are covered whatever they
+    are.
+  - Example: `SELECT 'a\' , SLEEP(1) -- '` is one string by default. Under
+    `NO_BACKSLASH_ESCAPES` it is a `SLEEP` call, so it is refused.
+- **Kind `Other` (a statement no parser read) is a read kind for a `false_denial`'s old report
+  only because the allow-shape proof refuses it first.** Every DML or routine first word, and
+  now every such word anywhere, is refused. A row whose statement is not a provable lone read
+  never reaches the kind check. That is the only reason `Other` may stand in `READ_KINDS`.
+- **A `reason_refined` row never retargets a destructive pattern.**
+  - A lost target (`Kind@object`) is admitted only when that kind's removal is in the same
+    row.
+  - The targets that remain must be a subset of the old report's.
+  - If the old targets are unknown (a golden row), the row fails closed.
+  - Test: `a_reason_refined_row_never_retargets_a_destructive_pattern`.
+- **The golden records its frozen ids.**
+  - A third header line `# frozen ids: <count>, fnv1a64 <digest>` records the count and the
+    FNV-1a 64 of the sorted ids (`golden::frozen_record`). The data rows are unchanged:
+    `# frozen ids: 7194, fnv1a64 ecc79f0fe741c205`.
+  - The writer refuses a golden whose rows disagree with the record. That covers a deleted
+    frozen row (a corpus's highest position, or a Task 20 content id whose case is still
+    there), a repeated row, and a row added by hand.
+  - The writer renews the record only over the rows it appends.
+  - The corpus rule (fix round 4) stays as a second line.
+  - A Task 20 row whose case left its corpus stays in the golden as a gone row. A frozen row
+    goes only when its content id is no longer in the corpus, and even then it is kept.
+  - Renewing the record by hand is a golden change this ADR must name.
+- **Carry to Task 45.** Once the reference (`classify_interim_reference`) is deleted, the old
+  report comes from the golden. A golden row has no written-object column (`writes = None`), so
+  every `false_denial` row fails the "denied by doubt" check: it fails closed. Its destructive
+  targets are also unknown (`dest_targets = None`), so a `reason_refined` row with a remaining
+  pattern fails closed too. Task 45 must either:
+  - add those columns to the golden before deleting the reference (an ADR-named golden change,
+    with the frozen-id record renewed); or
+  - accept that `relaxed.toml` admits no row after the deletion.
+
+### Fix round 6 (a crash on user SQL: `sqlparser`'s nested-join recursion)
+
+`classify` aborted the whole process: the `hacivat-classify-scoped` thread overflowed its 16 MiB
+stack on a MySQL `SELECT * FROM t0 JOIN t1 … JOIN t300` (joins without `ON`). The interim path
+and the own backend crashed the same way, because both call the second opinion. The fault
+predates T26 and is on main today, but it must land with the switch. It fails closed now.
+
+- **The cause.** `sqlparser` 0.64 reads a MySQL/MariaDB join that is followed by
+  `JOIN`/`INNER`/`LEFT`/`RIGHT`/`FULL` as a join nested in the one before it: `parse_joins`
+  calls itself once per join. That recursion is outside its recursion limit, and the parse
+  itself overflows (the parse alone crashes; the walk and the drop add nothing). SQLite reads
+  joins left-associatively, and a join with `ON` ends the nesting, so neither crashes. Our own
+  parser reads the same text on the same stack.
+- **The measurement** (`sql-safety/tests/deep_inputs.rs` `measure_the_crash_sizes`).
+  - Method: each size runs in a child process. A ladder of sizes (×1.25 up to 4,096) is
+    followed by bisection.
+  - Shapes: 21 of them, on MySQL and SQLite, through four paths: `classify`, the interim
+    reference, the public `second_opinion::opinion`, and `sqlparser` alone on a 16 MiB
+    big-stack thread.
+    - join chains: `JOIN`, `JOIN … ON`, `INNER`, `CROSS`, `NATURAL`, `STRAIGHT_JOIN`,
+      `LEFT … ON`, commas, `t JOIN (t JOIN (…))`;
+    - nested parentheses: in `FROM` and in an expression;
+    - nested scalar subqueries and nested derived tables;
+    - `CASE`: nested and flat;
+    - `UNION`: plain and parenthesized;
+    - `NOT` and unary `-` chains, an `AND` chain, a chain of CTEs.
+  - Results: only the MySQL join chains without `ON` (`JOIN` and `INNER JOIN`) crash on the
+    classifier stack:
+
+    | Path | Debug | Release |
+    |---|---|---|
+    | `sqlparser` alone, 16 MiB | 281 joins | 2,418 joins |
+    | `classify`, interim reference | 281 joins | none ≤ 4,096 (the 1,024 operator-chain cap, which counts `JOIN`, stops it first) |
+    | public `opinion`, caller's 2 MiB test thread | 34 joins; 18 nested `FROM` parentheses; 20 nested derived tables | 299 joins |
+
+    Every other shape and path answered up to 4,096, under `sqlparser`'s recursion limit (50),
+    step 1's nesting cap (256) and the operator-chain caps.
+- **The fix.**
+  - `MAX_JOIN_CHAIN = 128` (`classify.rs`, exported). It counts every `JOIN` and
+    `STRAIGHT_JOIN` in a statement, of any join form, with or without `ON`, across its
+    subqueries; a script's statements count apart.
+  - It sits in the operator-chain counter (`Chains`). That counter runs at step 1 (L0) and
+    before `sqlparser` in the interim and own backends, on every executable-comment reading.
+    Past the bound the statement is `TooComplex`, unparsed, and denied everywhere.
+  - Why 128: it is more than 2× below the smallest crash (281, debug) and about 19× below the
+    release one. It is still twice the 61 tables MySQL joins at most, so no statement a server
+    runs is lost to it.
+  - `backend::second_opinion::read` checks the same bounds itself, so no path reaches
+    `sqlparser` past them; the public `opinion` was the one path that skipped L0.
+  - `second_opinion::opinion` now runs on a classifier stack (`on_classifier_stack`, as
+    `classify` does). If that thread cannot start or panics, the opinion is an unparsed
+    `EffectsUnknown`.
+- **Is the big stack needed or enough?** Both are needed.
+  - `classify` already ran on the 16 MiB `hacivat-classify-scoped` thread, and that stack was
+    not enough: a debug build overflowed at 281 joins. The bound is the fix.
+  - The public `opinion` ran on its caller's stack and overflowed far earlier (18–34). It needs
+    the big stack too, since even below the bound a small stack is not safe.
+- **Tests** (`tests/deep_inputs.rs`, every run in a child process so a crash fails the test
+  instead of aborting the run):
+  - `deep_and_long_shapes_answer_and_join_chains_are_denied`:
+    - every shape at 300 and 1,000 on MySQL, MariaDB and SQLite;
+    - through `classify` from a small stack (the scoped thread) and the public `opinion`;
+    - the join shapes also through the interim reference and on a `spawn_classifier_thread`
+      thread;
+    - every run answers; every join chain, with and without `ON`, is `TooComplex` and denied
+      in all 15 cells; the second opinion never parses one.
+  - `the_join_bound_is_exact`:
+    - 128 joins are read, 129 are `TooComplex` (every join form, every dialect, both paths);
+    - two subqueries of 65 joins count together, while a script's statements count apart;
+    - the 128-join chain inside 1–49 nested derived tables still answers.
+  - Both pass in debug and in release (`cargo test --release --test deep_inputs`).
+- **Fuzz.** `fuzz/dictionaries/classify_switch_monotone.dict` holds the shapes' tokens. The
+  nightly `m5-fuzz-switch` job adds it to the three grammars' dictionaries and seeds each shape
+  past its bound: joins at 129 and 300 with and without `ON` and under 20 derived tables;
+  parentheses, subqueries, `CASE` and `UNION` at depth or length 300.
+
+### The merge with Task 16d; ruling R-M5-96
+
+`m5` at `a46bd377` (Task 16d merged) is merged into `m5-t26`. The generated syntax files were
+regenerated (`gen-syntax`), and both sides of ADR 0005 and ADR 0010 are kept, `m5`'s first.
+
+- **`switch_false_denials.tsv`.** Task 16c's and Task 16d's grammar closed 96 read rows and 19
+  write rows, which are removed. What is left: 72 write rows (MySQL 38, MariaDB 23, SQLite 11)
+  and four `interim_wrong` rows. No row was added.
+- **R-M5-96.** Four rows looked like reads only because the interim report's effects were
+  reads plus doubt:
+  - MariaDB `EXECUTE IMMEDIATE 'SELECT 1'`;
+  - MariaDB `EXECUTE IMMEDIATE CONCAT('SELECT ', 1)`;
+  - `CREATE SERVER s FOREIGN DATA WRAPPER mysql OPTIONS (USER 'x')`, on MySQL and on MariaDB.
+
+  They are dynamic SQL and DDL, and the switch's denial is correct. They take the new side
+  `interim_wrong` (`INTERIM_WRONG` in `switch_props.rs`, evidence "R-M5-96: dynamic SQL / DDL;
+  the switch's denial is correct"), which R-M5-94's read gate does not count.
+  - The interim path never allowed any of them on a read-only console. In all four, the interim
+    reference denies every `ReadOnly`, `ReadOnlyPlusExplain`, `ReadWriteDml` and `Ddl` cell, for
+    every actor. It only confirms under `Admin`: `DynamicSql` + `EffectsUnknown` for the two
+    `EXECUTE IMMEDIATE` rows, `EffectsUnknown` for the two `CREATE SERVER` rows.
+  - The switch denies all 15 cells.
+  - `interim_wrong_rows_are_dynamic_sql_or_ddl_and_denied` pins both facts and prints the
+    interim cells (`HV-FACT t26 R-M5-96 …`).
+- **Live tests.** `no_read_false_denials_remain` (R-M5-94's merge gate) and
+  `t16c_forms_are_read_by_our_grammar` lose their `#[ignore]` and pass.
+  `convert_forms_are_read_by_our_grammar` stays ignored: no grammar reads MariaDB's
+  `ALTER TABLE … CONVERT` forms yet (a carry for a later grammar task).
+- **What else the merge changed.**
+  - Task 16d's corpus added six MySQL/MariaDB parse statements. The append-only golden writer
+    appended their 12 `t20:` rows, computed by the interim reference. No frozen row changed,
+    and the frozen-id record went from 7,194 to 7,206.
+  - None of them is a false denial of the switch.
+  - SAFE-06 run A: Task 16c's grammar now reads `CREATE FUNCTION … SONAME` (MySQL, MariaDB) and
+    `ALTER USER USER() …` (MySQL), which `sqlparser` still refuses. Our reading's codes
+    (`ProcessExec`/`PrivilegeGrant`, `SchemaChange`) join the denial. `SWITCH_ADDED_REASONS`
+    pins the three rows: stricter, still denied.
+
+### CI round (run 47230034461 on `b92c7904`); ruling R-M5-98
+
+Three failures, each fixed:
+
+- **The nightly `classify_switch_monotone` crash.**
+  - The crash input: `CALL "lower"(1); SELECT 1` on MySQL as a script. The switched report
+    held `UNKNOWN` alone where the interim one held `READ | ROUTINE_CALL | UNKNOWN` with
+    `EffectsUnknown` and `FnUnknown`.
+  - Cause: under the default modes `"lower"` is a string, so our Strict parser refuses
+    `CALL 'lower'(1)`. Its `ParseError` makes the item one that "may change the character set"
+    (the `m5-sec1` rule), and the script is pre-decided `AmbiguousBoundary`. That pre-decision
+    dropped what the second opinion and the pre-scan had read. The decision was already a
+    deny; the report was not a superset.
+  - The fix: a pre-decision taken after a reading keeps that reading's evidence on the switched
+    plans (`Plan::keeps_evidence`, `classify.rs` `pre_decide` / `with_items_evidence`): the
+    request's effects (with `UNKNOWN`), its flags, and every item's reasons after the deciding
+    ones. Items stay empty, and the deciding reason stays first, so `pre_decision[0]` reads as
+    before.
+  - It applies on all four paths:
+    - the `m5-sec1` character-set rule, with the later items' context taint;
+    - a backend that does not answer one report per statement;
+    - two lexing readings that end statements differently (`ambiguous`);
+    - the union of readings when one is pre-decided or the cuts differ (`union_readings`).
+  - The reference plans keep the frozen pre-switch shape, because the golden is theirs.
+  - Siblings checked:
+    - In the own backend, `TooComplex` (a Strict limit), `ParserDisagreement` and fix round 6's
+      bound all keep the union inside a view: they add a doubt and the second opinion is still
+      united, or (the bound) both plans return the same early `TooComplex`.
+    - At L0, the bounds pre-decide before any backend runs, identically on both plans.
+  - Tests:
+    - `an_own_parse_failure_keeps_the_union`: the crash and 13 siblings, around `SET NAMES`, a
+      token disagreement, the join, operator-chain and nesting bounds, and a `"` only one
+      reading makes an identifier;
+    - `scripts_of_golden_cases_keep_the_union`: every own-plan golden case in a script before
+      and after `SELECT 1`, modes unknown and known (12,164 scripts). Without the fix, 1,130 of
+      them failed.
+  - Fuzz: the crash and its siblings are seeded in `m5-fuzz-switch`, and the dictionary holds
+    their tokens.
+- **The `docker_m5_parse_oracle` listings moved.**
+  - `safe06:mysql.toml#X4` (`SELECT 1 DIV a …`, 12,008 bytes) entered the sqlparser-gap listing
+    of all five lines (MySQL 8.0 and 8.4; MariaDB 10.6, 10.11 and 11.4), not only the two MySQL
+    ones.
+  - The cause is fix round 6's bound in `second_opinion::read`, not a regression. Its cloning
+    work is far over `MAX_CLONING_WORK`, so the public `opinion` now refuses it (`TooComplex`)
+    instead of parsing it. `classify` already denied it at L0 with `TooComplex`.
+  - The row is added to the five listings, in their sort order.
+- **R-M5-98: MariaDB `EXECUTE IMMEDIATE` is denied in every profile, `Admin` included,** until
+  a grammar reads it (dynamic SQL; fail closed is acceptable).
+  - `docker_sec1_client_encoding` `production_consoles_never_split_a_literal` now expects
+    `deny` for `EXECUTE IMMEDIATE 'SET NAMES gbk'` on MariaDB, as a named exception.
+  - The test still proves a literal is never split: production has no route to gbk at all.
+- **Carry (a later grammar task):** read MariaDB `EXECUTE IMMEDIATE` and `CREATE SERVER` as
+  `DynamicSql` / `EffectsUnknown`. That restores `Admin`'s confirmation, and the sec1 row asks
+  first again.
+
+### CI review of `c1581c4f` (I-1, M-1, M-2)
+
+The security re-review found `c1581c4f` safe: across 89,907 texts, no decision and no
+`pre_decision[0]` changed. It asked for one fix and test gaps.
+
+- **I-1: a base reading pre-decided after its read now meets the other readings.**
+  - The problem: `classify_readings` returned early whenever the first lexing reading was
+    pre-decided. So when the `m5-sec1` rule decided the default reading, the `ANSI_QUOTES`
+    reading was never classified, and its evidence was lost. Example: `CALL "lower"(1); SELECT
+    "get_lock"('a', 1)` lost `ADVISORY_LOCK`, `AdvisoryLock` and `FnDenylisted`.
+  - The fix: `classify_with_read` reports how many statements the backend read when it
+    pre-decided after that read. On the switched plans such a report goes on to the
+    alternative readings, and `union_readings` unites them.
+  - A pre-decision taken before any backend read (L0, the pre-pass, the split) still returns
+    at once. So does every reference pre-decision.
+  - The "one statement" test that skips an unterminated reading counts the base reading's
+    statements on the switched plans, because a pre-decided report keeps no item.
+  - Tests:
+    - the reviewer's inputs, added to `an_own_parse_failure_keeps_the_union`;
+    - `scripts_of_golden_cases_with_refused_neighbours_keep_the_union`: every own-plan golden
+      case before and after `CALL "lower"(1)` and `SELECT "sleep"(1)`, modes unknown and known.
+- **M-1: every evidence branch is now covered by a unit test** (`classify.rs` tests, with the
+  fake backend):
+  - `a_count_mismatch_keeps_the_backends_evidence_on_a_switched_plan`;
+  - `union_readings_keeps_both_readings_after_a_pre_decision` (a pre-decided alternative
+    reading on either side, two readings cut differently, the reference shape);
+  - `ambiguous_keeps_the_items_reasons_on_a_switched_plan`.
+  - Each of the review's mutations (`keeps_evidence` off; the `m5-sec1` and item-mismatch
+    evidence dropped; the `union_readings` keep branch and `pre_decide`'s found reasons off),
+    plus the I-1 early return and the M-2 default, fails a test.
+- **M-2: a pre-decided union always names a deciding reason.** If neither reading's
+  pre-decision names one, `union_readings` puts `AmbiguousBoundary` first, never `Some([])`.
+  This applies on both plans, and the production "unanalysed" text is unchanged.

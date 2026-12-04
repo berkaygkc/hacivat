@@ -15,11 +15,13 @@
 //! - **`known_gaps.toml`** (every dialect a row names, its `sql_mode` when given).
 //! - **The M3 Task 20 mutation seeds** (`sql-testkit/corpus/fuzz/classifier_seeds.toml`, each
 //!   seed's tag context).
+//! - ## m5-t26: **Task 20's parse corpora** ([`t20_cases`]), added by Task 26 before the switch.
 //!
 //! A row: `id`, the FNV-1a 64 of the text classified, the request class, the request's effect
 //! bits, its risk flag bits, its reason codes (every item's and the pre-decision's, sorted and
-//! unique), its destructive kinds (sorted and unique), then `policy::decide` in all 15
-//! `Profile` × `Actor` cells (`A`; `C:` and the Confirm reason codes; `D`). No corpus text.
+//! unique), its destructive kinds (sorted and unique), (Task 26) each item's kind and gate
+//! class and the hashed reason arguments, then `policy::decide` in all 15 `Profile` × `Actor`
+//! cells (`A`; `C:` and the Confirm reason codes; `D`). No corpus text.
 
 #![allow(dead_code)]
 
@@ -33,6 +35,32 @@ use sql_safety::{Actor, ClassifyCtx, Expect, Profile, SafetyReport, Verdict, dec
 
 /// The golden file, relative to the crate.
 pub const GOLDEN: &str = "tests/data/interim_verdicts.tsv";
+
+/// ## m5-t26 (fix round 5): the golden's third header line, after [`render`]'s two: how many ids
+/// the golden froze and the FNV-1a 64 of them (sorted, each ended by `\n`). The append-only
+/// writer (`second_opinion.rs`) refuses a golden whose rows disagree with it, so a frozen row
+/// deleted by hand is never regenerated.
+pub const FROZEN_PREFIX: &str = "# frozen ids: ";
+
+/// The frozen-id record of `ids`.
+pub fn frozen_record<'a>(ids: impl IntoIterator<Item = &'a str>) -> String {
+    let ids: BTreeSet<&str> = ids.into_iter().collect();
+    let mut joined = String::new();
+    for id in &ids {
+        joined.push_str(id);
+        joined.push('\n');
+    }
+    format!(
+        "{FROZEN_PREFIX}{}, fnv1a64 {:016x}",
+        ids.len(),
+        fnv1a(&joined)
+    )
+}
+
+/// A golden text's row lines: the `#` header lines and the column header skipped.
+pub fn data_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter(|l| !l.starts_with('#')).skip(1)
+}
 
 /// One case: an id unique over every corpus, the text and its context.
 pub struct Case {
@@ -334,6 +362,144 @@ fn seeds() -> Vec<Case> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// ## m5-t26: Task 20's parse corpora
+
+/// The golden header keys a statement golden starts with (Task 20's `GOLDEN_HEADERS`).
+const GOLDEN_HEADERS: [&str; 4] = ["-- construct:", "-- kind:", "-- dialect:", "-- version:"];
+
+fn sql_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn sorted_dir(p: &std::path::Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(p)
+        .unwrap_or_else(|e| panic!("{p:?}: {e}"))
+        .map(|e| e.unwrap().path())
+        .collect();
+    v.sort();
+    v
+}
+
+/// Every statement golden of `sql-parser/tests/golden/<engine>/<part>/*.txt`: the text between
+/// the leading header lines and `----` (Task 20's `goldens`).
+fn parser_goldens(engine: &str) -> Vec<String> {
+    let root = sql_root().join("sql-parser/tests/golden").join(engine);
+    let mut out = Vec::new();
+    for part in sorted_dir(&root).into_iter().filter(|p| p.is_dir()) {
+        for f in sorted_dir(&part) {
+            if f.extension().is_none_or(|x| x != "txt") {
+                continue;
+            }
+            let text = read(f.clone()).replace("\r\n", "\n");
+            let head = text
+                .split_once("\n----\n")
+                .unwrap_or_else(|| panic!("{f:?}: no `----`"))
+                .0;
+            out.push(
+                head.lines()
+                    .skip_while(|l| GOLDEN_HEADERS.iter().any(|h| l.starts_with(h)))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+        }
+    }
+    out
+}
+
+/// The statements of a probe file: the last of `columns` tab-separated columns (`\n` is a line
+/// break; Task 20's `probes` and `probes4`).
+fn parser_probes(rel: &str, columns: usize) -> Vec<String> {
+    read(sql_root().join(rel))
+        .replace("\r\n", "\n")
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let cols: Vec<&str> = l.splitn(columns, '\t').collect();
+            assert_eq!(cols.len(), columns, "{rel}: {l}");
+            cols[columns - 1].replace("\\n", "\n")
+        })
+        .collect()
+}
+
+/// Task 20's own statements: every `*.sql` of `sql-testkit/corpus/parse/<engine>/`, read as the
+/// read corpus is (Task 20's `own`).
+fn parse_corpus_files(engine: &str) -> Vec<String> {
+    let dir = testkit(&format!("corpus/parse/{engine}"));
+    let mut out = Vec::new();
+    for f in sorted_dir(&dir) {
+        if f.extension().is_none_or(|x| x != "sql") {
+            continue;
+        }
+        let text = read(f).replace("\r\n", "\n");
+        let mut cur = String::new();
+        for line in text.lines() {
+            if cur.is_empty() && (line.starts_with("--") || line.trim().is_empty()) {
+                continue;
+            }
+            if !cur.is_empty() {
+                cur.push('\n');
+            }
+            cur.push_str(line);
+            if let Some(stmt) = cur.strip_suffix(';') {
+                out.push(stmt.to_string());
+                cur.clear();
+            }
+        }
+    }
+    out
+}
+
+/// Task 20's parse corpora (R-M5-26: the switch is monotone on them too): the statement goldens
+/// and probes of Tasks 15–17 and 16b and Task 20's own statements. The read corpus, SAFE-06 and
+/// `known_gaps.toml`, which Task 20 also sends, are cases of their own above. A MySQL-family
+/// statement is a case on MySQL and on MariaDB (Task 20 runs it on every line of the family),
+/// in the default context (no version, the modes unknown), as the read corpus is.
+///
+/// The ids are the text's FNV-1a 64 (`t20:<dialect>:<hash>`), not positions: a grammar task
+/// that adds statements to these files (Task 16c) adds cases without moving the frozen ones; a
+/// case the golden has no row for is compared live only. Equal texts are one case per dialect.
+pub fn t20_cases() -> Vec<Case> {
+    let mut mysql_family = parser_goldens("mysql");
+    for f in ["probes.txt", "stmt_probes.txt"] {
+        mysql_family.extend(parser_probes(
+            &format!("sql-parser/tests/golden/mysql/{f}"),
+            3,
+        ));
+    }
+    mysql_family.extend(parser_probes(
+        "sql-parser/tests/golden/mysql/t16b_probes.txt",
+        4,
+    ));
+    mysql_family.extend(parse_corpus_files("mysql"));
+    mysql_family.extend(parse_corpus_files("mariadb"));
+    let mut sqlite = parser_goldens("sqlite");
+    sqlite.extend(parser_probes(
+        "sql-parser/tests/golden/sqlite/probes.txt",
+        3,
+    ));
+    sqlite.extend(parse_corpus_files("sqlite"));
+    let mut out = Vec::new();
+    for (name, d, texts) in [
+        ("mysql", DialectId::MySql, &mysql_family),
+        ("mariadb", DialectId::MariaDb, &mysql_family),
+        ("sqlite", DialectId::Sqlite, &sqlite),
+    ] {
+        let mut seen = std::collections::HashSet::new();
+        for sql in texts {
+            let id = format!("t20:{name}:{:016x}", fnv1a(sql));
+            if seen.insert(id.clone()) {
+                out.push(Case {
+                    id,
+                    ctx: plain(d),
+                    sql: sql.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
 // The rows
 
 /// Every case of every corpus, in file order; ids are unique.
@@ -343,6 +509,8 @@ pub fn cases() -> Vec<Case> {
     all.extend(read_corpus());
     all.extend(known_gaps());
     all.extend(seeds());
+    // ## m5-t26: Task 20's parse corpora (content ids: never renumbered).
+    all.extend(t20_cases());
     // A repeated id (a catalogue row with several statements) gets its position.
     let mut seen = std::collections::HashMap::<String, usize>::new();
     for c in &mut all {
@@ -409,6 +577,40 @@ pub fn destructive_kinds(r: &SafetyReport) -> BTreeSet<String> {
         .collect()
 }
 
+// ## m5-t26 (the T23 review's carry): the golden also holds each item's kind and gate class,
+// and every reason argument (hashed: no corpus text), so the switch property compares them too.
+
+/// Each item's statement kind, in item order (none for a pre-decided report).
+pub fn item_kinds(r: &SafetyReport) -> Vec<String> {
+    r.items
+        .iter()
+        .map(|i| format!("{:?}", i.kind).replace(' ', ""))
+        .collect()
+}
+
+/// Each item's `gate_class`, in item order.
+pub fn item_gates(r: &SafetyReport) -> Vec<String> {
+    r.items
+        .iter()
+        .map(|i| format!("{:?}", sql_safety::gate_class(i)))
+        .collect()
+}
+
+/// Every reason that carries an argument (items and pre-decision) as `Code=<hash>`, the hash the
+/// low 32 bits of the argument's FNV-1a 64 (no corpus text), sorted and unique.
+pub fn reason_args(r: &SafetyReport) -> BTreeSet<String> {
+    r.items
+        .iter()
+        .flat_map(|i| i.reasons.iter())
+        .chain(r.pre_decision.iter().flatten())
+        .filter_map(|x| {
+            x.arg
+                .as_deref()
+                .map(|a| format!("{:?}={:08x}", x.code, fnv1a(a) & 0xffff_ffff))
+        })
+        .collect()
+}
+
 /// One golden row for `case` classified as `r` (no trailing newline).
 pub fn row(case: &Case, r: &SafetyReport) -> String {
     let join = |s: BTreeSet<String>| {
@@ -416,6 +618,13 @@ pub fn row(case: &Case, r: &SafetyReport) -> String {
             "-".to_string()
         } else {
             s.into_iter().collect::<Vec<_>>().join(",")
+        }
+    };
+    let list = |v: Vec<String>| {
+        if v.is_empty() {
+            "-".to_string()
+        } else {
+            v.join(";")
         }
     };
     let mut cols = vec![
@@ -426,6 +635,9 @@ pub fn row(case: &Case, r: &SafetyReport) -> String {
         format!("{:04x}", r.flags.bits()),
         join(reason_codes(r)),
         join(destructive_kinds(r)),
+        list(item_kinds(r)),
+        list(item_gates(r)),
+        join(reason_args(r)),
     ];
     for p in PROFILES {
         for a in ACTORS {
@@ -445,6 +657,9 @@ pub fn header() -> String {
         "flags",
         "reasons",
         "destructive",
+        "kinds",
+        "gates",
+        "args",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -461,8 +676,10 @@ pub fn header() -> String {
 pub fn render(classify: impl Fn(&str, &ClassifyCtx) -> SafetyReport) -> String {
     let mut out = String::new();
     out.push_str(
-        "# M5 Task 23 (R-M5-26): the interim verdicts, frozen before the sqlparser code move. \
-         Regenerate only with HACIVAT_GOLDEN_WRITE=1 and a reason in ADR 0005.\n",
+        "# M5 Task 23 (R-M5-26): the interim verdicts, frozen before the sqlparser code move; \
+         Task 26 added the kinds, gates and args columns and Task 20's corpora (t20:), computed \
+         by the interim path before the switch. Regenerate only with HACIVAT_GOLDEN_WRITE=1 and \
+         a reason in ADR 0005.\n",
     );
     out.push_str(&header());
     out.push('\n');

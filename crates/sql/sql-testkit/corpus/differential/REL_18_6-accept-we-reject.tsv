@@ -757,20 +757,14 @@ dependency.sql	1358..1385	a69ce83e6526f23b	DropRoleStmt	unsupported
 dependency.sql	1407..1436	d25c2a3b4fdb3799	CreateRoleStmt	unsupported
 dependency.sql	1438..1467	d25c293b4fdb35e6	CreateRoleStmt	unsupported
 dependency.sql	1469..1498	d25c283b4fdb3433	CreateRoleStmt	unsupported
-dependency.sql	1566..1597	7b7c0c13a61e5770	DropOwnedStmt	unsupported
-dependency.sql	1599..1649	41c7992a5c0447ce	DropOwnedStmt	unsupported
 dependency.sql	1651..1707	e46d97729967ff13	ReassignOwnedStmt	unsupported
 dependency.sql	1709..1765	2de4b936541e4d09	ReassignOwnedStmt	unsupported
-dependency.sql	1790..1821	7b7c0d13a61e5923	DropOwnedStmt	unsupported
-dependency.sql	2110..2141	7b7c0c13a61e5770	DropOwnedStmt	unsupported
 dependency.sql	2457..2569	aff6f7a335cbbb13	AlterDefaultPrivilegesStmt	unsupported
 dependency.sql	2697..2748	781d70b5542e9c84	CreateRangeStmt	unsupported
 dependency.sql	3196..3252	2de4b736541e49a3	ReassignOwnedStmt	unsupported
 dependency.sql	3409..3436	a69cea3e6526f5a1	DropRoleStmt	unsupported
-dependency.sql	3438..3469	7b7c0c13a61e5770	DropOwnedStmt	unsupported
 dependency.sql	3471..3498	a69cea3e6526f5a1	DropRoleStmt	unsupported
 dependency.sql	3501..3528	a69ce73e6526f088	DropRoleStmt	unsupported
-dependency.sql	3530..3580	b14cbcc9ac361d06	DropOwnedStmt	unsupported
 dependency.sql	3582..3609	a69ce73e6526f088	DropRoleStmt	unsupported
 dependency.sql	3611..3638	a69ce93e6526f3ee	DropRoleStmt	unsupported
 domain.sql	428..505	c1885ec628313788	CreateDomainStmt	supported
@@ -959,7 +953,6 @@ event_trigger.sql	5697..5723	a3b4690b465c6263	DropRoleStmt	unsupported
 event_trigger.sql	6811..6901	00be185588fd5f8d	DefineStmt	unsupported
 event_trigger.sql	8015..8092	8dc555feb9cc76b8	CreateEventTrigStmt	unsupported
 event_trigger.sql	8833..9053	6d291dbfed1600e3	CreateEventTrigStmt	unsupported
-event_trigger.sql	9553..9583	bb2a789c6f099bd5	DropOwnedStmt	unsupported
 event_trigger.sql	9646..9672	f778d43167f02423	DropRoleStmt	unsupported
 event_trigger.sql	10352..10474	bc82ac40817218db	CreateEventTrigStmt	unsupported
 event_trigger.sql	10814..10933	ca8c926d9f8b75a5	CreateEventTrigStmt	unsupported
@@ -1192,8 +1185,6 @@ foreign_data.sql	32244..32309	0fa33cf9c3ed6f77	ImportForeignSchemaStmt	unsupport
 foreign_data.sql	32319..32382	daa57fc6582f2c0a	ImportForeignSchemaStmt	unsupported
 foreign_data.sql	32393..32505	8c4c5c724c382a03	ImportForeignSchemaStmt	unsupported
 foreign_data.sql	32751..32808	c49f8df2cf6237e2	ReassignOwnedStmt	unsupported
-foreign_data.sql	32810..32842	3fea473098789591	DropOwnedStmt	unsupported
-foreign_data.sql	32844..32884	4797b2f2c3524373	DropOwnedStmt	unsupported
 foreign_data.sql	33007..33142	17b852a8a4f33dc0	CreateForeignTableStmt	unsupported
 foreign_data.sql	33242..33392	40819308c36318ea	CreateForeignTableStmt	unsupported
 foreign_data.sql	33527..33667	8654c9c6b68e3b1c	CreateForeignTableStmt	unsupported
@@ -1292,7 +1283,6 @@ lock.sql	6411..6438	d6e6501567185686	DropRoleStmt	unsupported
 maintain_every.sql	123..151	78657e521149a7ee	CreateRoleStmt	unsupported
 maintain_every.sql	1018..1044	14fb90e8ceecf3d3	DropRoleStmt	unsupported
 matview.sql	8886..8917	fac03d2d0be0826e	CreateRoleStmt	unsupported
-matview.sql	9761..9802	f145831fca55c6b5	DropOwnedStmt	unsupported
 matview.sql	9804..9833	1812091a94c37955	DropRoleStmt	unsupported
 matview.sql	10913..10945	ef07ebf81c489a7d	CreateRoleStmt	unsupported
 matview.sql	10947..11053	3bf6182bcc5c8afe	AlterDefaultPrivilegesStmt	unsupported
@@ -1355,7 +1345,6 @@ object_address.sql	2626..2690	d19297f0dc9ce46b	CreatePublicationStmt	unsupported
 object_address.sql	2719..2826	800d1cff04318893	CreateSubscriptionStmt	unsupported
 object_address.sql	2828..2899	59c0aa88b716dca9	CreateStatsStmt	unsupported
 object_address.sql	10749..10783	5855e52c25a5004b	DropSubscriptionStmt	unsupported
-object_address.sql	10817..10848	bfadd7e526054353	DropOwnedStmt	unsupported
 object_address.sql	10850..10877	e9255c9221b19906	DropRoleStmt	unsupported
 partition_prune.sql	59547..59663	b7a0219978b148ea	DefineStmt	unsupported
 partition_prune.sql	59665..59792	8fed2e6681d86f75	CreateOpClassStmt	unsupported
@@ -1509,7 +1498,6 @@ privileges.sql	1066..1095	c93fa8898311722f	CreateRoleStmt	unsupported
 privileges.sql	2783..2811	ba52d86a812aa01f	DropRoleStmt	unsupported
 privileges.sql	2833..2891	daaa5abf1c84a9fa	ReassignOwnedStmt	unsupported
 privileges.sql	2893..2921	ba52d86a812aa01f	DropRoleStmt	unsupported
-privileges.sql	2966..2998	8b96578879e7e249	DropOwnedStmt	unsupported
 privileges.sql	3000..3028	ba52d86a812aa01f	DropRoleStmt	unsupported
 privileges.sql	3280..3308	ba52d76a812a9e6c	DropRoleStmt	unsupported
 privileges.sql	3337..3365	ba52d66a812a9cb9	DropRoleStmt	unsupported
@@ -1555,7 +1543,6 @@ privileges.sql	49145..49167	610117f86ef673ec	ReindexStmt	unsupported
 privileges.sql	49169..49204	7c6eccb2195612a6	ReindexStmt	unsupported
 privileges.sql	49972..50099	4aad3094aa72f436	CreateTrigStmt	supported
 privileges.sql	50379..50408	08a82de05a9bea41	ConstraintsSetStmt	unsupported
-privileges.sql	51011..51041	55b62bd15713fd88	DropOwnedStmt	unsupported
 privileges.sql	51043..51069	ea55a1364d373ff6	DropRoleStmt	unsupported
 privileges.sql	57768..57827	6bd13d0eac0a5481	AlterOwnerStmt	unsupported
 privileges.sql	59651..59739	499bc24731bd9745	AlterDefaultPrivilegesStmt	unsupported
@@ -1579,7 +1566,6 @@ privileges.sql	65134..65201	a012a1cb456bca0c	AlterDefaultPrivilegesStmt	unsuppor
 privileges.sql	65203..65272	6dfc3ae73f4b1de2	AlterDefaultPrivilegesStmt	unsupported
 privileges.sql	65274..65340	5dee772c7f283f85	AlterDefaultPrivilegesStmt	unsupported
 privileges.sql	65342..65407	10cfacd6bfcaaf71	AlterDefaultPrivilegesStmt	unsupported
-privileges.sql	65560..65612	284b1ba43a4c3602	DropOwnedStmt	unsupported
 privileges.sql	66055..66119	e126a893fbcd06cc	DefineStmt	unsupported
 privileges.sql	66443..66520	2c2b4efb54a0ca06	AlterDefaultPrivilegesStmt	unsupported
 privileges.sql	66653..66717	e126a893fbcd06cc	DefineStmt	unsupported
@@ -1593,7 +1579,6 @@ privileges.sql	71068..71097	11b75314115035a9	DropRoleStmt	unsupported
 privileges.sql	71099..71135	6a2eb0a6114a03fb	DropRoleStmt	unsupported
 privileges.sql	72693..72723	f47213a99880d195	DropRoleStmt	unsupported
 privileges.sql	72725..72755	f47210a99880cc7c	DropRoleStmt	unsupported
-privileges.sql	72856..72888	8b96548879e7dd30	DropOwnedStmt	unsupported
 privileges.sql	72891..72919	4bcdc271169ce9f7	DropRoleStmt	unsupported
 privileges.sql	72921..72949	4bcdc371169cebaa	DropRoleStmt	unsupported
 privileges.sql	72951..72979	4bcdc471169ced5d	DropRoleStmt	unsupported
@@ -2060,11 +2045,6 @@ rowsecurity.sql	71527..71591	23fb498092d89782	AlterPolicyStmt	unsupported
 rowsecurity.sql	71797..71837	450446c5172f714e	AlterPolicyStmt	unsupported
 rowsecurity.sql	72535..72568	817325ba8b60ea34	CreateRoleStmt	unsupported
 rowsecurity.sql	72570..72603	817328ba8b60ef4d	CreateRoleStmt	unsupported
-rowsecurity.sql	72757..72792	3acf18048b6a183d	DropOwnedStmt	unsupported
-rowsecurity.sql	72938..72973	3acf18048b6a183d	DropOwnedStmt	unsupported
-rowsecurity.sql	73154..73189	3acf18048b6a183d	DropOwnedStmt	unsupported
-rowsecurity.sql	73357..73392	3acf18048b6a183d	DropOwnedStmt	unsupported
-rowsecurity.sql	73549..73584	3acf18048b6a183d	DropOwnedStmt	unsupported
 rowsecurity.sql	73631..73662	e9d44282bd91b068	DropRoleStmt	unsupported
 rowsecurity.sql	73664..73695	e9d44582bd91b581	DropRoleStmt	unsupported
 rowsecurity.sql	74918..75035	4c2be9cd9bf9679d	DefineStmt	unsupported

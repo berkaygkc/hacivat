@@ -51,6 +51,10 @@ pub(crate) struct Provided {
     /// Something the position needs is not known (an unloaded namespace, unknown columns, no
     /// catalog): the list is incomplete.
     pub incomplete: bool,
+    // ## m5-t38
+    /// The position takes names no catalog list holds, or the statement is not read
+    /// (`CompletionList::unavailable`).
+    pub unavailable: bool,
 }
 
 struct P<'a> {
@@ -89,9 +93,12 @@ pub(crate) fn provide(a: &Analysis, file: FileId, det: &Detected) -> Result<Prov
     };
     let roles = det.ctx.roles.clone();
     let from_item = det.ctx.set_returning;
+    // ## m5-t38: whether the position has no list to wait for (`CompletionList::unavailable`).
+    let mut unavailable = false;
     // A statement the grammar does not read yet: what is offered is never the whole answer.
     if det.ctx.unmodelled {
         p.incomplete = true;
+        unavailable = true;
     }
     for role in roles {
         match role {
@@ -107,7 +114,10 @@ pub(crate) fn provide(a: &Analysis, file: FileId, det: &Detected) -> Result<Prov
             Role::EnumLabel => p.enum_labels()?,
             Role::Keyword => p.keywords(),
             // No catalog list of roles, indexes, sequences, variables: never "nothing there".
-            Role::RoleName | Role::ObjectName => p.incomplete = true,
+            Role::RoleName | Role::ObjectName => {
+                p.incomplete = true;
+                unavailable = true;
+            }
             _ => {}
         }
         if let Some(c) = p.cancelled {
@@ -122,6 +132,7 @@ pub(crate) fn provide(a: &Analysis, file: FileId, det: &Detected) -> Result<Prov
     Ok(Provided {
         candidates: p.out,
         incomplete: p.incomplete,
+        unavailable,
     })
 }
 
@@ -868,9 +879,12 @@ impl P<'_> {
         let path = match self.search_path() {
             Lookup::Found(p) => p,
             _ if !schemas.is_empty() => Arc::from([]),
+            // ## m5-t38 (named lines): a built-in is called by its own name whatever the search
+            // path (a MySQL console with no database chosen); the stored routines need the
+            // path, so none is listed and the list stays incomplete.
             _ => {
                 self.incomplete = true;
-                return;
+                Arc::from([])
             }
         };
         let unqualified = schemas.is_empty();

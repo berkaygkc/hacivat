@@ -1078,6 +1078,8 @@ mod tests {
             classified_len: 1,
             classified_hash: classified_hash("x"),
             dialect: d,
+            // ## m5-t26
+            own_parser_gap: Vec::new(),
         }
     }
 

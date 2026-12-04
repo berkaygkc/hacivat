@@ -69,4 +69,6 @@ rows = [
   { variant = "Notify", kind = "Notify", effects = ["UNKNOWN"] },
   { variant = "Discard", kind = "Other", effects = ["UNKNOWN"] },
   { variant = "RefreshMaterializedView", kind = "Other", effects = ["UNKNOWN"] },
+  # ## m5-t26 (R-M5-92): `DROP OWNED BY`, libpg_query's `DropOwnedStmt` (`DropOwned`).
+  { variant = "DropOwned", kind = "DropOwned", effects = ["UNKNOWN"] },
 ]

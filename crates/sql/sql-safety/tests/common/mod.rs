@@ -145,6 +145,8 @@ pub fn request_in(d: Option<DialectId>, items: Vec<StmtReport>) -> SafetyReport 
         classified_len: 1,
         classified_hash: classified_hash("x"),
         dialect: d,
+        // ## m5-t26
+        own_parser_gap: Vec::new(),
     }
 }
 

@@ -370,6 +370,8 @@ fn pg_row_kinds() -> BTreeSet<StmtKind> {
         "ALTER TABLE t SET SCHEMA s",
         "ALTER TABLE t RENAME TO u",
         "DROP TABLE t",
+        // ## m5-t26 (R-M5-92, named exception).
+        "DROP OWNED BY r",
         "TRUNCATE t",
         "COMMENT ON TABLE t IS 'x'",
         "GRANT SELECT ON t TO u",

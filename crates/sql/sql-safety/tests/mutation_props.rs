@@ -389,6 +389,65 @@ fn meaning_preserving_mutations_never_weaken_a_verdict() {
     });
 }
 
+// ## m5-t26 (named exception): the properties above run on `classify`, which is the switched
+// path since Task 26; this one re-points M3 T20's seeds and their meaning-preserving mutants at
+// the switch itself: on each, the switched `classify` is at least as strict as the interim
+// reference (`classify_interim_reference`) in every `Profile` × `Actor` cell (R-M5-26).
+#[test]
+fn mutation_props_hold_after_the_switch() {
+    on_classifier_thread(|| {
+        let seeds: Vec<Seed> = seeds()
+            .into_iter()
+            .filter(|s| !s.tag.contains("psql") && !s.tag.contains("cli"))
+            .collect();
+        let profiles = [
+            Profile::ReadOnly,
+            Profile::ReadOnlyPlusExplain,
+            Profile::ReadWriteDml,
+            Profile::Ddl,
+            Profile::Admin,
+        ];
+        let actors = [Actor::Human, Actor::AiAgent, Actor::Automation];
+        let mut failures = Vec::new();
+        let per_seed = scaled(2);
+        let mut checked = 0;
+        for (k, s) in seeds.iter().enumerate() {
+            let c = seed_ctx(&s.tag);
+            let f = Family::of(c.dialect.id);
+            let mut r = Rng::new(0x5357_4954 ^ (k as u64));
+            let mut texts = vec![s.sql.clone()];
+            for _ in 0..per_seed {
+                let last = texts.last().unwrap().clone();
+                match mutate::preserve(&mut r, &last, f) {
+                    Some(m) => texts.push(m),
+                    None => break,
+                }
+            }
+            for text in &texts {
+                checked += 1;
+                let new = classify(text, &c);
+                let old = sql_safety::classify_interim_reference(text, &c);
+                for p in profiles {
+                    for a in actors {
+                        let (n, o) = (decide(&new, p, a).verdict, decide(&old, p, a).verdict);
+                        if strictness(&n) < strictness(&o) {
+                            failures.push(format!(
+                                "[{}] {p:?}/{a:?} {:?}: {:?} → {:?}",
+                                s.tag,
+                                text,
+                                codes(&old),
+                                codes(&new)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked >= 1_000, "{checked}");
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    });
+}
+
 // ---------------------------------------------------------------------------------------------
 // The PostgreSQL oracle
 

@@ -11,10 +11,13 @@
 //!    character, trailing junk, …), except `AmbiguousCommentEnd`, which is
 //!    `AmbiguousBoundary`. More than `Limits.max_tokens` significant tokens, or brackets
 //!    (`(`, `[`, `{`, counted together) plus `CASE … END` blocks nested deeper than
-//!    `Limits.max_nesting`, → `TooComplex`. On the interim path (MySQL, MariaDB, SQLite) a
+//!    `Limits.max_nesting`, → `TooComplex`. Wherever `sqlparser` reads (MySQL, MariaDB, SQLite;
+//!    ## m5-t26: L0 stays in front of the own backend, the T16b carry) a
 //!    chain of more than [`MAX_OPERATOR_CHAIN`] infix operators in one expression, or more
 //!    than [`MAX_CLONING_WORK`] of `sqlparser`'s left-operand cloning in one statement, →
-//!    `TooComplex` before `sqlparser` sees the text (fix round 1, C1).
+//!    `TooComplex` before `sqlparser` sees the text (fix round 1, C1); ## m5-t26 (fix round 6):
+//!    so do more than [`MAX_JOIN_CHAIN`] joins in one statement (`sqlparser`'s nested-join
+//!    recursion overflowed the classifier stack).
 //! 2. **Pre-pass.** Any client command (psql `\cmd`, mysql `DELIMITER`, sqlite3 `.cmd`) or
 //!    `COPY … FROM STDIN` data → `ClientCommand`: those bytes are never what Run sends. A
 //!    template variable (`${x}`, `%x%`, `<x>`, SQL-PARAM-02) → `TemplateVariable`.
@@ -24,12 +27,18 @@
 //!
 //!    Steps 1–3 collect every reason they find; any reason makes the report pre-decided
 //!    (`pre_decision`, no items) and no backend runs.
-//! 4. **Threshold views** (MySQL, MariaDB) are built by the interim backend per statement
-//!    (Task 10): every executable-comment reading, up to `Limits.max_exec_comment_views`.
-//! 5. **Dispatch** by [`plan_for`](crate::backend::plan::plan_for): PostgreSQL and the PG-wire
-//!    flavours → libpg_query (Task 9, on the oracle's serial thread); MySQL, MariaDB, SQLite →
-//!    the interim backend (Task 10). Each statement's strict range (the text sent: no leading
-//!    comment, no terminator) is one item.
+//! 4. **Threshold views** (MySQL, MariaDB) are built by the backend per statement (Task 10's,
+//!    shared by the own backend since Task 23): every executable-comment reading, up to
+//!    `Limits.max_exec_comment_views`.
+//! 5. **Dispatch** by [`plan_for`](crate::backend::plan::plan_for) (## m5-t26: the switch,
+//!    ADR 0005 `## m5-t26`): PostgreSQL and the PG-wire flavours → libpg_query (Task 9, on the
+//!    oracle's serial thread), authoritative, with our Strict parse cross-checking each
+//!    statement's kind (R-M5-6; our gaps go to `SafetyReport.own_parser_gap`); MySQL, MariaDB,
+//!    SQLite → our Strict parser, the `sqlparser` second opinion and the pre-scan (Task 23's
+//!    own backend, R-M5-7). Each statement's strict range (the text sent: no leading comment,
+//!    no terminator) is one item. The operator-chain bounds of step 1 apply wherever
+//!    `sqlparser` reads. [`classify_interim_reference`] runs the pre-switch plan (a reference
+//!    for R-M5-26, never a classifier).
 //! 6. **Combine.** Per item: exact duplicate reasons dropped; a PostgreSQL `COPY … TO STDOUT`
 //!    is `Unknown` (`alg/13` S-12: exports go through a dedicated path, never a query tool;
 //!    Run also refuses the unit by kind, ADR 0005 `m3a-f1`); and after an item that may
@@ -186,7 +195,29 @@ impl fmt::Debug for ClassifyCtx {
 ///    ([`union_readings`]): the result allows only what every reading allows.
 pub fn classify(sql: &str, ctx: &ClassifyCtx) -> SafetyReport {
     on_classifier_stack(
-        || classify_readings(sql, ctx),
+        || classify_readings(sql, ctx, plan_for(ctx.dialect.id)),
+        || unknown_report(sql, ctx, ReasonCode::EffectsUnknown),
+    )
+}
+
+// ## m5-t26 (R-M5-26; ADR 0005 `## m5-t26`)
+/// [`classify`] as it was before the switch: the same orchestration (L0, the pre-pass, the
+/// split, the lexing-mode readings, the combine rules) over the pre-switch plan, libpg_query
+/// alone for PostgreSQL and the interim `sqlparser` path for MySQL, MariaDB and SQLite. **A
+/// reference, never a classifier:** `plan_for` never answers its plans, and no production code
+/// calls it. The switch's monotonicity property (`tests/switch_props.rs`), the frozen golden's
+/// check and the nightly `classify_switch_monotone` fuzz target compare `classify` with it.
+/// Task 45 deletes it with the interim orchestration.
+#[doc(hidden)]
+pub fn classify_interim_reference(sql: &str, ctx: &ClassifyCtx) -> SafetyReport {
+    on_classifier_stack(
+        || {
+            classify_readings(
+                sql,
+                ctx,
+                crate::backend::plan::reference_plan_for(ctx.dialect.id),
+            )
+        },
         || unknown_report(sql, ctx, ReasonCode::EffectsUnknown),
     )
 }
@@ -299,16 +330,25 @@ fn mode_readings(sql: &str, ctx: &ClassifyCtx) -> SmallVec<[LexModes; 4]> {
 
 /// [`classify`] on the classifier stack: the base reading, then (modes unknown) each
 /// alternative reading by the rules of the [`classify`] docs.
-fn classify_readings(sql: &str, ctx: &ClassifyCtx) -> SafetyReport {
-    let plan = plan_for(ctx.dialect.id);
-    if plan == Plan::Pg {
+fn classify_readings(sql: &str, ctx: &ClassifyCtx, plan: Plan) -> SafetyReport {
+    // ## m5-t26: the plan is the caller's (`plan_for`, or the reference's).
+    if plan.is_pg() {
         return classify_pg_readings(sql, ctx, plan);
     }
-    let base = classify_with(sql, ctx, plan, plan.backend());
-    if ctx.modes_known || sql.len() > ctx.limits.max_bytes || base.pre_decision.is_some() {
+    let mut read_after = None;
+    let base = classify_with_read(sql, ctx, plan, plan.backend(), &mut read_after);
+    let keep = plan.keeps_evidence();
+    // ## m5-t26 (CI review I-1): on the switched plans a report pre-decided only *after* its
+    // backend read the text still meets the other readings, so their evidence joins it
+    // (`union_readings`); one pre-decided before any reading (L0, the pre-pass, the split)
+    // has nothing to add.
+    let decided_unread = base.pre_decision.is_some() && !(keep && read_after.is_some());
+    if ctx.modes_known || sql.len() > ctx.limits.max_bytes || decided_unread {
         // Known modes: one reading. Oversized or already pre-decided: nothing to add.
         return base;
     }
+    // How many statements the base reading holds (a pre-decided report keeps no item).
+    let statements = read_after.unwrap_or(base.items.len());
     let readings = mode_readings(sql, ctx);
     if readings.len() < 2 {
         return base;
@@ -330,17 +370,25 @@ fn classify_readings(sql: &str, ctx: &ClassifyCtx) -> SafetyReport {
         if taken.iter().any(|t| same_cut(t, &alt)) {
             continue;
         }
-        if united.items.len() <= 1 && runs_unterminated(sql, &alt) {
+        // The reference keeps its frozen test (the united report's items); the switched plans
+        // count the base reading's statements, which a pre-decision does not erase.
+        let one = if keep {
+            statements <= 1
+        } else {
+            united.items.len() <= 1
+        };
+        if one && runs_unterminated(sql, &alt) {
             continue;
         }
         // Fix round 3, R2-M1: a reading that ends statements elsewhere is another boundary.
         if semicolons(&alt) != base_semicolons {
-            return ambiguous(united);
+            return ambiguous(united, keep);
         }
         taken.push(alt);
         let mut other = ctx.clone();
         other.dialect.modes = *modes;
-        united = union_readings(united, classify_with(sql, &other, plan, plan.backend()));
+        let alt_report = classify_with(sql, &other, plan, plan.backend());
+        united = union_readings(united, alt_report, keep);
     }
     united
 }
@@ -379,7 +427,7 @@ fn classify_pg_readings(sql: &str, ctx: &ClassifyCtx, plan: Plan) -> SafetyRepor
     // Fix round 3, R2-M1: the `off` reading ends statements elsewhere: another boundary, not
     // an item to confirm.
     if semicolons(&off) != semicolons(&on_lexed) {
-        return ambiguous(r);
+        return ambiguous(r, plan.keeps_evidence());
     }
     mark_unknown_reading(&mut r, "standard_conforming_strings");
     r
@@ -395,16 +443,62 @@ fn semicolons(lexed: &Lexed) -> Vec<TextRange> {
 
 /// `r` pre-decided with `AmbiguousBoundary`: two readings of the text end its statements at
 /// different places (fix round 3, R2-M1).
-fn ambiguous(mut r: SafetyReport) -> SafetyReport {
+///
+/// ## m5-t26 (CI 47230034461): with `keep` (the switched plans, [`Plan::keeps_evidence`]) the
+/// report keeps what its readings found ([`pre_decide`]).
+fn ambiguous(r: SafetyReport, keep: bool) -> SafetyReport {
+    pre_decide(r, vec![Reason::new(ReasonCode::AmbiguousBoundary)], keep)
+}
+
+// ## m5-t26 (CI 47230034461: the `classify_switch_monotone` crash)
+/// `r` (pre-decided) with, when `keep`, the evidence of `items` the backend read: their
+/// effects (with `UNKNOWN`) and flags, and their reasons after the deciding ones.
+fn with_items_evidence(mut r: SafetyReport, items: &[StmtReport], keep: bool) -> SafetyReport {
+    if !keep {
+        return r;
+    }
+    let (_, effects, flags) = merge(items);
+    r.request_effects |= effects | EffectSet::UNKNOWN;
+    r.flags |= flags;
+    let reasons = r.pre_decision.get_or_insert_with(Vec::new);
+    for x in items.iter().flat_map(|i| i.reasons.iter()) {
+        if !reasons.contains(x) {
+            reasons.push(x.clone());
+        }
+    }
+    r
+}
+
+// ## m5-t26 (CI 47230034461: the `classify_switch_monotone` crash)
+/// `r` pre-decided (denied in every cell): its earlier pre-decision's reasons first, then
+/// `first`'s, no item left. With `keep`, the evidence its backend found stays in the report:
+/// the request's effects (with `UNKNOWN`) and flags, and every item's reasons after the
+/// deciding ones, so a switched report pre-decided where the interim reference read the text
+/// still holds that reading (R-M5-26: the union always holds). Without it, the pre-switch shape
+/// the golden froze: `UNKNOWN`, no flag, the deciding reasons alone.
+fn pre_decide(mut r: SafetyReport, first: Vec<Reason>, keep: bool) -> SafetyReport {
     let mut reasons = r.pre_decision.take().unwrap_or_default();
-    let reason = Reason::new(ReasonCode::AmbiguousBoundary);
-    if !reasons.contains(&reason) {
-        reasons.push(reason);
+    let found: Vec<Reason> = if keep {
+        r.items
+            .iter()
+            .flat_map(|i| i.reasons.iter().cloned())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for x in first.into_iter().chain(found) {
+        if !reasons.contains(&x) {
+            reasons.push(x);
+        }
     }
     r.items.clear();
     r.request_class = CoarseClass::Unknown;
-    r.request_effects = EffectSet::UNKNOWN;
-    r.flags = RiskFlags::empty();
+    if keep {
+        r.request_effects |= EffectSet::UNKNOWN;
+    } else {
+        r.request_effects = EffectSet::UNKNOWN;
+        r.flags = RiskFlags::empty();
+    }
     r.pre_decision = Some(reasons);
     r
 }
@@ -468,29 +562,47 @@ fn mark_unknown_reading(r: &mut SafetyReport, mode: &str) {
 /// differently are `AmbiguousBoundary`; otherwise each item takes both readings' evidence
 /// (effects, flags, reasons, destructive patterns, objects and `SET` targets), so `decide`,
 /// monotone in evidence, allows the union only when it allows both.
-fn union_readings(mut a: SafetyReport, b: SafetyReport) -> SafetyReport {
-    let pre = |r: &SafetyReport| r.pre_decision.clone().unwrap_or_default();
+///
+/// ## m5-t26 (CI 47230034461): with `keep` (the switched plans) a pre-decided union keeps both
+/// readings' evidence ([`pre_decide`]).
+fn union_readings(mut a: SafetyReport, b: SafetyReport, keep: bool) -> SafetyReport {
     let same_cut = a.items.len() == b.items.len()
         && a.items
             .iter()
             .zip(&b.items)
             .all(|(x, y)| x.range == y.range);
     if a.pre_decision.is_some() || b.pre_decision.is_some() || !same_cut {
-        let mut reasons = pre(&a);
-        for r in pre(&b) {
-            if !reasons.contains(&r) {
-                reasons.push(r);
+        // The deciding reasons: `a`'s pre-decision, then `b`'s; when neither names one (two
+        // readings cut differently, or an empty pre-decision: CI review M-2),
+        // `AmbiguousBoundary`, so `pre_decision[0]` always names why.
+        let mut deciding = a.pre_decision.take().unwrap_or_default();
+        for x in b.pre_decision.iter().flatten() {
+            if !deciding.contains(x) {
+                deciding.push(x.clone());
             }
         }
-        if reasons.is_empty() {
-            reasons.push(Reason::new(ReasonCode::AmbiguousBoundary));
+        if deciding.is_empty() {
+            deciding.push(Reason::new(ReasonCode::AmbiguousBoundary));
+        }
+        // Keeping (the switched plans): then both readings' evidence, `a`'s items' reasons
+        // before `b`'s, and `b`'s effects and flags with `a`'s.
+        if keep {
+            a.request_effects |= b.request_effects;
+            a.flags |= b.flags;
+            let found: Vec<Reason> = a
+                .items
+                .iter()
+                .chain(&b.items)
+                .flat_map(|i| i.reasons.iter().cloned())
+                .collect();
+            for x in found {
+                if !deciding.contains(&x) {
+                    deciding.push(x);
+                }
+            }
         }
         a.items.clear();
-        a.request_class = CoarseClass::Unknown;
-        a.request_effects = EffectSet::UNKNOWN;
-        a.flags = RiskFlags::empty();
-        a.pre_decision = Some(reasons);
-        return a;
+        return pre_decide(a, deciding, keep);
     }
     for (x, mut y) in a.items.iter_mut().zip(b.items) {
         if class_of(y.effects) > class_of(x.effects) {
@@ -523,6 +635,8 @@ fn union_readings(mut a: SafetyReport, b: SafetyReport) -> SafetyReport {
     a.request_class = class;
     a.request_effects = effects;
     a.flags = flags;
+    // ## m5-t26: both readings' record of our parser's gaps (PostgreSQL only; empty here).
+    extend_unique(&mut a.own_parser_gap, b.own_parser_gap);
     a
 }
 
@@ -541,6 +655,21 @@ fn classify_with(
     ctx: &ClassifyCtx,
     plan: Plan,
     backend: Option<&dyn Backend>,
+) -> SafetyReport {
+    classify_with_read(sql, ctx, plan, backend, &mut None)
+}
+
+// ## m5-t26 (CI review I-1)
+/// [`classify_with`], and in `read_after` how many statements the backend read when the report
+/// was pre-decided *after* that read (the `m5-sec1` character-set rule, a backend's item
+/// mismatch); `None` for a report that is not pre-decided or was pre-decided before any backend
+/// read the text (L0, the pre-pass, the split).
+fn classify_with_read(
+    sql: &str,
+    ctx: &ClassifyCtx,
+    plan: Plan,
+    backend: Option<&dyn Backend>,
+    read_after: &mut Option<usize>,
 ) -> SafetyReport {
     let decided = |reasons: Vec<Reason>| {
         let mut r = SafetyReport::pre_decided(sql, cheap_fingerprint(sql, ctx), reasons);
@@ -610,10 +739,14 @@ fn classify_with(
     let plain = (ctx.flavor == ClientFlavor::None).then_some(&lexed);
     // ## m3b-t20-differential (named exception, T14 perf carry): the PG backend's one parse
     // also gives the fingerprint.
-    let (mut items, parsed_fp) = backend.analyse_fingerprinted(sql, &ranges, ctx, plain);
+    // ## m5-t26: and the PostgreSQL cross-check's record of our parser's gaps (R-M5-6).
+    let (mut items, parsed_fp, own_parser_gap) = backend.analyse_checked(sql, &ranges, ctx, plain);
     if items.len() != ranges.len() || items.iter().zip(&ranges).any(|(i, r)| i.range != *r) {
         // A backend that does not answer one report per statement proves nothing.
-        return decided(vec![Reason::new(ReasonCode::EffectsUnknown)]);
+        // ## m5-t26 (CI 47230034461): the switched plans keep what it found.
+        let r = decided(vec![Reason::new(ReasonCode::EffectsUnknown)]);
+        *read_after = Some(ranges.len());
+        return with_items_evidence(r, &items, plan.keeps_evidence());
     }
 
     // Step 6: combine.
@@ -632,11 +765,18 @@ fn classify_with(
         && let Some(at) = items.iter().position(may_change_client_charset)
         && let Some(next) = items.get(at + 1)
     {
-        return decided(vec![Reason {
+        let r = decided(vec![Reason {
             code: ReasonCode::AmbiguousBoundary,
             range: Some(next.range),
             arg: None,
         }]);
+        // ## m5-t26 (CI 47230034461): an item our Strict parser refused (`ParseError`) is one
+        // that may change the character set; the switched plans keep every item's evidence in
+        // the pre-decided report (the interim reference read that item, so its report held it),
+        // the later items' context taint included.
+        taint_after_context_changes(sql, &mut items, ctx.dialect.id);
+        *read_after = Some(ranges.len());
+        return with_items_evidence(r, &items, plan.keeps_evidence());
     }
     taint_after_context_changes(sql, &mut items, ctx.dialect.id);
     // ## m4-t01c-core (named exception, fix round 1): `ddl` from each item's final kind,
@@ -669,6 +809,8 @@ fn classify_with(
         classified_len: u32::try_from(sql.len()).unwrap_or(u32::MAX),
         classified_hash: crate::fingerprint::classified_hash(sql),
         dialect: Some(ctx.dialect.id),
+        // ## m5-t26
+        own_parser_gap,
     }
 }
 
@@ -1110,10 +1252,15 @@ fn taint_after_context_changes(sql: &str, items: &mut [StmtReport], dialect: Dia
 /// program is external I/O or process execution, `FROM` a write) is `Unknown`: `alg/13` S-12
 /// denies it in query tools, whose exports have their own path.
 fn copy_to_client(item: &mut StmtReport, plan: Plan) {
-    if plan == Plan::Pg
-        && item.kind == StmtKind::Copy
-        && class_of(item.effects) == CoarseClass::Read
-    {
+    // ## m5-t26 (fix round 3): read without the `UNKNOWN` a cross-check may have added (a
+    // PG-wire gap, R-M5-92), so the `COPY` reason is never lost when the item is `Unknown`
+    // for another reason too. The interim reference keeps the pre-switch rule exactly.
+    let known = item.effects.difference(EffectSet::UNKNOWN);
+    let reads = class_of(item.effects) == CoarseClass::Read
+        || (plan == Plan::PgWithCrossCheck
+            && !known.is_empty()
+            && class_of(known) == CoarseClass::Read);
+    if plan.is_pg() && item.kind == StmtKind::Copy && reads {
         doubt(item, ReasonCode::EffectsUnknown, Some("COPY TO STDOUT"));
     }
 }
@@ -1208,6 +1355,18 @@ pub const MAX_OPERATOR_CHAIN: u32 = 1_024;
 /// 1,024 → 87–99 ms; 131,072 (a plain chain of ~360) stays near 15 ms, a ~3x margin to 50 ms.
 pub const MAX_CLONING_WORK: u64 = 131_072;
 
+// ## m5-t26 (fix round 6; ADR 0005 `## m5-t26`, "Fix round 6")
+/// The most `JOIN`s one statement may hold before `sqlparser` reads it (every join form, with
+/// or without `ON`, in any subquery: they count together; a script's statements apart).
+/// `sqlparser` 0.64 reads a MySQL/MariaDB chain of joins without `ON`
+/// (`t0 JOIN t1 JOIN t2 …`) as joins nested inside each other (`parse_joins` calls itself for
+/// a join followed by `JOIN`/`INNER`/`LEFT`/`RIGHT`/`FULL`, outside its recursion limit), so its
+/// parse recurses once per join: on the 16 MiB classifier stack a debug build overflowed at
+/// 281 joins and a release build at 2,418 (measured, `tests/deep_inputs.rs`
+/// `measure_the_crash_sizes`); a stack overflow aborts the process. 128 is more than twice
+/// below the smallest (debug) crash, and twice the 61 tables MySQL itself joins at most.
+pub const MAX_JOIN_CHAIN: u32 = 128;
+
 /// Words that are infix operators in some interim dialect (counted with every `Op` token).
 const INFIX_WORDS: [&str; 27] = [
     "AND",
@@ -1268,12 +1427,14 @@ pub(crate) fn chains_exceed(text: &str, lexed: &Lexed, d: DialectId) -> bool {
 /// Operator-chain counters (`MAX_OPERATOR_CHAIN`, `MAX_CLONING_WORK`): one count per open
 /// bracket (an expression inside brackets is a chain of its own; after the closing bracket the
 /// outer chain goes on), reset at a comma; the statement's totals reset at a top-level `;`.
+/// ## m5-t26 (fix round 6): and the statement's `JOIN`s (`MAX_JOIN_CHAIN`).
 struct Chains {
     cloning: &'static [&'static str],
     frames: Vec<u32>,
     current: u32,
     tokens: u64,
     work: u64,
+    joins: u32,
     over: bool,
 }
 
@@ -1285,6 +1446,7 @@ impl Chains {
             current: 0,
             tokens: 0,
             work: 0,
+            joins: 0,
             over: false,
         }
     }
@@ -1312,12 +1474,18 @@ impl Chains {
                     self.current = 0;
                     self.tokens = 0;
                     self.work = 0;
+                    self.joins = 0;
                 }
                 return;
             }
             TokenKind::Op => (true, false),
             TokenKind::Word => {
                 let w = token_text(sql, lexed, i);
+                // `JOIN` and MySQL's `STRAIGHT_JOIN`, any case (a quoted name is no `Word`).
+                if w.eq_ignore_ascii_case("JOIN") || w.eq_ignore_ascii_case("STRAIGHT_JOIN") {
+                    self.joins = self.joins.saturating_add(1);
+                    self.over |= self.joins > MAX_JOIN_CHAIN;
+                }
                 if w.len() > 9 || !INFIX_WORDS.iter().any(|k| w.eq_ignore_ascii_case(k)) {
                     return;
                 }
@@ -1357,7 +1525,7 @@ fn limits_and_lexing(
     let mut brackets: u32 = 0;
     let mut cases: u32 = 0;
     let mut deepest: u32 = 0;
-    let mut chains = (plan == Plan::Interim).then(|| Chains::new(d));
+    let mut chains = plan.bounds_operator_chains().then(|| Chains::new(d));
     let mut i = 0;
     while i < lexed.len() {
         if lexed.is_trivia(i) {
@@ -1546,6 +1714,125 @@ mod tests {
             assert!(r.items.is_empty());
             assert_eq!(codes(&r), [ReasonCode::EffectsUnknown]);
         }
+    }
+
+    // ## m5-t26 (CI review M-1): the evidence the switched plans keep in a pre-decided report.
+
+    /// A write item with a reason and a flag: evidence a pre-decision must not drop.
+    fn written(items: &[TextRange]) -> Vec<StmtReport> {
+        items
+            .iter()
+            .map(|r| {
+                let mut i = item(*r, EffectSet::WRITE_DATA, CoarseClass::Write);
+                i.reasons.push(Reason::new(ReasonCode::FnUnknown));
+                i.flags = RiskFlags::VOLATILE_FN;
+                i
+            })
+            .collect()
+    }
+
+    /// The pre-decision's codes, in order.
+    fn decision(r: &SafetyReport) -> Vec<ReasonCode> {
+        r.pre_decision.iter().flatten().map(|x| x.code).collect()
+    }
+
+    #[test]
+    fn a_count_mismatch_keeps_the_backends_evidence_on_a_switched_plan() {
+        let too_few: fn(&[TextRange]) -> Vec<StmtReport> = |items| written(&items[..1]);
+        let sql = "SELECT 1; SELECT 2";
+        let kept = classify_with(sql, &ctx(), Plan::PgWithCrossCheck, Some(&Fake(too_few)));
+        assert!(kept.items.is_empty());
+        assert_eq!(
+            decision(&kept),
+            [ReasonCode::EffectsUnknown, ReasonCode::FnUnknown]
+        );
+        assert!(
+            kept.request_effects
+                .contains(EffectSet::WRITE_DATA | EffectSet::UNKNOWN)
+        );
+        assert_eq!(kept.flags, RiskFlags::VOLATILE_FN);
+        // The reference shape, frozen.
+        let frozen = classify_with(sql, &ctx(), Plan::Pg, Some(&Fake(too_few)));
+        assert_eq!(decision(&frozen), [ReasonCode::EffectsUnknown]);
+        assert_eq!(frozen.request_effects, EffectSet::UNKNOWN);
+        assert_eq!(frozen.flags, RiskFlags::empty());
+    }
+
+    #[test]
+    fn union_readings_keeps_both_readings_after_a_pre_decision() {
+        let sql = "SELECT 1; SELECT 2";
+        let read = || run(sql, written);
+        let decided = || {
+            let mut r = SafetyReport::pre_decided(
+                sql,
+                cheap_fingerprint(sql, &ctx()),
+                vec![
+                    Reason::new(ReasonCode::AmbiguousBoundary),
+                    Reason::new(ReasonCode::AdvisoryLock),
+                ],
+            );
+            r.request_effects = EffectSet::ADVISORY_LOCK | EffectSet::UNKNOWN;
+            r
+        };
+        // A pre-decided alternative reading, on either side: the deciding reason first, every
+        // reading's evidence kept.
+        for (a, b) in [(read(), decided()), (decided(), read())] {
+            let u = union_readings(a, b, true);
+            assert!(u.items.is_empty());
+            assert_eq!(decision(&u)[0], ReasonCode::AmbiguousBoundary);
+            for c in [ReasonCode::AdvisoryLock, ReasonCode::FnUnknown] {
+                assert!(decision(&u).contains(&c), "{c:?}: {:?}", decision(&u));
+            }
+            assert!(
+                u.request_effects.contains(
+                    EffectSet::WRITE_DATA | EffectSet::ADVISORY_LOCK | EffectSet::UNKNOWN
+                )
+            );
+            assert_eq!(u.flags, RiskFlags::VOLATILE_FN);
+        }
+        // The reference: the deciding reasons alone, `UNKNOWN`, no flag.
+        let u = union_readings(read(), decided(), false);
+        assert_eq!(
+            decision(&u),
+            [ReasonCode::AmbiguousBoundary, ReasonCode::AdvisoryLock]
+        );
+        assert_eq!(u.request_effects, EffectSet::UNKNOWN);
+        assert_eq!(u.flags, RiskFlags::empty());
+        // Two readings cut differently, neither pre-decided: `AmbiguousBoundary`, then (kept)
+        // both readings' evidence.
+        let one = run("SELECT 1", written);
+        let u = union_readings(read(), one, true);
+        assert_eq!(
+            decision(&u),
+            [ReasonCode::AmbiguousBoundary, ReasonCode::FnUnknown]
+        );
+        assert!(u.request_effects.contains(EffectSet::WRITE_DATA));
+        // M-2: an empty pre-decision still names why.
+        for keep in [true, false] {
+            let mut empty = read();
+            empty.pre_decision = Some(Vec::new());
+            let u = union_readings(empty, read(), keep);
+            assert_eq!(decision(&u)[0], ReasonCode::AmbiguousBoundary, "{keep}");
+        }
+    }
+
+    #[test]
+    fn ambiguous_keeps_the_items_reasons_on_a_switched_plan() {
+        let r = ambiguous(run("SELECT 1; SELECT 2", written), true);
+        assert!(r.items.is_empty());
+        assert_eq!(
+            decision(&r),
+            [ReasonCode::AmbiguousBoundary, ReasonCode::FnUnknown]
+        );
+        assert!(
+            r.request_effects
+                .contains(EffectSet::WRITE_DATA | EffectSet::UNKNOWN)
+        );
+        assert_eq!(r.flags, RiskFlags::VOLATILE_FN);
+        let r = ambiguous(run("SELECT 1; SELECT 2", written), false);
+        assert_eq!(decision(&r), [ReasonCode::AmbiguousBoundary]);
+        assert_eq!(r.request_effects, EffectSet::UNKNOWN);
+        assert_eq!(r.flags, RiskFlags::empty());
     }
 
     #[test]

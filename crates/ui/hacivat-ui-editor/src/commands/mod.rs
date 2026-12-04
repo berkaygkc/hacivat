@@ -25,6 +25,8 @@
 //! menu's key hints, which only the app's keymap knows).
 
 mod edit;
+// ## m5-t40-format
+mod format;
 // ## m3b-t01b-seams: find (Task 33), lines (Task 34), multi-cursor (Task 31).
 mod find;
 mod lines;
@@ -298,6 +300,8 @@ const fn command(
 // ## m3c-t34-editor (named exception): Task 34 filled the last editor stubs; the constructor
 // stays for a later seam.
 // ## m5-t01b-seams: M5's rows use it again.
+// ## m5-t40-format: Task 40 filled the last M5 stubs; the constructor stays for a later seam.
+#[allow(dead_code)]
 const fn stub(
     id: &'static str,
     title_id: &'static str,
@@ -315,6 +319,7 @@ const fn stub(
 // ## m5-t01b-seams
 /// The body of an M5 stub row: nothing (the app registers the row disabled, so its key passes
 /// through and the palette does not list it).
+#[allow(dead_code)]
 fn not_yet(_: &mut EditorView, _: &mut Window, _: &mut Context<EditorView>) {}
 
 // ## m5-t07-completion
@@ -492,9 +497,11 @@ static COMMANDS: [EditorCommand; 85] = [
     // ## m5-t12b (named exception): a command now (per editor; it seals nothing).
     command("editor.toggle_soft_wrap", "hv-cmd-editor-toggle-soft-wrap", crate::wrap::toggle, false),
     // Task 40: format (palette: "Reformat file" and keyword case; mocks, PO-approved).
-    stub("editor.reformat", "hv-cmd-editor-reformat", not_yet),
-    stub("editor.reformat_file", "hv-cmd-editor-reformat-file", not_yet),
-    stub("editor.keyword_case", "hv-cmd-editor-keyword-case", not_yet),
+    // ## m5-t40-format (named exception): commands now. Each seals nothing itself: its answer
+    // lands later, sealed on both sides (`format.rs`).
+    command("editor.reformat", "hv-cmd-editor-reformat", format::reformat, false),
+    command("editor.reformat_file", "hv-cmd-editor-reformat-file", format::reformat_file, false),
+    command("editor.keyword_case", "hv-cmd-editor-keyword-case", format::keyword_case, false),
 ];
 
 /// Every editor command (the app registers them; the keymap's `editor.*` rows name them).
