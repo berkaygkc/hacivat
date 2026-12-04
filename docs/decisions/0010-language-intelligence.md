@@ -9456,3 +9456,12 @@ effects, reasons and gate class, on an unknown version and on 10.6.28.
 - **Carries:** Task 43 (precomputed ICU sort keys, the 24× probe), Task 44 (View > Soft wrap
   disabled in reduced mode); `## m5-t41`'s Task 38 carry about `refresh_lang` is done by
   `on_status` (Task 38 needs only to bind).
+
+## m5-t41-fr2 — follow-up after the fix round 1 approval
+
+- **`set_origin` tells the status listener** (supersedes `## m5-t41-fr1` I2's list): an origin
+  changed in place (a future save of a console into a library) can change the mode `status()`
+  answers, so `SqlLanguageService::set_origin` now takes `cx` (named exception; callers in
+  `console/view.rs` and the tests) and calls `status_changed` when the origin changed. Test
+  `an_origin_change_tells_the_status_listener` (`hacivat-sql-editor/tests/service_m5.rs`):
+  told once, deferred, the mode reads Script; the same origin again tells nothing.

@@ -735,11 +735,13 @@ fn new_slots_render_nothing_so_m3_shots_hold(cx: &mut TestAppContext) {
     assert!(service.diagnostics(DocId(9), 0, 0..8).is_empty());
     assert_eq!(service.status(DocId(9)), LanguageStatus::default());
     assert_eq!(service.origin(DocId(9)), None);
-    service.set_origin(DocId(9), DocOrigin::Console);
+    vcx.cx
+        .update(|cx| service.set_origin(DocId(9), DocOrigin::Console, cx));
     assert_eq!(service.origin(DocId(9)), Some(DocOrigin::Console));
     service.close(DocId(9));
     assert_eq!(service.origin(DocId(9)), None);
-    service.set_origin(DocId(9), DocOrigin::Console);
+    vcx.cx
+        .update(|cx| service.set_origin(DocId(9), DocOrigin::Console, cx));
     assert_eq!(service.origin(DocId(9)), None, "ignored once closed");
     // The usage seam (T1a N6): until Task 36 nothing is recorded or ranked.
     use hacivat_sql_editor::{NoUsage, UsageEntry, UsageSink};

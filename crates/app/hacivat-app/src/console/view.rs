@@ -969,7 +969,8 @@ impl ConsoleHost {
             None => Some(hacivat_sql_editor::DocOrigin::Console),
         };
         if let Some(origin) = origin {
-            service.set_origin(doc, origin);
+            // ## m5-t41-fr2 (named exception): `cx`.
+            service.set_origin(doc, origin, cx);
         }
         // ## m5-t36-fr1: Settings' resolve modes follow (documents without a chosen mode).
         let defaults_service = service.clone();

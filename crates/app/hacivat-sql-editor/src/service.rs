@@ -797,7 +797,10 @@ impl SqlLanguageService {
     /// and not opened again is dropped, so one made before re-opening a closed id is lost; tell
     /// the origin again after `open`, and again whenever it changes (a renamed or moved file, a
     /// library re-rooted; Task 36's carry, ADR 0007 `## m5-t01b`).
-    pub fn set_origin(&self, doc: DocId, origin: crate::DocOrigin) {
+    ///
+    /// ## m5-t41-fr2: `cx` (named exception): a changed origin may change the mode `status()`
+    /// answers (a console saved into a library), so the status listener is told.
+    pub fn set_origin(&self, doc: DocId, origin: crate::DocOrigin, cx: &mut App) {
         if self.closed.borrow().contains(&doc) {
             return;
         }
@@ -807,6 +810,8 @@ impl SqlLanguageService {
         let sh = self.docs.borrow().get(&doc).map(|e| e.shared.clone());
         if changed && let Some(sh) = sh {
             self.send_config(doc, &sh);
+            // ## m5-t41-fr2
+            status_changed(&sh, cx);
         }
     }
 
