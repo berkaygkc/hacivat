@@ -75,6 +75,7 @@ impl Fake {
                     edits: Arc::from(edits),
                     skipped: SmallVec::new(),
                     keyword_case_only: false,
+                    selected: 1,
                 },
                 cx,
             );

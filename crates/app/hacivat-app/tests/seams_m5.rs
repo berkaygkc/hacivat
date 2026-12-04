@@ -709,6 +709,7 @@ fn new_slots_render_nothing_so_m3_shots_hold(cx: &mut TestAppContext) {
         formatted: 3,
         skipped: SmallVec::new(),
         keyword_case_only: false,
+        selected: 3,
     };
     assert_eq!(cx.read(|cx| format_toast::toast_text(&outcome, cx)), None);
 

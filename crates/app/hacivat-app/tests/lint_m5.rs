@@ -481,6 +481,26 @@ fn exec_answer(
 fn mysql_console(
     cx: &mut TestAppContext,
 ) -> (&'static mut VisualTestContext, ConsoleId, Arc<FakeDriver>) {
+    mysql_console_with(
+        cx,
+        &[
+            (
+                Some("ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES"),
+                Duration::ZERO,
+            ),
+            (None, Duration::from_millis(1500)),
+        ],
+        true,
+    )
+}
+
+/// A MySQL console whose console probes answer `probes` in turn (a value or none, after a
+/// delay); with `settled`, once its SQL context is set.
+fn mysql_console_with(
+    cx: &mut TestAppContext,
+    probes: &[(Option<&'static str>, Duration)],
+    settled: bool,
+) -> (&'static mut VisualTestContext, ConsoleId, Arc<FakeDriver>) {
     // The session's own context read (`SELECT @@SESSION.sql_mode, DATABASE()`) comes first in
     // the script, so it never takes the console probe's answers (a prefix match).
     let mut exec: Vec<hacivat_driver::fake::FakeExec> = (0..16)
@@ -496,18 +516,11 @@ fn mysql_console(
             panics: false,
         })
         .collect();
-    exec.extend([
-        exec_answer(
-            "SELECT @@SESSION.sql_mode",
-            Some("ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES"),
-            Duration::ZERO,
-        ),
-        exec_answer(
-            "SELECT @@SESSION.sql_mode",
-            None,
-            Duration::from_millis(1500),
-        ),
-    ]);
+    exec.extend(
+        probes
+            .iter()
+            .map(|(row, delay)| exec_answer("SELECT @@SESSION.sql_mode", *row, *delay)),
+    );
     exec.extend((0..32).map(|_| hacivat_driver::fake::FakeExec {
         prefix: "SELECT DATABASE()",
         result: Ok(hacivat_driver::ExecSummary {
@@ -538,8 +551,10 @@ fn mysql_console(
     };
     wait_until(vcx, "a MySQL console with its SQL context", |vcx| {
         active(vcx).is_some_and(|c| {
-            vcx.cx
-                .read(|cx| Consoles::get(cx, c).is_some_and(|s| s.sql.is_some()))
+            vcx.cx.read(|cx| {
+                Consoles::get(cx, c)
+                    .is_some_and(|s| s.service.is_some() && (!settled || s.sql.is_some()))
+            })
         })
     });
     let id = active(vcx).expect("a console");
@@ -591,5 +606,59 @@ fn sql_mode_facts_never_outlive_their_probe(cx: &mut TestAppContext) {
     });
     vcx.run_until_parked();
     assert_eq!(facts(vcx, id), (false, None, None));
+    stop_core_runtime_test(cx);
+}
+
+/// ## m5-t40-fr2 (1): a probe answer that arrives after `rebind` (an older probe of the old
+/// binding) sets neither the context nor the facts; only the new probe's answer counts.
+#[gpui::test]
+fn a_late_probe_answer_sets_nothing(cx: &mut TestAppContext) {
+    let (vcx, id, fake) = mysql_console_with(
+        cx,
+        &[
+            (
+                Some("ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES"),
+                Duration::from_millis(1500),
+            ),
+            (None, Duration::from_millis(1500)),
+        ],
+        false,
+    );
+    wait_until(vcx, "the first probe was sent", |_| probes(&fake) == 1);
+    vcx.cx.update(|cx| hacivat_app::exec_ui::rebind(id, cx));
+    // The session runs one statement at a time: the second probe starts when the first
+    // answered.
+    wait_until(vcx, "the first probe answered", |_| probes(&fake) == 2);
+    settle(vcx, Duration::from_millis(300));
+    assert!(
+        vcx.cx
+            .read(|cx| Consoles::get(cx, id).is_some_and(|s| s.sql.is_none())),
+        "the late answer set the context"
+    );
+    assert_eq!(
+        facts(vcx, id),
+        (false, None, None),
+        "the late answer set the facts"
+    );
+    stop_core_runtime_test(cx);
+}
+
+/// ## m5-t40-fr2 (2): `rebind` drops the old session's facts at once.
+#[gpui::test]
+fn rebind_resets_the_facts(cx: &mut TestAppContext) {
+    let (vcx, id, _fake) = mysql_console(cx);
+    wait_until(vcx, "the first probe's facts", |vcx| {
+        facts(vcx, id) == (true, Some(true), Some(true))
+    });
+    let doc = doc_of(vcx, id);
+    let after = vcx.cx.update(|cx| {
+        hacivat_app::exec_ui::rebind(id, cx);
+        let svc = Consoles::get(cx, id)
+            .and_then(|s| s.service.clone())
+            .expect("a service");
+        let c = svc.lint_config(doc);
+        (c.sql_mode_known, c.only_full_group_by, c.connection_profile)
+    });
+    assert_eq!(after, (false, None, None));
     stop_core_runtime_test(cx);
 }

@@ -51,7 +51,16 @@ pub(crate) struct FormatAnswer {
     pub formatted: u32,
     pub skipped: SmallVec<[SkippedUnit; 1]>,
     pub keyword_case_only: bool,
+    // ## m5-t40-fr2
+    /// Statements the scope selected (0: none, "No statement to format here").
+    pub selected: u32,
 }
+
+// ## m5-t40-fr2
+/// The most statements one run holds: a whole-document job is cut into runs of at most this
+/// many, so a cancelled request stops between them (the host's chunk size). A gap between two
+/// runs is left as written (`format_range` normalises gaps inside its range only).
+pub(crate) const MAX_RUN: usize = 2_000;
 
 /// What a fix job answers: the fixed text's edits, or why not.
 pub(crate) type FixAnswer = Result<Vec<(Range<usize>, Arc<str>)>, Refusal>;
@@ -96,12 +105,12 @@ pub(crate) fn selected(
     })
 }
 
-/// Consecutive runs of `idx` (sorted).
-fn runs(idx: &[usize]) -> Vec<Range<usize>> {
+/// Consecutive runs of `idx` (sorted), each at most [`MAX_RUN`] statements.
+pub(crate) fn runs(idx: &[usize]) -> Vec<Range<usize>> {
     let mut out: Vec<Range<usize>> = Vec::new();
     for &i in idx {
         match out.last_mut() {
-            Some(r) if r.end == i => r.end = i + 1,
+            Some(r) if r.end == i && r.len() < MAX_RUN => r.end = i + 1,
             _ => out.push(i..i + 1),
         }
     }
@@ -128,6 +137,7 @@ pub(crate) fn format_job(
     file: FileId,
     scope: &FormatScope,
     opts: &FormatOptions,
+    calls: &std::sync::atomic::AtomicUsize,
 ) -> Result<FormatAnswer, Cancelled> {
     debug_assert!(
         sql_text::stack::on_big_stack(),
@@ -138,14 +148,21 @@ pub(crate) fn format_job(
     };
     if !has_builders(&ctx) {
         let case = match opts.keyword_case {
-            KeywordCase::Preserve => return Ok(keyword_answer(Vec::new(), 0)),
+            KeywordCase::Preserve => {
+                let ranges = a.statement_ranges(file)?;
+                let n = selected(a, file, &ranges, scope)?.len();
+                return Ok(keyword_answer(Vec::new(), 0, n));
+            }
             c => c,
         };
-        return keyword_case_job(a, file, scope, case);
+        return keyword_case_job(a, file, scope, case, calls);
     }
     let ranges = a.statement_ranges(file)?;
     let picked = selected(a, file, &ranges, scope)?;
-    let mut out = FormatAnswer::default();
+    let mut out = FormatAnswer {
+        selected: u32::try_from(picked.len()).unwrap_or(u32::MAX),
+        ..FormatAnswer::default()
+    };
     let mut left = 0u32;
     for (k, run) in runs(&picked).into_iter().enumerate() {
         // ## m5-t40-fr1 (I3): a cancelled request (a newer one, or its timeout) stops between
@@ -196,12 +213,17 @@ pub(crate) fn format_job(
     Ok(out)
 }
 
-fn keyword_answer(edits: Vec<(Range<usize>, Arc<str>)>, changed: u32) -> FormatAnswer {
+fn keyword_answer(
+    edits: Vec<(Range<usize>, Arc<str>)>,
+    changed: u32,
+    selected: usize,
+) -> FormatAnswer {
     FormatAnswer {
         edits,
         formatted: changed,
         skipped: SmallVec::new(),
         keyword_case_only: true,
+        selected: u32::try_from(selected).unwrap_or(u32::MAX),
     }
 }
 
@@ -216,6 +238,7 @@ pub(crate) fn keyword_case_job(
     file: FileId,
     scope: &FormatScope,
     case: KeywordCase,
+    calls: &std::sync::atomic::AtomicUsize,
 ) -> Result<FormatAnswer, Cancelled> {
     debug_assert!(
         sql_text::stack::on_big_stack(),
@@ -233,6 +256,7 @@ pub(crate) fn keyword_case_job(
             a.statement_count(file)?;
         }
         let cover = TextRange::new(ranges[run.start].start(), ranges[run.end - 1].end());
+        calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let found = normalize_keywords(&text, cover, case, &ctx);
         // The statements of the run that changed (the edits are sorted).
         let mut last: Option<usize> = None;
@@ -251,7 +275,7 @@ pub(crate) fn keyword_case_job(
         );
     }
     edits.sort_by_key(|(r, _)| (r.start, r.end));
-    Ok(keyword_answer(edits, changed))
+    Ok(keyword_answer(edits, changed, picked.len()))
 }
 
 /// Whether `d` offers a one-click fix (R-M5-12): a lint diagnostic of a rule whose fixes are
@@ -397,6 +421,16 @@ mod tests {
     #[test]
     fn runs_group_neighbours() {
         assert_eq!(runs(&[0, 1, 3, 4, 5, 9]), vec![0..2, 3..6, 9..10]);
+        // ## m5-t40-fr2: a long run is cut every MAX_RUN statements.
+        let all: Vec<usize> = (0..MAX_RUN * 2 + 1).collect();
+        assert_eq!(
+            runs(&all),
+            vec![
+                0..MAX_RUN,
+                MAX_RUN..MAX_RUN * 2,
+                MAX_RUN * 2..MAX_RUN * 2 + 1
+            ]
+        );
         assert!(runs(&[]).is_empty());
     }
 }

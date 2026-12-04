@@ -350,30 +350,42 @@ fn the_fix_job_rechecks_the_diagnostic_text(cx: &mut TestAppContext) {
     assert_eq!(fix(cx, &d, id), FixOutcome::Refused(Refusal::Stale));
 }
 
-/// I3: keyword case over the whole document (and a SQLite reformat, which is keyword case) is
-/// linear in the statements: 4x the statements may cost at most 10x the time (one
-/// `normalize_keywords` per statement was quadratic: about 16x).
+/// I3, ## m5-t40-fr2: keyword case over the whole document (and a SQLite reformat, which is
+/// keyword case) makes one `normalize_keywords` call per run of at most 2,000 statements (each
+/// call splits the whole text, so one per statement was quadratic), counted, not timed.
 #[gpui::test]
 fn keyword_case_scales_linearly(cx: &mut TestAppContext) {
     let host = private_host();
-    let mut took = Vec::new();
-    for n in [500usize, 2000] {
+    for (n, runs) in [(500usize, 1usize), (2000, 1), (4500, 3)] {
         let text: String = (0..n)
             .map(|i| format!("select c{i} from t where a = {i};\n"))
             .collect();
         let d = LDoc::open(cx, &host, &text, sqlite());
-        let t0 = std::time::Instant::now();
         let o = format(cx, &d, FormatScope::Document, false);
-        let sqlite_took = t0.elapsed();
-        assert_eq!(o.formatted as usize, n);
+        assert_eq!((o.formatted as usize, o.selected as usize), (n, n));
+        assert_eq!(d.svc.normalize_calls(), runs, "sqlite, {n} statements");
         let d = LDoc::open(cx, &host, &text, pg());
-        let t0 = std::time::Instant::now();
         let o = format(cx, &d, FormatScope::Document, true);
-        let pg_took = t0.elapsed();
         assert_eq!(o.formatted as usize, n);
-        took.push((sqlite_took, pg_took));
+        assert_eq!(
+            d.svc.normalize_calls(),
+            runs,
+            "pg keyword case, {n} statements"
+        );
     }
-    let ratio = |a: Duration, b: Duration| b.as_secs_f64() / a.as_secs_f64().max(1e-3);
-    let (s, p) = (ratio(took[0].0, took[1].0), ratio(took[0].1, took[1].1));
-    assert!(s < 10.0 && p < 10.0, "sqlite x{s:.1}, pg x{p:.1}: {took:?}");
+}
+
+/// ## m5-t40-fr2: keyword case on text already in upper case changes nothing, but its scope
+/// held a statement ("Already formatted", not "No statement to format here"); a caret between
+/// statements selects none.
+#[gpui::test]
+fn the_scope_says_already_formatted_or_nothing_here(cx: &mut TestAppContext) {
+    let host = private_host();
+    let text = "SELECT a FROM t;\n\nSELECT b FROM u;";
+    let d = LDoc::open(cx, &host, text, pg());
+    let o = format(cx, &d, FormatScope::Caret(3), true);
+    assert!(o.edits.is_empty());
+    assert_eq!((o.formatted, o.selected), (0, 1));
+    let o = format(cx, &d, FormatScope::Caret(17), true);
+    assert_eq!(o.selected, 0);
 }

@@ -119,7 +119,8 @@ fn landed(v: &mut EditorView, asked: u64, outcome: FormatOutcome, cx: &mut Conte
         // Nothing to change: the status bar says so (NOTES surface 8: no toast). ## m5-t40-fr1
         // (m5): "Already formatted" only when a statement was formatted; with none in the scope
         // (a caret between statements, a `-- hacivat-format: off` region) it says so instead.
-        let id = if outcome.formatted > 0 {
+        // ## m5-t40-fr2: by the scope (keyword case on upper-case text is "already").
+        let id = if outcome.selected > 0 {
             "hv-format-already"
         } else {
             "hv-format-nothing"
@@ -171,11 +172,30 @@ pub(crate) fn map_offset(p: usize, edits: &[(Range<usize>, Arc<str>)], olds: &[S
             let before = old
                 .get(..p - range.start)
                 .map_or(0, |b| b.chars().filter(|c| !c.is_whitespace()).count());
-            return start + after_nonblank(text, before);
+            // ## m5-t40-fr2: a caret right before a word stays right before it.
+            let on_word = old
+                .get(p - range.start..)
+                .and_then(|r| r.chars().next())
+                .is_some_and(|c| !c.is_whitespace());
+            return start
+                + if on_word {
+                    before_nonblank(text, before)
+                } else {
+                    after_nonblank(text, before)
+                };
         }
         break;
     }
     (p as isize + delta).max(0) as usize
+}
+
+/// The byte offset in `text` of its non-blank character after `n` others (past its last: its
+/// end).
+fn before_nonblank(text: &str, n: usize) -> usize {
+    text.char_indices()
+        .filter(|(_, c)| !c.is_whitespace())
+        .nth(n)
+        .map_or(text.len(), |(i, _)| i)
 }
 
 /// The byte offset in `text` just after its `n`-th non-blank character (0: its start; past
@@ -239,5 +259,14 @@ mod tests {
         let old = "select a\n    from t";
         let edits = [e(0..6, "SELECT"), e(8..18, "\nFROM")];
         assert_eq!(map(16, &edits, old), 12);
+    }
+
+    /// ## m5-t40-fr2 (the re-review's probe): the real formatter's `select\ta\tfrom\tt` edits;
+    /// the caret right before `from` stays right before `FROM`.
+    #[test]
+    fn probe_caret_right_before_a_keyword_in_a_coalesced_edit() {
+        let old = "select\ta\tfrom\tt";
+        let edits = [e(0..7, "SELECT "), e(8..14, " FROM ")];
+        assert_eq!(map(9, &edits, old), 9);
     }
 }

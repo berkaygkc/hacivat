@@ -84,6 +84,9 @@ pub struct FormatOutcome {
     /// formatter has no layout for (SQLite; NOTES surface 8's "Keyword case changed in N
     /// statements").
     pub keyword_case_only: bool,
+    // ## m5-t40-fr2 (named item)
+    /// Statements the scope selected (0: none, so nothing could be formatted there).
+    pub selected: u32,
 }
 
 // ## m5-t01b-seams

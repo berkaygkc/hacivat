@@ -128,15 +128,25 @@ pub(crate) fn probe(
     };
     // ## m3a-f1-followups: one path for read-write and read-only sessions (F1-c).
     let (seq, answer) = probe_by_exec(&session, sql);
+    // ## m5-t40-fr2 (named lines): the answer counts only while this is still the console's
+    // probe of the same binding (`e.request`, bumped by `rebind`; `e.probe`, replaced by a newer
+    // probe): a late answer of an older probe or session sets neither the context nor the
+    // facts.
+    let generation = super::console_exec(cx, console).map(|e| e.request);
     update_console_exec(cx, console, |e| e.probe = Some(seq));
     cx.spawn(async move |cx| {
         let answer = answer.await;
         cx.update(|cx| {
+            let current = super::console_exec(cx, console)
+                .is_some_and(|e| Some(e.request) == generation && e.probe == Some(seq));
             update_console_exec(cx, console, |e| {
                 if e.probe == Some(seq) {
                     e.probe = None;
                 }
             });
+            if !current {
+                return;
+            }
             let (ctx, row) = match answer {
                 Answer::Value(row) => (
                     SqlContext::Known(dialect_ctx(kind, version.as_ref(), row.as_deref())),

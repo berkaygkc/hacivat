@@ -705,6 +705,9 @@ pub struct SqlLanguageService {
     fix_ids: Cell<u64>,
     /// Test hook: fix verification finds the PG oracle unavailable.
     fix_oracle_down: Arc<std::sync::atomic::AtomicBool>,
+    // ## m5-t40-fr2
+    /// How many `normalize_keywords` calls this service's jobs made (a test reads it).
+    normalize_calls: Arc<AtomicUsize>,
 }
 
 // ## m5-t36
@@ -782,6 +785,7 @@ impl Default for SqlLanguageService {
             format: Cell::new(FormatSettings::default()),
             fix_ids: Cell::new(0),
             fix_oracle_down: Arc::default(),
+            normalize_calls: Arc::default(),
         }
     }
 }
@@ -1816,6 +1820,14 @@ impl SqlLanguageService {
             .collect()
     }
 
+    // ## m5-t40-fr2
+    /// Test hook: how many `normalize_keywords` calls this service's keyword-case jobs made
+    /// (one per run of at most `MAX_RUN` statements).
+    #[doc(hidden)]
+    pub fn normalize_calls(&self) -> usize {
+        self.normalize_calls.load(Ordering::Relaxed)
+    }
+
     // ## m5-t40-fr1 (I4b)
     /// Test hook: the text fix `fix` remembers for its diagnostic's range becomes `text`, so a
     /// test reaches `fix_job`'s second line of defence (C-M5-9: the range's text in the asked
@@ -1918,13 +1930,20 @@ impl SqlLanguageService {
         };
         let opts = crate::format_preview::format_options(&self.format.get());
         let down = self.fix_oracle_down.clone();
+        let calls = self.normalize_calls.clone();
         let read: ReadFn<FormatAnswer> = Box::new(move |a, f| {
             with_oracle(&down, || {
                 if keyword_case {
                     // The command is "Keyword case: UPPER" (`hv-cmd-editor-keyword-case`).
-                    crate::format::keyword_case_job(a, f, &scope, sql_fmt::KeywordCase::Upper)
+                    crate::format::keyword_case_job(
+                        a,
+                        f,
+                        &scope,
+                        sql_fmt::KeywordCase::Upper,
+                        &calls,
+                    )
                 } else {
-                    crate::format::format_job(a, f, &scope, &opts)
+                    crate::format::format_job(a, f, &scope, &opts, &calls)
                 }
             })
         });
@@ -1960,6 +1979,7 @@ impl SqlLanguageService {
                             formatted: value.formatted,
                             skipped: value.skipped,
                             keyword_case_only: value.keyword_case_only,
+                            selected: value.selected,
                         },
                         cx,
                     );

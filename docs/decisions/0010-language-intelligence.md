@@ -9291,3 +9291,28 @@ probe 4 → `sql_mode_facts_never_outlive_their_probe`.)
   - m9: the stale "Empty until Task 40" / "still decline" docs are corrected.
   - m10: keyword case has its own `ReqKind::KeywordCase`, so a reformat and a keyword-case
     request never drop each other's replies.
+
+## m5-t40-fr2 — follow-ups after the round 1 approval
+
+- **A probe answer counts only for its own probe of its own binding.** `exec_ui::context::probe`
+  takes the console's request generation (`e.request`, bumped by `rebind`) when it sends; its
+  answer sets the context and the lint facts only while that generation and `e.probe == Some(seq)`
+  still hold. A late answer of an older probe or session is dropped (it still clears its own
+  `e.probe`). Test `a_late_probe_answer_sets_nothing`.
+- **`rebind` resets the lint facts** (named line `lint_wiring::on_probe(console, None, None)`):
+  the old session's `sql_mode` and profile go at once. Test `rebind_resets_the_facts`.
+- **Carets right before a word** (supersedes `## m5-t40-fr1` I2 for that case): inside a
+  replaced range, a caret whose old character is not blank goes to the start of the (n+1)-th
+  non-blank character of the new text (n: the non-blank characters before it); a caret in
+  blanks still goes after the n-th. `probe_caret_right_before_a_keyword_in_a_coalesced_edit`
+  (the re-review's probe: `select\ta\tfrom\tt`, caret 9 stays 9).
+- **"No statement to format here" follows the scope.** `FormatOutcome::selected` (named item,
+  ADR 0007's seam) counts the statements the scope selected; the editor says
+  `hv-format-nothing` only when it is 0, so keyword case on text already in upper case says
+  "Already formatted". Test `the_scope_says_already_formatted_or_nothing_here`.
+- **Whole-document jobs are cut into runs** of at most `MAX_RUN` = 2,000 statements (the host's
+  chunk size), so a document has a cancellation point every 2,000 statements. A gap between two
+  runs is left as written (`format_range` normalises gaps inside its range only).
+- **`keyword_case_scales_linearly` counts, not times:** the service counts `normalize_keywords`
+  calls (test hook `normalize_calls`); 500 and 2,000 statements take one call, 4,500 take three,
+  for a SQLite reformat and PostgreSQL keyword case alike.
