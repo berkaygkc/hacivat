@@ -357,12 +357,9 @@ pub trait Presenter: 'static {
     }
 
     // ## m5-t39x
-    /// The message of a boundary refinement's `MissingSemicolonSuspected` hint (SPLIT-03).
-    /// Default: its Fluent id.
-    fn missing_semicolon(&self, doc: DocId) -> SharedString {
-        let _ = doc;
-        SharedString::new_static("hv-diag-missing-semicolon")
-    }
+    /// The message of a boundary refinement's `MissingSemicolonSuspected` hint (SPLIT-03),
+    /// rendered by the app (this crate has no UI text).
+    fn missing_semicolon(&self, doc: DocId) -> SharedString;
 }
 
 // ## m5-t39x

@@ -10206,8 +10206,9 @@ append kept and `SqlLanguageService`'s fields of both sides initialised in `Defa
   app's presenter, then adds the boundary refinement's `MissingSemicolonSuspected` hints. **No
   presenter, no diagnostics**: nothing unrendered (a raw code or English) is ever answered.
 - `Presenter` gains `diagnostic(doc, &Diag, &DiagRead, &mut EditorDiagnostic)` and
-  `missing_semicolon(doc)` (defaults: nothing changes / the id). `DiagRead` gives the presenter
-  the document's dialect and a reader of its text, since the trait call has no `cx`.
+  `missing_semicolon(doc)` (the first defaults to no change; the second has no default: this
+  crate holds no UI text, `l10n check` L900). `DiagRead` gives the presenter the document's
+  dialect and a reader of its text, since the trait call has no `cx`.
 - The app's `AppPresenter` holds the app's `Arc<L10n>` (a language switch swaps its runtime in
   place, `l10n_global::switch_locale`), and renders with T39's rules unchanged: the Fluent
   message of `(code, args)`, the SQLite DQS wording and warning (C-M5-10, `## m5-t39-fr1` I1),
