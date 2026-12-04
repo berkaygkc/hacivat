@@ -9581,3 +9581,42 @@ mutation check of the rewritten refinement test.)
   today), a `HoverTarget::Service` id the presenter maps per document, and the host's
   `EditorEvent::HoverAction` routed to `explorer::live::reveal`: three crates and a new
   `HoverInfo` field the other W6 tasks read, not a small change.
+
+## m5-t39-fr2 — re-review minors (supersedes the m5-t39-fr1 points named below)
+
+(Re-review of `c8d046b2`: APPROVE with four minors. F1 and F3 are fixed here; F2 and F4 are
+carries.)
+
+- **F1, the server encoding (supersedes `## m5-t39-fr1`'s "asked once").** An entry is keyed
+  by the session it was asked on (`SessionId`): after a rebind the console's new session is
+  asked again, so an answer never carries across servers. Asking marks the entry `Asking`
+  (later errors keep characters meanwhile and do not ask again); only a real reply latches
+  `Chars` or `Bytes`. An error reply clears the entry, so the next positioned error asks
+  again. One such reply is the session's `FailedNeedsRollback` inside a failed PostgreSQL
+  transaction (a Manual-mode `BEGIN` whose statement failed); a lost connection is another.
+  A reply only moves its own ask's entry. Test:
+  `a_refused_encoding_question_is_asked_again_after_rollback`. In Manual mode the editor's
+  statement fails with a position inside the user's transaction; Hacivat runs it under
+  `SAVEPOINT hv_cursor`, so the statement alone leaves the transaction open. The `SHOW` is
+  then refused with the server's 25P02, which fails the transaction. The session's own
+  `FailedNeedsRollback` answer takes the same error path. Nothing is latched and the error
+  stays in characters. After the rollback the next positioned error asks again (the
+  connection heard `SHOW server_encoding` twice) and is placed by bytes (`SQL_ASCII`).
+  Mutation: latching an error reply as characters fails the test.
+- **F3, the refinement thread.** Each job on `hacivat-refine` runs under `catch_unwind`. A
+  panicking job ends only itself: its answer's sender drops, the pass fails closed and the
+  provisional split stands. The thread lives on for every later refinement of the process.
+  Unit test: `a_panicking_refinement_job_leaves_the_thread_running`.
+- **F2: carry (T43).** The refinement queue is FIFO across documents. Behind a busy oracle,
+  stale jobs wait their turn; each answers at once when reached (its version gate), but the
+  queue still grows by one job per keystroke. T43 should do one of two things: coalesce the
+  queue to the newest job per document, or check staleness while a job waits (drop a
+  superseded job before it reaches the thread).
+- **F4: carry (T44).** A hover reads cached libpg_query verdicts only (`cached_at`). While a
+  statement's diagnostics job is in flight, a hover at the same version answers `Unavailable`
+  for it, so only the statement's own errors stand. The drawn squiggles can meanwhile be the
+  held previous version's (R-M5-13), which may show a PostgreSQL error the hover does not
+  name. They agree again once the verdict lands. Test-backed:
+  `a_hover_reads_no_verdict_until_the_diagnostics_verdict_lands`
+  (`hacivat-sql-editor/src/diagnostics.rs`). T44 decides whether a hover over a held squiggle
+  should name the held message or wait briefly for the verdict.
