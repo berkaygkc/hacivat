@@ -1,0 +1,33 @@
+# libFuzzer dictionary for `classify_switch_monotone` (M5 Task 26 fix round 6): the shapes that
+# drive `sqlparser`'s recursion (ADR 0005 `## m5-t26`, "Fix round 6";
+# `crates/sql/sql-safety/tests/deep_inputs.rs`). The nightly job adds it to the three grammars'
+# dictionaries and seeds each shape past its bound.
+" JOIN t"
+" JOIN t ON 1 = 1"
+" INNER JOIN t"
+" CROSS JOIN t"
+" NATURAL JOIN t"
+" STRAIGHT_JOIN t"
+" LEFT JOIN t ON 1 = 1"
+" RIGHT JOIN t"
+" FULL JOIN t"
+"t JOIN ("
+", t"
+"(("
+"))"
+"(SELECT "
+"(SELECT * FROM "
+") x"
+"CASE WHEN 1 THEN "
+" END"
+" WHEN 1 THEN 1"
+" UNION SELECT 1"
+" UNION (SELECT 1)"
+"NOT "
+"- "
+" AND 1"
+", c AS (SELECT * FROM c)"
+# ## m5-t26 (CI 47230034461): an own-parse failure in a script (the target's first crash).
+"CALL \"lower\"(1); "
+"; SELECT 1"
+"\""

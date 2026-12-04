@@ -2,6 +2,15 @@
 //! `Visit`, unioned with the lexer pre-scan. Combine rule `MostDangerousOfAll { deny_if_any_fails:
 //! true }` (`alg/11` :66).
 //!
+//! ## m5-t26: **the reference only.** Since the switch `plan_for` never answers the interim
+//! plan; `classify_interim_reference` (the pre-switch orchestration, R-M5-26's property and the
+//! nightly `classify_switch_monotone`) and Task 10's harness [`classify_interim`] are its only
+//! callers. Task 45 deletes this orchestration; the `sqlparser` reading it calls
+//! (`backend::second_opinion`, `views`, `own::finalize`) stays. The plan's
+//! `cfg(any(test, feature = "interim-reference"))` gate is not applied: the feature would be a
+//! manifest edit, and integration tests and the fuzz target link the library without `cfg(test)`
+//! (ADR 0005 `## m5-t26`).
+//!
 //! For each statement range:
 //!
 //! 1. **Lex** it with our lexer. A lexing error is `LexError`; an `AmbiguousCommentEnd` comment
@@ -46,7 +55,7 @@ use super::prescan::{self, Acc, Describe, Toks};
 use crate::classify::{ClassifyCtx, Expect};
 use crate::effects::EffectSet;
 use crate::reason::{Reason, ReasonCode};
-use crate::report::{BackendVersion, SafetyReport, StmtKind, StmtReport, merge};
+use crate::report::{SafetyReport, StmtKind, StmtReport, merge};
 // ## m5-t23: the `sqlparser` reading and the threshold views, moved out of this module (C2).
 pub(crate) use super::second_opinion::SQLPARSER;
 use super::second_opinion::{Walk, agreement, mysql_dml_as_parsed, parse, sql_dialect_for};
@@ -54,11 +63,9 @@ use crate::views::{MAX_READING_BYTES, blank, statement_views, supported};
 // ## m5-t23: the statement report both orchestrations build, moved to `own` (C2).
 use super::own::{finalize, mark_unknown};
 
-/// The lexer pre-scan's version (`prescan`), recorded in `SafetyReport.backends`.
-pub(crate) const PRESCAN: BackendVersion = BackendVersion {
-    name: "lexer-prescan",
-    version: "1",
-};
+// ## m5-t26: the pre-scan's version lives with the own backend (Task 23's carry: out of this
+// module before Task 45 deletes it).
+pub(crate) use super::own::PRESCAN;
 
 /// How deep a narrow `EXPLAIN` may nest before the inner statement is not classified.
 const MAX_EXPLAIN_DEPTH: u8 = 2;
@@ -154,6 +161,8 @@ fn classify_interim_here(sql: &str, ctx: &ClassifyCtx) -> SafetyReport {
         classified_len: u32::try_from(sql.len()).unwrap_or(u32::MAX),
         classified_hash: crate::fingerprint::classified_hash(sql),
         dialect: Some(ctx.dialect.id),
+        // ## m5-t26
+        own_parser_gap: Vec::new(),
     }
 }
 

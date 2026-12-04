@@ -452,8 +452,25 @@ fn drop_truncate_comment() {
     ] {
         rejects(text);
     }
-    for text in ["DROP DATABASE d", "DROP ROLE r", "DROP OWNED BY r"] {
+    for text in ["DROP DATABASE d", "DROP ROLE r", "DROP OWNED r"] {
         assert_eq!(kind_of(text), StmtKind::Unknown, "{text}");
+        strict_rejects(text);
+    }
+    // ## m5-t26 (R-M5-92, named exception): `DROP OWNED BY role, …` is a statement of its own.
+    for text in [
+        "DROP OWNED BY r",
+        "DROP OWNED BY r, \"Q\", CURRENT_USER CASCADE",
+        "drop owned by session_user restrict",
+    ] {
+        accepts(text, StmtKind::DropOwned);
+    }
+    for text in [
+        "DROP OWNED BY",
+        "DROP OWNED BY none",
+        "DROP OWNED BY r,",
+        "DROP OWNED BY select",
+        "DROP OWNED BY r CASCADE RESTRICT",
+    ] {
         strict_rejects(text);
     }
     for text in [

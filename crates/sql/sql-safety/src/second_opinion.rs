@@ -41,7 +41,23 @@ pub struct SecondOpinion {
 /// sqlparser's opinion of `view` (already lexed as `lexed`, from `LexState::Initial` with
 /// `d`'s profile and modes) under `d`: what its parse and the moved walk read, in the default
 /// classification context (no function allowlist, no catalog, no search path).
+///
+/// ## m5-t26 (fix round 6): it runs on a classifier stack (here on a classifier thread, else on
+/// a scoped one, as `classify` does): `sqlparser` recurses through what it parses, and a caller's
+/// small stack overflowed at 18 nested parentheses in a debug build. A view over the statement
+/// bounds (`MAX_JOIN_CHAIN`, the operator chains) is never parsed (`TooComplex`); a thread that
+/// cannot start or panics is an unparsed `EffectsUnknown` opinion.
 pub fn opinion(d: &DialectCtx, view: &str, lexed: &Lexed) -> SecondOpinion {
     let ctx = ClassifyCtx::new(*d, ClientFlavor::None, Expect::SingleStatement);
-    crate::backend::second_opinion::read(view, lexed, &ctx).opinion
+    crate::classify::on_classifier_stack(
+        || crate::backend::second_opinion::read(view, lexed, &ctx).opinion,
+        || SecondOpinion {
+            parsed: false,
+            kind: None,
+            effects: EffectSet::UNKNOWN,
+            flags: RiskFlags::empty(),
+            reasons: smallvec::smallvec![Reason::new(ReasonCode::EffectsUnknown)],
+            token_agreement: Err(ReasonCode::EffectsUnknown),
+        },
+    )
 }

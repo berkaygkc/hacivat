@@ -1640,6 +1640,13 @@ pub(crate) fn read(view: &str, lexed: &Lexed, ctx: &ClassifyCtx) -> Reading {
         // Nothing to read (an inactive executable comment alone): no statement, no doubt.
         return finish(acc, false, Ok(()), false);
     }
+    // ## m5-t26 (fix round 6): the statement bounds hold on every path to `sqlparser`, the
+    // public `opinion` included (the backends checked them already): past one its recursion
+    // can overflow the stack, so it never runs.
+    if crate::classify::chains_exceed(view, lexed, d) {
+        acc.doubt(ReasonCode::TooComplex, whole);
+        return finish(acc, false, Err(ReasonCode::TooComplex), false);
+    }
     let dialect = sql_dialect_for(d);
     let tokens = Tokenizer::new(dialect, view)
         .with_unescape(false)

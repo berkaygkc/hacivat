@@ -82,6 +82,8 @@ stmt_kinds! {
     /// PG `ALTER … RENAME` (`RenameStmt`); MySQL `RENAME TABLE|USER`.
     Rename => RENAME_STMT,
     Drop => DROP_STMT,
+    /// ## m5-t26 (R-M5-92): PG `DROP OWNED BY role, …` (`DropOwnedStmt`).
+    DropOwned => DROP_OWNED_STMT,
     Truncate => TRUNCATE_STMT,
     Comment => COMMENT_STMT,
     Grant => GRANT_STMT,

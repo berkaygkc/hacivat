@@ -339,3 +339,8 @@ ObjectSignature =
 | QualifiedName '(' ('op' | Param (',' Param)* ('ORDER' 'BY' Param (',' Param)*)? | 'ORDER' 'BY' Param (',' Param)*) ')'
 | QualifiedName 'USING' Name
 | 'FOR' TypeRef 'LANGUAGE' Name
+
+// ## m5-t26 (R-M5-92, named exception): `DROP OWNED BY role [, …] [CASCADE | RESTRICT]`
+// (`DropOwnedStmt`; each role a `RoleSpec`, a `NAME`).
+DropOwnedStmt =
+  'DROP' 'OWNED' 'BY' Name (',' Name)* ('CASCADE' | 'RESTRICT')?
