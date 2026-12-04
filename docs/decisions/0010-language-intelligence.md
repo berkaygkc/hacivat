@@ -9476,3 +9476,13 @@ effects, reasons and gate class, on an unknown version and on 10.6.28.
 - R-M5-98: MariaDB `EXECUTE IMMEDIATE` is denied everywhere until a grammar reads it.
 - Carry: a grammar task reads MariaDB `EXECUTE IMMEDIATE` and `CREATE SERVER` as
   `DynamicSql`/`EffectsUnknown`.
+
+## m5-t26-ci-review — the re-review of `c1581c4f` (the record is ADR 0005 `## m5-t26`)
+
+- I-1: on the switched plans, a lexing reading pre-decided after its backend read no longer
+  ends the readings; the other readings' evidence unites with it. A pre-decision taken before
+  any read still returns at once.
+- M-1: unit tests with a fake backend cover the evidence kept on a count mismatch, a
+  pre-decided alternative reading and two readings cut differently. Mutating each branch fails
+  a test.
+- M-2: a pre-decided union always names a deciding reason (`AmbiguousBoundary` by default).

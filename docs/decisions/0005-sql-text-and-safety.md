@@ -3195,3 +3195,37 @@ Three failures, each fixed:
 - **Carry (a later grammar task):** read MariaDB `EXECUTE IMMEDIATE` and `CREATE SERVER` as
   `DynamicSql` / `EffectsUnknown`. That restores `Admin`'s confirmation, and the sec1 row asks
   first again.
+
+### CI review of `c1581c4f` (I-1, M-1, M-2)
+
+The security re-review found `c1581c4f` safe: across 89,907 texts, no decision and no
+`pre_decision[0]` changed. It asked for one fix and test gaps.
+
+- **I-1: a base reading pre-decided after its read now meets the other readings.**
+  - The problem: `classify_readings` returned early whenever the first lexing reading was
+    pre-decided. So when the `m5-sec1` rule decided the default reading, the `ANSI_QUOTES`
+    reading was never classified, and its evidence was lost. Example: `CALL "lower"(1); SELECT
+    "get_lock"('a', 1)` lost `ADVISORY_LOCK`, `AdvisoryLock` and `FnDenylisted`.
+  - The fix: `classify_with_read` reports how many statements the backend read when it
+    pre-decided after that read. On the switched plans such a report goes on to the
+    alternative readings, and `union_readings` unites them.
+  - A pre-decision taken before any backend read (L0, the pre-pass, the split) still returns
+    at once. So does every reference pre-decision.
+  - The "one statement" test that skips an unterminated reading counts the base reading's
+    statements on the switched plans, because a pre-decided report keeps no item.
+  - Tests:
+    - the reviewer's inputs, added to `an_own_parse_failure_keeps_the_union`;
+    - `scripts_of_golden_cases_with_refused_neighbours_keep_the_union`: every own-plan golden
+      case before and after `CALL "lower"(1)` and `SELECT "sleep"(1)`, modes unknown and known.
+- **M-1: every evidence branch is now covered by a unit test** (`classify.rs` tests, with the
+  fake backend):
+  - `a_count_mismatch_keeps_the_backends_evidence_on_a_switched_plan`;
+  - `union_readings_keeps_both_readings_after_a_pre_decision` (a pre-decided alternative
+    reading on either side, two readings cut differently, the reference shape);
+  - `ambiguous_keeps_the_items_reasons_on_a_switched_plan`.
+  - Each of the review's mutations (`keeps_evidence` off; the `m5-sec1` and item-mismatch
+    evidence dropped; the `union_readings` keep branch and `pre_decide`'s found reasons off),
+    plus the I-1 early return and the M-2 default, fails a test.
+- **M-2: a pre-decided union always names a deciding reason.** If neither reading's
+  pre-decision names one, `union_readings` puts `AmbiguousBoundary` first, never `Some([])`.
+  This applies on both plans, and the production "unanalysed" text is unchanged.

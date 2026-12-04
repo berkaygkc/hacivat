@@ -1712,6 +1712,15 @@ fn an_own_parse_failure_keeps_the_union() {
         "SELECT \"a\" FROM t; CALL \"p\"(1); SELECT 2",
         "CALL \"lower\"(1); SELECT 1 FROM t0 JOIN t1 JOIN t2",
         "PREPARE s FROM 'SELECT 1'; CALL \"lower\"(1)",
+        // CI review I-1: the base reading pre-decided after its read, the `ANSI_QUOTES`
+        // reading's evidence (`"get_lock"` and `"sleep"` are calls there) must join it.
+        "CALL \"lower\"(1); SELECT \"get_lock\"('a', 1)",
+        "CALL \"lower\"(1); SELECT \"sleep\"(1)",
+        "CALL \"p\"(1); SELECT \"sleep\"(1)",
+        "CALL \"p\"(1); SELECT \"get_lock\"('a', 1)",
+        "DELETE FROM \"t\"; SELECT \"sleep\"(1)",
+        "CALL \"lower\"(1); SELECT * FROM \"t\" FOR UPDATE",
+        "SELECT \"sleep\"(1); CALL \"lower\"(1); SELECT \"get_lock\"('a', 1)",
     ] {
         failures.extend(
             fuzz_check(text)
@@ -1746,6 +1755,21 @@ fn an_own_parse_failure_keeps_the_union() {
 /// as a refused statement before a later one, is what a lone statement never meets).
 #[test]
 fn scripts_of_golden_cases_keep_the_union() {
+    golden_script_sweep(&["SELECT 1"]);
+}
+
+/// ## m5-t26 (CI review I-1): the sweep with neighbours that are no plain read: one our
+/// Strict parser refuses (`CALL "lower"(1)`: the script is pre-decided after its read) and
+/// calls the `ANSI_QUOTES` reading reads differently, so the readings' evidence must unite
+/// after a pre-decision too.
+#[test]
+fn scripts_of_golden_cases_with_refused_neighbours_keep_the_union() {
+    golden_script_sweep(&["CALL \"lower\"(1)", "SELECT \"sleep\"(1)"]);
+}
+
+/// Every golden case of the own plan's dialects in a script before and after each of
+/// `neighbours`, modes unknown and known: the switched report holds the interim one.
+fn golden_script_sweep(neighbours: &[&str]) {
     let mut failures = Vec::new();
     let mut n = 0;
     for case in golden::cases() {
@@ -1753,10 +1777,13 @@ fn scripts_of_golden_cases_keep_the_union() {
         if !matches!(d, DialectId::MySql | DialectId::MariaDb | DialectId::Sqlite) {
             continue;
         }
-        for text in [
-            format!("{};\nSELECT 1", case.sql),
-            format!("SELECT 1;\n{}", case.sql),
-        ] {
+        let texts = neighbours.iter().flat_map(|nb| {
+            [
+                format!("{};\n{nb}", case.sql),
+                format!("{nb};\n{}", case.sql),
+            ]
+        });
+        for text in texts {
             n += 1;
             for expect_known in [false, true] {
                 let mut c =

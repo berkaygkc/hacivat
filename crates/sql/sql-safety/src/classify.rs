@@ -335,11 +335,20 @@ fn classify_readings(sql: &str, ctx: &ClassifyCtx, plan: Plan) -> SafetyReport {
     if plan.is_pg() {
         return classify_pg_readings(sql, ctx, plan);
     }
-    let base = classify_with(sql, ctx, plan, plan.backend());
-    if ctx.modes_known || sql.len() > ctx.limits.max_bytes || base.pre_decision.is_some() {
+    let mut read_after = None;
+    let base = classify_with_read(sql, ctx, plan, plan.backend(), &mut read_after);
+    let keep = plan.keeps_evidence();
+    // ## m5-t26 (CI review I-1): on the switched plans a report pre-decided only *after* its
+    // backend read the text still meets the other readings, so their evidence joins it
+    // (`union_readings`); one pre-decided before any reading (L0, the pre-pass, the split)
+    // has nothing to add.
+    let decided_unread = base.pre_decision.is_some() && !(keep && read_after.is_some());
+    if ctx.modes_known || sql.len() > ctx.limits.max_bytes || decided_unread {
         // Known modes: one reading. Oversized or already pre-decided: nothing to add.
         return base;
     }
+    // How many statements the base reading holds (a pre-decided report keeps no item).
+    let statements = read_after.unwrap_or(base.items.len());
     let readings = mode_readings(sql, ctx);
     if readings.len() < 2 {
         return base;
@@ -361,18 +370,25 @@ fn classify_readings(sql: &str, ctx: &ClassifyCtx, plan: Plan) -> SafetyReport {
         if taken.iter().any(|t| same_cut(t, &alt)) {
             continue;
         }
-        if united.items.len() <= 1 && runs_unterminated(sql, &alt) {
+        // The reference keeps its frozen test (the united report's items); the switched plans
+        // count the base reading's statements, which a pre-decision does not erase.
+        let one = if keep {
+            statements <= 1
+        } else {
+            united.items.len() <= 1
+        };
+        if one && runs_unterminated(sql, &alt) {
             continue;
         }
         // Fix round 3, R2-M1: a reading that ends statements elsewhere is another boundary.
         if semicolons(&alt) != base_semicolons {
-            return ambiguous(united, plan.keeps_evidence());
+            return ambiguous(united, keep);
         }
         taken.push(alt);
         let mut other = ctx.clone();
         other.dialect.modes = *modes;
         let alt_report = classify_with(sql, &other, plan, plan.backend());
-        united = union_readings(united, alt_report, plan.keeps_evidence());
+        united = union_readings(united, alt_report, keep);
     }
     united
 }
@@ -556,57 +572,37 @@ fn union_readings(mut a: SafetyReport, b: SafetyReport, keep: bool) -> SafetyRep
             .zip(&b.items)
             .all(|(x, y)| x.range == y.range);
     if a.pre_decision.is_some() || b.pre_decision.is_some() || !same_cut {
-        let either = a.pre_decision.is_some() || b.pre_decision.is_some();
-        let (b_effects, b_flags) = (b.request_effects, b.flags);
-        let b_reasons: Vec<Reason> = b
-            .pre_decision
-            .iter()
-            .flatten()
-            .cloned()
-            .chain(
-                b.items
-                    .iter()
-                    .filter(|_| keep)
-                    .flat_map(|i| i.reasons.iter().cloned()),
-            )
-            .collect();
-        if keep {
-            a.request_effects |= b_effects;
-            a.flags |= b_flags;
-        }
-        // `a`'s pre-decision first, then `b`'s, then (keeping) the items' evidence; a union
-        // of two readings cut differently and decided by neither is `AmbiguousBoundary`.
-        let first = if either {
-            Vec::new()
-        } else {
-            vec![Reason::new(ReasonCode::AmbiguousBoundary)]
-        };
-        let a_pre = a.pre_decision.take().unwrap_or_default();
-        let a_found: Vec<Reason> = if keep {
-            a.items
-                .iter()
-                .flat_map(|i| i.reasons.iter().cloned())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        a.items.clear();
-        let mut ordered = a_pre;
-        for x in b
-            .pre_decision
-            .iter()
-            .flatten()
-            .cloned()
-            .chain(first)
-            .chain(a_found)
-            .chain(b_reasons)
-        {
-            if !ordered.contains(&x) {
-                ordered.push(x);
+        // The deciding reasons: `a`'s pre-decision, then `b`'s; when neither names one (two
+        // readings cut differently, or an empty pre-decision: CI review M-2),
+        // `AmbiguousBoundary`, so `pre_decision[0]` always names why.
+        let mut deciding = a.pre_decision.take().unwrap_or_default();
+        for x in b.pre_decision.iter().flatten() {
+            if !deciding.contains(x) {
+                deciding.push(x.clone());
             }
         }
-        a.pre_decision = Some(Vec::new());
-        return pre_decide(a, ordered, keep);
+        if deciding.is_empty() {
+            deciding.push(Reason::new(ReasonCode::AmbiguousBoundary));
+        }
+        // Keeping (the switched plans): then both readings' evidence, `a`'s items' reasons
+        // before `b`'s, and `b`'s effects and flags with `a`'s.
+        if keep {
+            a.request_effects |= b.request_effects;
+            a.flags |= b.flags;
+            let found: Vec<Reason> = a
+                .items
+                .iter()
+                .chain(&b.items)
+                .flat_map(|i| i.reasons.iter().cloned())
+                .collect();
+            for x in found {
+                if !deciding.contains(&x) {
+                    deciding.push(x);
+                }
+            }
+        }
+        a.items.clear();
+        return pre_decide(a, deciding, keep);
     }
     for (x, mut y) in a.items.iter_mut().zip(b.items) {
         if class_of(y.effects) > class_of(x.effects) {
@@ -659,6 +655,21 @@ fn classify_with(
     ctx: &ClassifyCtx,
     plan: Plan,
     backend: Option<&dyn Backend>,
+) -> SafetyReport {
+    classify_with_read(sql, ctx, plan, backend, &mut None)
+}
+
+// ## m5-t26 (CI review I-1)
+/// [`classify_with`], and in `read_after` how many statements the backend read when the report
+/// was pre-decided *after* that read (the `m5-sec1` character-set rule, a backend's item
+/// mismatch); `None` for a report that is not pre-decided or was pre-decided before any backend
+/// read the text (L0, the pre-pass, the split).
+fn classify_with_read(
+    sql: &str,
+    ctx: &ClassifyCtx,
+    plan: Plan,
+    backend: Option<&dyn Backend>,
+    read_after: &mut Option<usize>,
 ) -> SafetyReport {
     let decided = |reasons: Vec<Reason>| {
         let mut r = SafetyReport::pre_decided(sql, cheap_fingerprint(sql, ctx), reasons);
@@ -734,6 +745,7 @@ fn classify_with(
         // A backend that does not answer one report per statement proves nothing.
         // ## m5-t26 (CI 47230034461): the switched plans keep what it found.
         let r = decided(vec![Reason::new(ReasonCode::EffectsUnknown)]);
+        *read_after = Some(ranges.len());
         return with_items_evidence(r, &items, plan.keeps_evidence());
     }
 
@@ -763,6 +775,7 @@ fn classify_with(
         // the pre-decided report (the interim reference read that item, so its report held it),
         // the later items' context taint included.
         taint_after_context_changes(sql, &mut items, ctx.dialect.id);
+        *read_after = Some(ranges.len());
         return with_items_evidence(r, &items, plan.keeps_evidence());
     }
     taint_after_context_changes(sql, &mut items, ctx.dialect.id);
@@ -1701,6 +1714,125 @@ mod tests {
             assert!(r.items.is_empty());
             assert_eq!(codes(&r), [ReasonCode::EffectsUnknown]);
         }
+    }
+
+    // ## m5-t26 (CI review M-1): the evidence the switched plans keep in a pre-decided report.
+
+    /// A write item with a reason and a flag: evidence a pre-decision must not drop.
+    fn written(items: &[TextRange]) -> Vec<StmtReport> {
+        items
+            .iter()
+            .map(|r| {
+                let mut i = item(*r, EffectSet::WRITE_DATA, CoarseClass::Write);
+                i.reasons.push(Reason::new(ReasonCode::FnUnknown));
+                i.flags = RiskFlags::VOLATILE_FN;
+                i
+            })
+            .collect()
+    }
+
+    /// The pre-decision's codes, in order.
+    fn decision(r: &SafetyReport) -> Vec<ReasonCode> {
+        r.pre_decision.iter().flatten().map(|x| x.code).collect()
+    }
+
+    #[test]
+    fn a_count_mismatch_keeps_the_backends_evidence_on_a_switched_plan() {
+        let too_few: fn(&[TextRange]) -> Vec<StmtReport> = |items| written(&items[..1]);
+        let sql = "SELECT 1; SELECT 2";
+        let kept = classify_with(sql, &ctx(), Plan::PgWithCrossCheck, Some(&Fake(too_few)));
+        assert!(kept.items.is_empty());
+        assert_eq!(
+            decision(&kept),
+            [ReasonCode::EffectsUnknown, ReasonCode::FnUnknown]
+        );
+        assert!(
+            kept.request_effects
+                .contains(EffectSet::WRITE_DATA | EffectSet::UNKNOWN)
+        );
+        assert_eq!(kept.flags, RiskFlags::VOLATILE_FN);
+        // The reference shape, frozen.
+        let frozen = classify_with(sql, &ctx(), Plan::Pg, Some(&Fake(too_few)));
+        assert_eq!(decision(&frozen), [ReasonCode::EffectsUnknown]);
+        assert_eq!(frozen.request_effects, EffectSet::UNKNOWN);
+        assert_eq!(frozen.flags, RiskFlags::empty());
+    }
+
+    #[test]
+    fn union_readings_keeps_both_readings_after_a_pre_decision() {
+        let sql = "SELECT 1; SELECT 2";
+        let read = || run(sql, written);
+        let decided = || {
+            let mut r = SafetyReport::pre_decided(
+                sql,
+                cheap_fingerprint(sql, &ctx()),
+                vec![
+                    Reason::new(ReasonCode::AmbiguousBoundary),
+                    Reason::new(ReasonCode::AdvisoryLock),
+                ],
+            );
+            r.request_effects = EffectSet::ADVISORY_LOCK | EffectSet::UNKNOWN;
+            r
+        };
+        // A pre-decided alternative reading, on either side: the deciding reason first, every
+        // reading's evidence kept.
+        for (a, b) in [(read(), decided()), (decided(), read())] {
+            let u = union_readings(a, b, true);
+            assert!(u.items.is_empty());
+            assert_eq!(decision(&u)[0], ReasonCode::AmbiguousBoundary);
+            for c in [ReasonCode::AdvisoryLock, ReasonCode::FnUnknown] {
+                assert!(decision(&u).contains(&c), "{c:?}: {:?}", decision(&u));
+            }
+            assert!(
+                u.request_effects.contains(
+                    EffectSet::WRITE_DATA | EffectSet::ADVISORY_LOCK | EffectSet::UNKNOWN
+                )
+            );
+            assert_eq!(u.flags, RiskFlags::VOLATILE_FN);
+        }
+        // The reference: the deciding reasons alone, `UNKNOWN`, no flag.
+        let u = union_readings(read(), decided(), false);
+        assert_eq!(
+            decision(&u),
+            [ReasonCode::AmbiguousBoundary, ReasonCode::AdvisoryLock]
+        );
+        assert_eq!(u.request_effects, EffectSet::UNKNOWN);
+        assert_eq!(u.flags, RiskFlags::empty());
+        // Two readings cut differently, neither pre-decided: `AmbiguousBoundary`, then (kept)
+        // both readings' evidence.
+        let one = run("SELECT 1", written);
+        let u = union_readings(read(), one, true);
+        assert_eq!(
+            decision(&u),
+            [ReasonCode::AmbiguousBoundary, ReasonCode::FnUnknown]
+        );
+        assert!(u.request_effects.contains(EffectSet::WRITE_DATA));
+        // M-2: an empty pre-decision still names why.
+        for keep in [true, false] {
+            let mut empty = read();
+            empty.pre_decision = Some(Vec::new());
+            let u = union_readings(empty, read(), keep);
+            assert_eq!(decision(&u)[0], ReasonCode::AmbiguousBoundary, "{keep}");
+        }
+    }
+
+    #[test]
+    fn ambiguous_keeps_the_items_reasons_on_a_switched_plan() {
+        let r = ambiguous(run("SELECT 1; SELECT 2", written), true);
+        assert!(r.items.is_empty());
+        assert_eq!(
+            decision(&r),
+            [ReasonCode::AmbiguousBoundary, ReasonCode::FnUnknown]
+        );
+        assert!(
+            r.request_effects
+                .contains(EffectSet::WRITE_DATA | EffectSet::UNKNOWN)
+        );
+        assert_eq!(r.flags, RiskFlags::VOLATILE_FN);
+        let r = ambiguous(run("SELECT 1; SELECT 2", written), false);
+        assert_eq!(decision(&r), [ReasonCode::AmbiguousBoundary]);
+        assert_eq!(r.request_effects, EffectSet::UNKNOWN);
+        assert_eq!(r.flags, RiskFlags::empty());
     }
 
     #[test]
