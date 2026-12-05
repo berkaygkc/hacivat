@@ -43,6 +43,13 @@ struct Words {
     null_message: &'static str,
     apply: &'static str,
     problems_apply: &'static str,
+    // ## m5-t39x-fr1 (I3)
+    /// What the editor says politely once a fix landed.
+    applied: &'static str,
+    /// The Apply fix button's accessible name before the problem's message.
+    apply_named: &'static str,
+    /// A row with a fix: its name's fragment before the key.
+    fix_available: &'static str,
 }
 
 const EN: Words = Words {
@@ -50,6 +57,9 @@ const EN: Words = Words {
     null_message: "Comparing with = NULL is never true. Use IS NULL or IS NOT NULL.",
     apply: "Apply fix",
     problems_apply: "Apply fix",
+    applied: "Fix applied.",
+    apply_named: "Apply fix: ",
+    fix_available: "fix available",
 };
 
 const TR: Words = Words {
@@ -57,6 +67,9 @@ const TR: Words = Words {
     null_message: "= NULL ile karşılaştırma hiçbir zaman doğru olmaz. IS NULL ya da IS NOT NULL kullanın.",
     apply: "Düzeltmeyi uygula",
     problems_apply: "Düzeltmeyi uygula",
+    applied: "Düzeltme uygulandı.",
+    apply_named: "Düzeltmeyi uygula: ",
+    fix_available: "düzeltme var",
 };
 
 /// `s` without Fluent's isolation marks.
@@ -207,14 +220,34 @@ fn select_problem(vcx: &mut VisualTestContext, id: ConsoleId, rule: &str) -> pro
 
 /// The accessible buttons a fresh frame declares.
 fn buttons(vcx: &mut VisualTestContext) -> Vec<String> {
+    declared(vcx, Role::Button)
+}
+
+// ## m5-t39x-fr1 (I3)
+/// The names (isolation marks dropped) of the nodes of `role` a fresh frame declares.
+fn declared(vcx: &mut VisualTestContext, role: Role) -> Vec<String> {
     a11y_record();
     vcx.cx.update(|cx| cx.refresh_windows());
     vcx.run_until_parked();
     a11y_take()
         .into_iter()
-        .filter(|d| d.role == Some(Role::Button))
-        .map(|d| d.name.to_string())
+        .filter(|d| d.role == Some(role))
+        .map(|d| plain(&d.name))
         .collect()
+}
+
+/// The last polite announcement console `id`'s editor made.
+fn announced(vcx: &VisualTestContext, id: ConsoleId) -> Option<String> {
+    let editor = editor_of(vcx, id);
+    vcx.cx
+        .read(|cx| editor.read(cx).last_announcement())
+        .map(|s| plain(&s))
+}
+
+/// The Apply fix key of the active keymap, as the row's name says it.
+fn apply_key(vcx: &VisualTestContext) -> Option<String> {
+    vcx.cx
+        .read(|cx| hacivat_app::shell::keymap_state::shortcut_label(cx, problems::APPLY_FIX))
 }
 
 /// Asks the service directly for fix `fix` at the editor's version.
@@ -287,6 +320,8 @@ fn hover_apply(cx: &mut TestAppContext, w: &Words) {
     press_key(vcx, "enter");
     settle(vcx, "the fix lands", |vcx| text_of(vcx, id) == NULL_FIXED);
     assert!(version_of(vcx, id) > before, "the fix moved the version on");
+    // ## m5-t39x-fr1 (I3)
+    assert_eq!(announced(vcx, id).as_deref(), Some(w.applied));
     // One undo group.
     in_window(vcx, |window, cx| {
         editor.update(cx, |e, cx| {
@@ -318,14 +353,29 @@ fn problems_apply(cx: &mut TestAppContext, w: &Words) {
     wait_drawn(vcx, id, NULL_RULE);
     let row = select_problem(vcx, id, NULL_RULE);
     assert_eq!(row.fixes.len(), 1);
+    // ## m5-t39x-fr1 (I3): the button is named with its problem; the row says a fix is there
+    // and which key applies it.
+    let named = format!("{}{}", w.apply_named, w.null_message);
     assert!(
-        buttons(vcx).iter().any(|b| b == w.problems_apply),
-        "the row draws Apply fix"
+        buttons(vcx).contains(&named),
+        "the row draws Apply fix, named {named:?}: {:?}",
+        buttons(vcx)
     );
+    let rows = declared(vcx, Role::ListItem);
+    let row_name = rows
+        .iter()
+        .find(|n| n.contains(w.null_message))
+        .unwrap_or_else(|| panic!("the row is declared: {rows:?}"));
+    let tail = match apply_key(vcx) {
+        Some(key) => format!(", {} ({key})", w.fix_available),
+        None => format!(", {}", w.fix_available),
+    };
+    assert!(row_name.ends_with(&tail), "{row_name:?} ends with {tail:?}");
     let before = version_of(vcx, id);
     press_key(vcx, "alt-enter");
     settle(vcx, "the fix lands", |vcx| text_of(vcx, id) == NULL_FIXED);
     assert!(version_of(vcx, id) > before);
+    assert_eq!(announced(vcx, id).as_deref(), Some(w.applied));
     let list = vcx.cx.update(|cx| problems::list_focus(id, cx));
     assert_focus_on(vcx, "the problems list", &list);
     let editor = editor_of(vcx, id);
@@ -364,8 +414,16 @@ fn an_unsafe_fix_offers_no_apply(cx: &mut TestAppContext) {
     let row = select_problem(vcx, id, CTE_RULE);
     assert!(row.fixes.is_empty());
     assert!(
-        !buttons(vcx).iter().any(|b| b == EN.problems_apply),
+        !buttons(vcx)
+            .iter()
+            .any(|b| b == EN.problems_apply || b.starts_with(EN.apply_named)),
         "no Apply fix in the list"
+    );
+    assert!(
+        !declared(vcx, Role::ListItem)
+            .iter()
+            .any(|n| n.contains(EN.fix_available)),
+        "the row says no fix is there"
     );
     press_key(vcx, "alt-enter");
     assert_eq!(after_a_while(vcx, id), CTE_SQL);
@@ -442,11 +500,50 @@ fn the_service_diagnostics_are_what_the_editor_draws(cx: &mut TestAppContext) {
         .find(|i| i.code.as_deref() == Some(NULL_RULE))
         .expect("answered");
     assert_eq!(same.message, d.message);
+    // ## m5-t39x-fr1 (M4): the exact Fluent message; no item says a raw id.
+    assert_eq!(plain(&same.message), EN.null_message);
     assert_eq!(same.fixes, d.fixes);
     assert!(
-        items.iter().all(|i| !i.message.starts_with("lint")),
+        items
+            .iter()
+            .all(|i| !i.message.starts_with("hv-") && !i.message.starts_with("lint.")),
         "no raw ids: {items:?}"
     );
     assert!(LanguageService::diagnostics(&*svc, doc, version + 1, 0..NULL_SQL.len()).is_empty());
+    stop_core_runtime_test(cx);
+}
+
+// ---- fix round 1 ------------------------------------------------------------------------------
+
+// ## m5-t39x-fr1 (I1)
+/// A click on a row's Apply fix is the button's: the fix lands, the list keeps the focus (the
+/// press took it onto the button's own handle; it goes back), and the row's own click (reveal
+/// the problem, focus the editor) does not run, so the caret stays where it was. The fix is
+/// announced.
+#[gpui::test]
+fn a_click_on_apply_fix_keeps_the_list_focused(cx: &mut TestAppContext) {
+    let (vcx, id) = pg_console(cx, "en");
+    set_text(vcx, id, NULL_SQL);
+    wait_drawn(vcx, id, NULL_RULE);
+    select_problem(vcx, id, NULL_RULE);
+    let editor = editor_of(vcx, id);
+    vcx.cx
+        .update(|cx| editor.update(cx, |e, cx| e.select_range(0..0, cx)));
+    vcx.cx.update(|cx| cx.refresh_windows());
+    vcx.run_until_parked();
+    let list = vcx.cx.update(|cx| problems::list_focus(id, cx));
+    assert_focus_on(vcx, "the problems list", &list);
+    let selector: &'static str = (0..32)
+        .map(|ix| &*Box::leak(format!("problems-apply-{ix}").into_boxed_str()))
+        .find(|s| vcx.debug_bounds(s).is_some())
+        .expect("a row draws Apply fix");
+    click(vcx, selector);
+    settle(vcx, "the fix lands", |vcx| text_of(vcx, id) == NULL_FIXED);
+    assert_focus_on(vcx, "the problems list", &list);
+    let caret = vcx
+        .cx
+        .read(|cx| editor.read(cx).snapshot().selection.main().head);
+    assert_eq!(caret, 0, "the row's click did not reveal the problem");
+    assert_eq!(announced(vcx, id).as_deref(), Some(EN.applied));
     stop_core_runtime_test(cx);
 }

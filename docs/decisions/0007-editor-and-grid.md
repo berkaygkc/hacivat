@@ -3865,3 +3865,28 @@ M5 Task 38 (the `## m5-t07` "Left to Task 38" items). Engine side: ADR 0010 `## 
 - **Carry (Task 43 / the seam's owner):** "Loading" says the catalog loads when nothing loads it
   (an unexpanded profile). Its owner should say "not loaded" in that case, or start loading the
   catalog when a console binds it.
+
+## m5-t39x-fr1 — Apply fix from the host, review fix round 1 (supersedes the points named below)
+
+(ADR 0010 `## m5-t39x-fr1` holds the service and app sides.)
+
+- **Keys (supersedes the m5-t39-fr1 "Keys" entry's command list).** The `Problems` context's
+  keymap commands are `problems.next` / `problems.prev` (F8 / ⇧F8; macOS also ⌃⌥⌘↓ / ⌃⌥⌘↑;
+  DataGrip preset F2 / ⇧F2), `problems.open` (Enter) and **`problems.apply_fix` (Alt+Enter,
+  ⌥↩ on macOS; `## m5-t39x-integration`)**, all rebindable and in the palette. ↑/↓ stay the
+  list's own keys.
+- **A stale answer is announced, a landed one too** (supersedes "else nothing changes and the
+  editor announces `hv-hover-fix-not-applied`"). `hover::fixed` announces `hv-hover-fix-applied`
+  ("Fix applied.") when the edits land and `hv-hover-fix-not-applied` otherwise, both polite
+  (the editor's live region). `EditorView::last_announcement` (named item) gives a host's
+  tests the last one. The version guard (`asked == model.version()`) is pinned by
+  `a_fix_answered_after_an_edit_is_not_applied` (`tests/hover_card.rs`): a held answer for the
+  asked version lands after an edit and changes nothing; with the guard removed it applies.
+- **A mapped item offers no fix.** When the field maps its items through an edit, and when a
+  push of an older version is mapped forward, the items' `fixes` are cleared: no Apply fix until
+  the next push brings the new version's ids (`a_mapped_item_offers_no_fix`).
+- **One undo group for several places** is pinned with a fix of two edits
+  (`a_fix_of_two_places_is_one_undo_group`). No shipped lint rule's fix has more than one
+  edit (`sql_lint::fix` requires exactly one), so this is pinned against the fake service.
+- **`EditorView::with_drawn_diagnostics(f)`** (named item): the drawn items in text order, in
+  place, for a host's lookup (`drawn_diagnostics` copies them).

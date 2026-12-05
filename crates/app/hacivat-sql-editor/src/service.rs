@@ -1969,48 +1969,84 @@ impl SqlLanguageService {
     /// hover card and the problems panel show Apply fix for exactly them. The same diagnostic
     /// asked again at the same version gets the same id.
     pub fn fix_ids(&self, doc: DocId, version: u64, diag: &Diag) -> SmallVec<[FixId; 1]> {
+        self.fix_ids_of(doc, version, std::slice::from_ref(diag))
+            .pop()
+            .unwrap_or_default()
+    }
+
+    // ## m5-t39x-fr1 (M2)
+    /// [`Self::fix_ids`] of every item of `diags` at once (a push): the fresh diagnostics and
+    /// the fixes already asked are hashed once, so a push of N items costs O(N) on the UI
+    /// thread, not O(N²). The same diagnostic twice in `diags` gets the same id.
+    pub fn fix_ids_of(
+        &self,
+        doc: DocId,
+        version: u64,
+        diags: &[Diag],
+    ) -> Vec<SmallVec<[FixId; 1]>> {
+        let none = || vec![SmallVec::new(); diags.len()];
         let Some(sh) = self.shared_of(doc) else {
-            return SmallVec::new();
+            return none();
         };
-        if version != sh.editor_version.get() || !crate::format::offers_one_click(diag) {
-            return SmallVec::new();
+        if version != sh.editor_version.get() {
+            return none();
         }
-        let mut lang = sh.lang.borrow_mut();
-        let fresh = lang
-            .diags
-            .values()
-            .any(|(v, ds)| *v == version && ds.iter().any(|d| d == diag));
-        if !fresh {
-            return SmallVec::new();
-        }
+        let mut guard = sh.lang.borrow_mut();
+        let lang = &mut *guard;
         lang.fixes.retain(|_, (v, _)| *v == version);
-        if let Some((id, _)) = lang.fixes.iter().find(|(_, (_, a))| a.diag == *diag) {
-            return SmallVec::from_buf([*id]);
-        }
-        let Some(buffer) = lang.buffer.as_ref() else {
-            return SmallVec::new();
-        };
-        let r = usize::from(diag.range.start())..usize::from(diag.range.end());
-        if r.end > buffer.len_bytes() {
-            return SmallVec::new();
-        }
-        let expected: Arc<str> = Arc::from(buffer.slice(r).into_owned());
         let sql_mode_known = lang.lint.as_ref().is_some_and(|c| c.sql_mode_known);
-        let n = self.fix_ids.get() + 1;
-        self.fix_ids.set(n);
-        let id = FixId(n);
-        lang.fixes.insert(
-            id,
-            (
-                version,
-                FixAsk {
-                    diag: diag.clone(),
-                    expected,
-                    sql_mode_known,
-                },
-            ),
-        );
-        SmallVec::from_buf([id])
+        let mut minted: Vec<(FixId, FixAsk)> = Vec::new();
+        let out = {
+            let fresh: HashSet<&Diag> = lang
+                .diags
+                .values()
+                .filter(|(v, _)| *v == version)
+                .flat_map(|(_, ds)| ds.iter())
+                .collect();
+            let asked: HashMap<&Diag, FixId> = lang
+                .fixes
+                .iter()
+                .map(|(id, (_, a))| (&a.diag, *id))
+                .collect();
+            let mut new_ids: HashMap<&Diag, FixId> = HashMap::new();
+            let buffer = lang.buffer.as_ref();
+            diags
+                .iter()
+                .map(|diag| {
+                    if !crate::format::offers_one_click(diag) || !fresh.contains(diag) {
+                        return SmallVec::new();
+                    }
+                    if let Some(id) = asked.get(diag).or_else(|| new_ids.get(diag)) {
+                        return SmallVec::from_buf([*id]);
+                    }
+                    let Some(buffer) = buffer else {
+                        return SmallVec::new();
+                    };
+                    let r = usize::from(diag.range.start())..usize::from(diag.range.end());
+                    if r.end > buffer.len_bytes() {
+                        return SmallVec::new();
+                    }
+                    let expected: Arc<str> = Arc::from(buffer.slice(r).into_owned());
+                    let n = self.fix_ids.get() + 1;
+                    self.fix_ids.set(n);
+                    let id = FixId(n);
+                    new_ids.insert(diag, id);
+                    minted.push((
+                        id,
+                        FixAsk {
+                            diag: diag.clone(),
+                            expected,
+                            sql_mode_known,
+                        },
+                    ));
+                    SmallVec::from_buf([id])
+                })
+                .collect()
+        };
+        for (id, ask) in minted {
+            lang.fixes.insert(id, (version, ask));
+        }
+        out
     }
 
     // ## m5-t40-fr1 (I4d)
@@ -2055,9 +2091,12 @@ impl SqlLanguageService {
             });
             diags.truncate(hacivat_ui_editor::MAX_DRAWN);
         }
+        // ## m5-t39x-fr1 (M2): the fix ids of the whole push at once.
+        let fixes = self.fix_ids_of(doc, version, &diags);
         diags
             .iter()
-            .map(|d| {
+            .zip(fixes)
+            .map(|(d, fixes)| {
                 let mut item = hacivat_ui_editor::EditorDiagnostic {
                     range: usize::from(d.range.start())..usize::from(d.range.end()),
                     severity: match d.severity {
@@ -2077,7 +2116,7 @@ impl SqlLanguageService {
                     code: Some(hacivat_ui_core::gpui_surface::SharedString::from(
                         d.code.to_string(),
                     )),
-                    fixes: self.fix_ids(doc, version, d),
+                    fixes,
                     stale: false,
                 };
                 render(d, &mut item);

@@ -10436,3 +10436,39 @@ carries.)
   `a_hover_reads_no_verdict_until_the_diagnostics_verdict_lands`
   (`hacivat-sql-editor/src/diagnostics.rs`). T44 decides whether a hover over a held squiggle
   should name the held message or wait briefly for the verdict.
+
+## m5-t39x-fr1 — one-click fixes, review fix round 1 (supersedes the m5-t39x-integration points named below)
+
+(After merging m5 484a98bd: Task 41, the Windows clippy fix in `lint_m5.rs`. ADR 0007
+`## m5-t39x-fr1` holds the editor side.)
+
+- **I1, a click on a row's Apply fix** (supersedes "the list keeps the focus" for the button).
+  The button's click stops propagation, so the row's own click (reveal the problem, focus the
+  editor) does not run. The press focused the button's own handle, so the handler gives the
+  focus back to the list. Test `a_click_on_apply_fix_keeps_the_list_focused`: the list keeps the
+  focus and the editor's caret does not move.
+- **I3, accessibility.** A landed fix is announced politely: `hv-hover-fix-applied`, EN "Fix
+  applied." and TR (`# Review: PO`), from the hover card and the Problems list alike. A row
+  with a one-click fix is named `hv-problems-row-fix-a11y`: the row's name, then "fix
+  available (<key>)", where the key is the active keymap's chord for `problems.apply_fix`. If
+  the user unbound it, `hv-problems-row-fix-a11y-unbound` says no key. The row's button is
+  named `hv-problems-apply-fix-a11y` ("Apply fix: <message>"). All of this is asserted in
+  `tests/fixes_m5.rs`, in both locales. Shortcut text comes from the keymap
+  (`shell::keymap_state::shortcut_label`), never written into the message, because the key can
+  be remapped.
+- **M1.** `Presenter::diagnostic` is a required method, like `missing_semicolon`. There is no
+  default that leaves the message a raw code.
+- **M2, `fix_ids_of(doc, version, diags)`** (named item). The fix ids for a whole push are
+  computed at once: the fresh diagnostics go in a `HashSet<&Diag>` and the asked fixes in a
+  `HashMap<&Diag, FixId>`, built once. A push of N items now costs O(N) on the UI thread, not
+  O(N²). `fix_ids` is the one-item case, and `editor_diagnostics_with` calls the batch. Test
+  `the_fix_ids_of_a_large_push_take_one_pass` (`tests/format_m5.rs`, 1000 findings).
+- **M3.** `problems::selected_fix` no longer copies the drawn items. It shares
+  `find_selected`, a single pass that finds the exact match or else the first item at or after
+  the selection, with `selected_in`, over `EditorView::with_drawn_diagnostics`.
+- **M4.** `the_service_diagnostics_are_what_the_editor_draws` now asserts the exact Fluent
+  message and that no item starts with `hv-` or `lint.`. The several-places undo test is the
+  editor's own (ADR 0007): no real rule's fix has two edits.
+- **Merge.** `problems::STUB_COMMANDS` is empty now that Task 39 filled `console.show_problems`
+  and Task 41 filled `console.toggle_resolve_mode`. `tests/seams_m5.rs` lists twelve filled
+  rows and no stub (named exception).

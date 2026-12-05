@@ -391,3 +391,49 @@ fn the_scope_says_already_formatted_or_nothing_here(cx: &mut TestAppContext) {
     let o = format(cx, &d, FormatScope::Caret(17), true);
     assert_eq!(o.selected, 0);
 }
+
+// ## m5-t39x-fr1 (M2)
+/// A push's fix ids are found in one pass over hashed lookups: 1000 fresh one-click findings
+/// get 1000 distinct ids in bounded time (twice: the second time all are found), the same as
+/// asked one by one, and a finding repeated in the batch shares its id.
+#[gpui::test]
+fn the_fix_ids_of_a_large_push_take_one_pass(cx: &mut TestAppContext) {
+    const N: usize = 1000;
+    let host = private_host();
+    let text: String = (0..N)
+        .map(|i| format!("SELECT * FROM t WHERE a{i} = NULL;\n"))
+        .collect();
+    let d = LDoc::open(cx, &host, &text, pg());
+    d.wait_diags(cx, "the lint diagnostics of every statement", |ds| {
+        ds.iter().filter(|(_, c)| *c == NULL_CMP).count() == N
+    });
+    let diags: Vec<Diag> = d
+        .svc
+        .analysis_diagnostics(d.doc, d.version(), 0..usize::MAX)
+        .into_iter()
+        .filter(|x| *x.code == *NULL_CMP)
+        .collect();
+    assert_eq!(diags.len(), N);
+    let started = std::time::Instant::now();
+    let ids = d.svc.fix_ids_of(d.doc, d.version(), &diags);
+    let again = d.svc.fix_ids_of(d.doc, d.version(), &diags);
+    let took = started.elapsed();
+    assert!(
+        took < Duration::from_secs(2),
+        "two passes over {N} took {took:?}"
+    );
+    let distinct: std::collections::HashSet<FixId> = ids
+        .iter()
+        .map(|i| {
+            assert_eq!(i.len(), 1);
+            i[0]
+        })
+        .collect();
+    assert_eq!(distinct.len(), N);
+    assert_eq!(ids, again);
+    assert_eq!(d.svc.fix_ids(d.doc, d.version(), &diags[N / 2]), ids[N / 2]);
+    let twice = d
+        .svc
+        .fix_ids_of(d.doc, d.version(), &[diags[1].clone(), diags[1].clone()]);
+    assert_eq!(twice, vec![ids[1].clone(), ids[1].clone()]);
+}

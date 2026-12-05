@@ -6477,3 +6477,20 @@ hv-compl-detail-unverified = { $detail } · not verified
 hv-cmd-problems-apply-fix = Apply the problem's fix
 # The button on a Problems list row whose problem has a one-click fix (a verified, safe fix of the SQL text).
 hv-problems-apply-fix = Apply fix
+
+## m5-t39x-fr1
+# Said politely to assistive technology when a one-click fix (from the hover card or the Problems list) was applied to the SQL text.
+hv-hover-fix-applied = Fix applied.
+# A Problems list row's accessible name when its problem has a one-click fix: the row as hv-problems-row-a11y says it, then the key that applies the fix.
+# Variables:
+#   $row (String) - the row's name, e.g. Warning: Comparing with = NULL is never true., line 1, column 23.
+#   $key (String) - the Apply fix key of the active keymap, e.g. ⌥↩ or Alt+Enter.
+hv-problems-row-fix-a11y = { $row }, fix available ({ $key })
+# The same when no key applies the fix (the user unbound it).
+# Variables:
+#   $row (String) - the row's name, e.g. Warning: Comparing with = NULL is never true., line 1, column 23.
+hv-problems-row-fix-a11y-unbound = { $row }, fix available
+# The accessible name of a Problems list row's Apply fix button: which problem it fixes.
+# Variables:
+#   $message (String) - the problem's message, e.g. Comparing with = NULL is never true. Use IS NULL or IS NOT NULL.
+hv-problems-apply-fix-a11y = Apply fix: { $message }

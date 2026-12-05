@@ -350,11 +350,10 @@ pub trait Presenter: 'static {
     /// (range, severity, source, the full code, the one-click fixes): its message through the
     /// app's Fluent, and where the app's wording says so its severity and its shown code
     /// (ADR 0010 `## m5-t39x-integration`). `read.text` reads the document at the item's
-    /// version. Default: nothing changes (the message stays the code: a service without an app
-    /// presenter answers no diagnostics, so this is never drawn).
-    fn diagnostic(&self, doc: DocId, d: &Diag, read: &DiagRead<'_>, item: &mut EditorDiagnostic) {
-        let _ = (doc, d, read, item);
-    }
+    /// version.
+    // ## m5-t39x-fr1 (M1): required, like `missing_semicolon` (no default that leaves the
+    // message a raw code).
+    fn diagnostic(&self, doc: DocId, d: &Diag, read: &DiagRead<'_>, item: &mut EditorDiagnostic);
 
     // ## m5-t39x
     /// The message of a boundary refinement's `MissingSemicolonSuspected` hint (SPLIT-03),

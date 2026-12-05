@@ -453,9 +453,32 @@ fn notify_results(console: ConsoleId, cx: &mut App) {
 /// The selected row's index in `rows`.
 fn selected_in(console: ConsoleId, rows: &[ProblemRow], cx: &mut App) -> Option<usize> {
     let (at, message) = panel(console, cx).selected.clone()?;
-    rows.iter()
-        .position(|r| r.range.start == at && r.message == message)
-        .or_else(|| rows.iter().position(|r| r.range.start >= at))
+    find_selected(at, rows.iter().enumerate(), |(_, r)| {
+        (r.range.start, r.message == message)
+    })
+    .map(|(i, _)| i)
+}
+
+// ## m5-t39x-fr1 (M3)
+/// The selection's item among `items` (text order), in one pass: the one at `at` whose
+/// message is the selected one (`place` gives an item's start and whether its message is),
+/// else the first at or after `at` (the selected problem went: its place is kept).
+fn find_selected<T>(
+    at: usize,
+    items: impl Iterator<Item = T>,
+    place: impl Fn(&T) -> (usize, bool),
+) -> Option<T> {
+    let mut after = None;
+    for item in items {
+        let (start, same) = place(&item);
+        if start == at && same {
+            return Some(item);
+        }
+        if after.is_none() && start >= at {
+            after = Some(item);
+        }
+    }
+    after
 }
 
 // ## m5-t39-fr1 (I5)
@@ -528,22 +551,17 @@ fn reveal(console: ConsoleId, row: &ProblemRow, cx: &mut App) {
 // ## m5-t39x
 /// The first fix of console `console`'s selected row, read without making the panel (the
 /// command's `enabled`): the row is found among the editor's drawn items as [`selected_in`]
-/// finds it among the rows.
+/// finds it among the rows (## m5-t39x-fr1 (M3): the same [`find_selected`], over the drawn
+/// items in place, nothing copied).
 fn selected_fix(console: ConsoleId, cx: &App) -> Option<FixId> {
     let p = cx.try_global::<Panels>()?.0.get(&console)?;
-    let (at, message) = p.selected.clone()?;
+    let (at, message) = p.selected.as_ref()?;
     let editor = Consoles::get(cx, console)?.editor.clone()?;
-    let shown: Vec<EditorDiagnostic> = editor
-        .read(cx)
-        .drawn_diagnostics()
-        .into_iter()
-        .filter(|d| slot(d.severity).is_some_and(|i| p.show[i]))
-        .collect();
-    let i = shown
-        .iter()
-        .position(|d| d.range.start == at && d.message == message)
-        .or_else(|| shown.iter().position(|d| d.range.start >= at))?;
-    shown[i].fixes.first().copied()
+    editor.read(cx).with_drawn_diagnostics(|drawn| {
+        let shown = drawn.filter(|d| slot(d.severity).is_some_and(|i| p.show[i]));
+        find_selected(*at, shown, |d| (d.range.start, d.message == *message))
+            .and_then(|d| d.fixes.first().copied())
+    })
 }
 
 // ## m5-t39x
@@ -636,7 +654,8 @@ fn severity_word(s: Severity) -> &'static str {
 /// What a drawn list row is.
 enum Line {
     Header(SharedString),
-    Problem(ProblemRow, bool, SharedString),
+    /// A row: the problem, selected, its accessible name, its Apply fix button's (m5-t39x-fr1).
+    Problem(ProblemRow, bool, SharedString, Option<SharedString>),
 }
 
 /// The Problems view of console `console` (its filters, its list) and the focus it lands on.
@@ -718,6 +737,7 @@ pub(crate) fn render(
     }
     // The list: group headers and rows.
     let mut lines: Vec<Line> = Vec::with_capacity(rows.len() + 8);
+    let apply_key = crate::shell::keymap_state::shortcut_label(cx, APPLY_FIX);
     let mut group: Option<usize> = None;
     let statements = panel(console, cx)
         .statements
@@ -765,7 +785,35 @@ pub(crate) fn render(
                 ("column", ArgValue::Count(r.column as u64)),
             ],
         );
-        lines.push(Line::Problem(r.clone(), selected == Some(i), name));
+        // ## m5-t39x-fr1 (I3): a row with a one-click fix says so, with the key that applies it.
+        let name = if r.fixes.is_empty() {
+            name
+        } else {
+            let row = ("row", ArgValue::Text(name.to_string()));
+            match &apply_key {
+                Some(key) => crate::console::lang::message(
+                    cx,
+                    "hv-problems-row-fix-a11y",
+                    vec![row, ("key", ArgValue::Text(key.clone()))],
+                ),
+                None => {
+                    crate::console::lang::message(cx, "hv-problems-row-fix-a11y-unbound", vec![row])
+                }
+            }
+        };
+        let apply_name = (!r.fixes.is_empty()).then(|| {
+            crate::console::lang::message(
+                cx,
+                "hv-problems-apply-fix-a11y",
+                vec![("message", ArgValue::Text(r.message.to_string()))],
+            )
+        });
+        lines.push(Line::Problem(
+            r.clone(),
+            selected == Some(i),
+            name,
+            apply_name,
+        ));
     }
     if counts.more > 0 {
         lines.push(Line::Header(crate::console::lang::message(
@@ -805,7 +853,7 @@ pub(crate) fn render(
     let glyphs: Vec<Option<Icon>> = lines
         .iter()
         .map(|l| match l {
-            Line::Problem(r, _, _) => Some(glyph(r.severity, r.stale, cx)),
+            Line::Problem(r, _, _, _) => Some(glyph(r.severity, r.stale, cx)),
             Line::Header(_) => None,
         })
         .collect();
@@ -839,7 +887,7 @@ pub(crate) fn render(
                             c.text_2.to_hsla(),
                         ))
                         .into_any_element(),
-                    Line::Problem(r, selected, name) => {
+                    Line::Problem(r, selected, name, apply_name) => {
                         let where_at = at.get(row_ix).cloned().unwrap_or_default();
                         row_ix += 1;
                         let glyph = glyphs.borrow_mut()[ix].take();
@@ -896,15 +944,27 @@ pub(crate) fn render(
                             // ## m5-t39x: Apply fix on a row with a one-click fix (the
                             // keyboard's is Alt+Enter on the selected row; the button is no
                             // tab stop, the list keeps the focus).
-                            .children((!r.fixes.is_empty()).then(|| {
+                            // ## m5-t39x-fr1 (I1): the click stays the button's (the row's
+                            // own click would reveal the problem and focus the editor), and
+                            // the focus its press took goes back to the list. (I3) Its name
+                            // says which problem it fixes.
+                            .children(apply_name.clone().map(|apply_name| {
                                 let fixing = r.clone();
-                                Button::new(("problems-apply", ix), apply_label.clone())
-                                    .kind(ButtonKind::Ghost)
-                                    .compact(true)
-                                    .tab_stop(false)
-                                    .on_click(move |_, _, cx| {
-                                        apply_row_fix(console, &fixing, cx);
-                                    })
+                                div()
+                                    .debug_selector(move || format!("problems-apply-{ix}"))
+                                    .child(
+                                        Button::new(("problems-apply", ix), apply_label.clone())
+                                            .kind(ButtonKind::Ghost)
+                                            .compact(true)
+                                            .tab_stop(false)
+                                            .a11y_name(apply_name)
+                                            .on_click(move |_, window, cx| {
+                                                cx.stop_propagation();
+                                                apply_row_fix(console, &fixing, cx);
+                                                let list = focus_of(console, cx);
+                                                window.focus(&list, cx);
+                                            }),
+                                    )
                             }))
                             .into_any_element()
                     }

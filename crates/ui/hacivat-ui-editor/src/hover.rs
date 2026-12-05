@@ -861,10 +861,14 @@ fn fixed(v: &mut EditorView, asked: u64, outcome: FixOutcome, cx: &mut Context<E
         }
         _ => false,
     };
-    if !applied {
-        let text = crate::commands::message(cx, "hv-hover-fix-not-applied", &[]);
-        v.announce(text, cx);
-    }
+    // ## m5-t39x-fr1 (I3): success is announced too (politely, the editor's live region).
+    let id = if applied {
+        "hv-hover-fix-applied"
+    } else {
+        "hv-hover-fix-not-applied"
+    };
+    let text = crate::commands::message(cx, id, &[]);
+    v.announce(text, cx);
 }
 
 /// The chord of command `id`, as the host's keymap shows it.

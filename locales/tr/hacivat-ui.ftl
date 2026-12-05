@@ -6174,3 +6174,13 @@ hv-compl-detail-unverified = { $detail } · doğrulanmadı
 hv-cmd-problems-apply-fix = Sorunun düzeltmesini uygula
 # Review: PO
 hv-problems-apply-fix = Düzeltmeyi uygula
+
+## m5-t39x-fr1
+# Review: PO
+hv-hover-fix-applied = Düzeltme uygulandı.
+# Review: PO
+hv-problems-row-fix-a11y = { $row }, düzeltme var ({ $key })
+# Review: PO
+hv-problems-row-fix-a11y-unbound = { $row }, düzeltme var
+# Review: PO
+hv-problems-apply-fix-a11y = Düzeltmeyi uygula: { $message }
