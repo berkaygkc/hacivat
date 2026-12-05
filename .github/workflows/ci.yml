@@ -118,6 +118,19 @@ jobs:
             exit 1
           fi
 
+      # ## m5-ci-13: the macOS runner still ran out of disk linking hacivat-app's tests with
+      # line-tables-only (ld errno=28, CI 47481080042, 69 GiB free at start). Drop every Xcode
+      # but the selected one (~10-15 GiB each).
+      - name: Drop unused Xcodes (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          keep="$(xcode-select -p | sed 's#/Contents/Developer##')"
+          for x in /Applications/Xcode_*.app; do
+            [ "$x" = "$keep" ] || sudo rm -rf "$x"
+          done
+          df -h "$HOME" | tail -1
+      # ## m5-ci-13
+
       - name: Lint VF capture script (PSScriptAnalyzer)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -175,6 +188,16 @@ jobs:
 
       - name: Test (3/4) l10n, pseudo
         run: cargo test --locked -p hacivat-l10n --features pseudo
+
+      # ## m5-ci-13: the workspace step's test executables are never run again; on macOS drop
+      # them (not the rlibs) before the app's ~85 test binaries are linked.
+      - name: Drop earlier test executables (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          df -h "$HOME" | tail -1
+          find target/debug/deps -maxdepth 1 -type f -perm -u+x ! -name '*.dylib' ! -name '*.rlib' ! -name '*.rmeta' ! -name '*.d' -delete
+          df -h "$HOME" | tail -1
+      # ## m5-ci-13
 
       - name: Test (4/4) app, scene-check + pseudo
         run: cargo test --locked -p hacivat-app --features scene-check,pseudo
