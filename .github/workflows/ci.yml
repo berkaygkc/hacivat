@@ -35,6 +35,12 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # ## m5-ci-11: full debug info made every test binary ~260 MB; the macOS runner ran out of
+  # disk linking hacivat-app's tests (ld errno=28, CI 47463431705). Line tables keep file:line
+  # in panics and backtraces at a fraction of the size.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  # ## m5-ci-11
 
 # bash everywhere (Git Bash on Windows): PowerShell would split `--features a,b` at the comma.
 defaults:
@@ -288,7 +294,8 @@ jobs:
     if: (inputs.scope == '' || inputs.scope == 'full' || inputs.scope == 'platforms')
     name: turkey-test
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # ## m5-ci-11: the full set outgrew 60 minutes (cancelled mid app suite, CI 47463431705).
+    timeout-minutes: 120
     env:
       LANG: tr_TR.UTF-8
       LC_ALL: tr_TR.UTF-8
