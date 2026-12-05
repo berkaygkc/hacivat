@@ -1154,28 +1154,82 @@ fn restore_never_triggers_introspection_of_out_of_scope_nodes(cx: &mut TestAppCo
     let _ = ObjectKey::clone;
 }
 
-/// Deviation D-1: a connected profile whose root is collapsed has its cache opened but no
-/// catalog query until the root opens (then on-connect runs once).
+// ## m5-t38b-catalog-on-connect
+/// Ruling R-M5-102 (deviation D-1 withdrawn): a connect reads the catalog whether or not the
+/// profile's root was ever expanded. On-connect runs once, at the connect; opening the root
+/// later reads nothing again.
 #[gpui::test]
-fn a_collapsed_connected_root_reads_nothing_until_it_opens(cx: &mut TestAppContext) {
+fn a_collapsed_connected_root_reads_its_catalog_on_connect(cx: &mut TestAppContext) {
     let intro = FakeIntrospector::new(DbmsKind::Postgres);
     intro.put_ns(public(), fake_tables(&["users"]));
     let (vcx, src) = fake_shell(cx, intro, |_| {});
     let id = add_profile(vcx, pg_profile("app-dev", Some(EnvTag::Dev)));
     connect(vcx, "app-dev");
-    wait_until(vcx, "the catalog open", |vcx| {
-        vcx.cx
-            .read(|cx| hlive::is_open(id, cx) && hlive::settled(id, cx))
-    });
-    // Processed: the engine was never told to connect, and only that reads the server.
-    assert!(!vcx.cx.read(|cx| hlive::engine_connected(id, cx)));
-    assert!(src.intro.calls().is_empty(), "{:?}", src.intro.calls());
-    assert_eq!(src.meta.attempts.load(Ordering::SeqCst), 0);
-    set_expanded(vcx, adapter::profile_key(id), true);
     wait_until(vcx, "the current schema loaded", |vcx| {
         tables_of(vcx, id, &public()) == ["users"]
+            && matches!(
+                state_of(vcx, id, &public()),
+                Some(LoadState::Loaded { stale: false, .. })
+            )
     });
+    // Read with the root never expanded: the engine was told at the connect.
+    let root_open = vcx.cx.read(|cx| {
+        explorer::tree(cx)
+            .expect("the tree")
+            .read(cx)
+            .is_expanded(adapter::profile_key(id))
+    });
+    assert!(!root_open, "the root was never expanded");
+    assert!(vcx.cx.read(|cx| hlive::engine_connected(id, cx)));
     assert_eq!(src.intro.calls().first(), Some(&FakeCall::ListNamespaces));
+    assert!(src.meta.attempts.load(Ordering::SeqCst) > 0);
+    let lists = |src: &FakeSource| {
+        src.intro
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, FakeCall::ListNamespaces))
+            .count()
+    };
+    assert_eq!(lists(&src), 1, "{:?}", src.intro.calls());
+    // Opening the root starts no second on-connect.
+    set_expanded(vcx, adapter::profile_key(id), true);
+    settle(vcx, std::time::Duration::from_millis(50));
+    assert_eq!(lists(&src), 1, "{:?}", src.intro.calls());
+}
+
+/// R-M5-102 keeps the metadata connection's safety: a production profile connected with its
+/// root never expanded reads its catalog through the app's own hub on a connection of its own
+/// (named "Hacivat (metadata)", apart from the user's session), opened read-only.
+#[gpui::test]
+fn a_production_connect_reads_its_catalog_read_only(cx: &mut TestAppContext) {
+    use hacivat_session::meta::META_APPLICATION_NAME;
+    let vcx = shell_with_fake(cx, "en", answers_probe(FakeDriver::new(DbmsKind::Postgres)));
+    let id = add_profile(vcx, pg_profile("orders-prod", Some(EnvTag::Production)));
+    connect(vcx, "orders-prod");
+    let fake = fake(vcx);
+    wait_until(vcx, "the metadata connect", |_| {
+        fake.requests()
+            .iter()
+            .any(|r| r.application_name == META_APPLICATION_NAME)
+    });
+    let requests = fake.requests();
+    let (meta, user): (Vec<_>, Vec<_>) = requests
+        .iter()
+        .partition(|r| r.application_name == META_APPLICATION_NAME);
+    assert!(!user.is_empty(), "the user's session has its own connect");
+    assert!(
+        meta.iter().all(|r| r.read_only),
+        "every metadata connect is read-only: {meta:?}"
+    );
+    assert!(vcx.cx.read(|cx| hlive::engine_connected(id, cx)));
+    let root_open = vcx.cx.read(|cx| {
+        explorer::tree(cx)
+            .expect("the tree")
+            .read(cx)
+            .is_expanded(adapter::profile_key(id))
+    });
+    assert!(!root_open, "the root was never expanded");
+    stop_core_runtime_test(cx);
 }
 
 // ---- fix round 1 ------------------------------------------------------------------------------

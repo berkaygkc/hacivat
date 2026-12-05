@@ -100,6 +100,8 @@ fn bound(
     fake: FakeDriver,
 ) -> &'static mut VisualTestContext {
     let vcx = shell_with_fake(cx, "en", fake);
+    // ## m5-t38b-catalog-on-connect: the fake answers the user's sessions only.
+    without_metadata(vcx);
     in_window(vcx, |window, _| window.activate_window());
     add_profile(vcx, test_profile(name, Some(env), "10.0.0.7"));
     connect(vcx, name);

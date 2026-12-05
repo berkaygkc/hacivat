@@ -232,6 +232,8 @@ fn rig_writing(
 ) -> Rig {
     let (vcx, fakes) = shell_with_routes(cx, "en", routes);
     in_window(vcx, |window, _| window.activate_window());
+    // ## m5-t38b-catalog-on-connect: the routed fakes answer the user's sessions only.
+    without_metadata(vcx);
     let root = temp_root().join("orders");
     std::fs::create_dir_all(&root).unwrap();
     write(&root);

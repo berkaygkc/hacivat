@@ -153,6 +153,8 @@ fn rig(cx: &mut TestAppContext, files: &[(&str, &str)]) -> Rig {
     );
     in_window(vcx, |window, _| window.activate_window());
     let root = temp_root().join("orders");
+    // ## m5-t38b-catalog-on-connect: the routed fakes answer the user's sessions only.
+    without_metadata(vcx);
     for (rel, text) in files {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();

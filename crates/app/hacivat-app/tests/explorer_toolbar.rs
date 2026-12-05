@@ -502,16 +502,66 @@ fn refresh_without_a_row_refreshes_every_connected_profile(cx: &mut TestAppConte
     );
 }
 
+// ## m5-t38b-catalog-on-connect
+/// A source over `inner` whose open of `held` waits until [`Held::release`]: the profile is
+/// connected while its catalog is still opening, so its engine was not told yet (R-M5-102: a
+/// connect tells the engine as soon as the catalog is open).
+struct Held {
+    inner: Arc<FakeSource>,
+    held: ProfileId,
+    entered: std::sync::atomic::AtomicBool,
+    gate: tokio::sync::Semaphore,
+}
+
+impl Held {
+    fn release(&self) {
+        self.gate.add_permits(1);
+    }
+}
+
+impl CatalogSource for Held {
+    fn ensure(
+        &self,
+        profile: Arc<Profile>,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<hacivat_introspect::hub::ProfileCatalog, hacivat_introspect::hub::HubError>,
+    > {
+        Box::pin(async move {
+            if profile.id == self.held {
+                self.entered
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                let _permit = self.gate.acquire().await;
+            }
+            self.inner.ensure(profile).await
+        })
+    }
+    fn shutdown(&self, profile: ProfileId) -> futures::future::BoxFuture<'_, ()> {
+        self.inner.shutdown(profile)
+    }
+    fn has_cache(&self, profile: ProfileId) -> bool {
+        self.inner.has_cache(profile)
+    }
+}
+
 /// Review Focus 4: Expand all opens only loaded rows and reads nothing; a connected root whose
-/// engine was never told (D-1) stays closed.
+/// engine was not told yet (its catalog still opening, R-M5-102) stays closed.
 #[gpui::test]
 fn expand_all_opens_only_loaded_rows_and_reads_nothing(cx: &mut TestAppContext) {
     let (vcx, src, id) = connected_loaded(cx, &[audit()]);
     let big = add_profile(vcx, pg_profile("big"));
+    let held = Arc::new(Held {
+        inner: src.clone(),
+        held: big,
+        entered: std::sync::atomic::AtomicBool::new(false),
+        gate: tokio::sync::Semaphore::new(0),
+    });
+    let as_source: Arc<dyn CatalogSource> = held.clone();
+    vcx.cx.update(|cx| hlive::set_source(as_source, cx));
     connect(vcx, "big");
-    wait_until(vcx, "big's catalog open", |vcx| {
-        vcx.cx
-            .read(|cx| hlive::is_open(big, cx) && hlive::settled(big, cx))
+    wait_until(vcx, "big's catalog opening", |vcx| {
+        held.entered.load(std::sync::atomic::Ordering::SeqCst)
+            && matches!(live(vcx, "big"), LiveState::Connected(_))
     });
     settle(vcx, ms(30));
     let calls = src.intro.calls().len();
@@ -529,6 +579,12 @@ fn expand_all_opens_only_loaded_rows_and_reads_nothing(cx: &mut TestAppContext) 
         Some("Everything loaded is open"),
         "m12: open rows, nothing more to open"
     );
+    // Once its catalog is open, big's engine is told (the connect, not an expansion).
+    held.release();
+    wait_until(vcx, "big's engine told", |vcx| {
+        vcx.cx.read(|cx| hlive::engine_connected(big, cx))
+    });
+    assert!(!is_expanded(vcx, profile_key(big)));
 }
 
 #[gpui::test]

@@ -293,6 +293,8 @@ fn the_explanation_has_a_keyboard_path(cx: &mut TestAppContext) {
 #[gpui::test]
 fn quit_closes_every_connection(cx: &mut TestAppContext) {
     let vcx = shell_with_fake(cx, "en", ok_pg());
+    // ## m5-t38b-catalog-on-connect: the fake answers the user's sessions only.
+    without_metadata(vcx);
     add_profile(vcx, test_profile("a", Some(EnvTag::Dev), "127.0.0.1"));
     add_profile(vcx, test_profile("b", Some(EnvTag::Dev), "127.0.0.1"));
     connect_and_wait(vcx, "a");

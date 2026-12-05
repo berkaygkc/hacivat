@@ -27,11 +27,11 @@
 //!
 //! **Connect / disconnect** (`connections::live` mirror). Connected: the catalog is opened (if it
 //! was not; the cache, no server query) and `IntroHandle::on_connect` runs after the cached
-//! namespaces were published stale, **as soon as the profile's root is expanded** (at once when
-//! it already is, e.g. restored expanded; else at its first expansion). Deviation D-1 (task
-//! report): the plan says "on connect"; reading the catalog of a profile whose subtree nobody
-//! looks at opened metadata connections in every connect of the M2/M3 tests and consumed their
-//! scripted driver answers. `connect_engine` holds the one condition to drop.
+//! namespaces were published stale, whether or not the profile's root is expanded (the plan's
+//! "on connect"). ## m5-t38b-catalog-on-connect: deviation D-1 (on-connect only once the root
+//! was expanded) is withdrawn by ruling R-M5-102: every connected console binds its profile's
+//! catalog for completion, diagnostics and the status bar, so a collapsed root must not leave
+//! it unloaded (ADR 0007 `## m5-t38b-catalog-on-connect`).
 //! The saved scope, filters (`set_filters`, R-W3-2) and level pills (`set_level_override`) are
 //! forwarded, and the current database and schema come from the **user's** session (the focused
 //! console of the profile, `SessionSnapshot::schema`), never from the metadata connection
@@ -856,11 +856,9 @@ fn opened(id: ProfileId, answer: Result<ProfileCatalog, HubError>, cx: &mut App)
 
 /// Tells `id`'s open engine the profile is connected (on-connect, HV-INTRO-01 steps 1–3).
 fn connect_engine(id: ProfileId, cx: &mut App) {
-    // Deviation D-1 (see the module docs): the catalog is read once the profile's subtree is in
-    // sight.
-    if !root_expanded(id, cx) {
-        return;
-    }
+    // ## m5-t38b-catalog-on-connect (R-M5-102): D-1 is withdrawn; a connect starts on-connect
+    // whether or not the profile's root is expanded (completion, diagnostics and the status bar
+    // read this catalog).
     let host = cx.default_global::<CatalogHost>();
     let entry = host.entry(id);
     let Open::Ready(pc) = &entry.open else {
@@ -877,11 +875,6 @@ fn connect_engine(id: ProfileId, cx: &mut App) {
     bump(cx);
     // ## m4-t27-refresh-ui (named exception, T21 m6): refreshes owed for want of a connection.
     super::refresh_prompt::reconnected(id, cx);
-}
-
-/// Whether `id`'s root row is expanded in the explorer.
-fn root_expanded(id: ProfileId, cx: &App) -> bool {
-    tree_of(cx).is_some_and(|t| t.read(cx).is_expanded(adapter::profile_key(id)))
 }
 
 /// The connections mirror saw `state` for `id` (`connections::live`, named lines).
@@ -967,7 +960,7 @@ pub fn reopen(id: ProfileId, deleted: bool, cx: &mut App) {
     bump(cx);
 }
 
-/// Whether `id`'s engine was told the profile is connected (tests: D-1).
+/// Whether `id`'s engine was told the profile is connected (tests: on-connect, R-M5-102).
 pub fn engine_connected(id: ProfileId, cx: &App) -> bool {
     cx.try_global::<CatalogHost>()
         .and_then(|h| h.entries.get(&id))
@@ -1730,26 +1723,8 @@ pub fn note_expanded(expanded: &KeySet, model: &super::ExplorerModel, cx: &mut A
     if cx.try_global::<ExpandedState>() != Some(&next) {
         cx.set_global(next);
     }
-    // A connected profile whose root opened: its catalog is read now (D-1).
-    let waiting: Vec<ProfileId> = cx
-        .try_global::<CatalogHost>()
-        .map(|h| {
-            h.entries
-                .iter()
-                .filter(|(id, e)| {
-                    e.want_connect
-                        && !e.connected
-                        && matches!(e.open, Open::Ready(_))
-                        && expanded.contains(&adapter::profile_key(**id))
-                })
-                .map(|(id, _)| *id)
-                .collect()
-        })
-        .unwrap_or_default();
-    for id in waiting {
-        // After this update: the tree that called us is still being updated.
-        cx.defer(move |cx| connect_engine(id, cx));
-    }
+    // ## m5-t38b-catalog-on-connect: no connect waits for an expansion any more (D-1 withdrawn,
+    // R-M5-102); `connect_engine` runs when the catalog is open and the profile connected.
 }
 
 /// The tree asked to load `key`'s children: a namespace (its first expansion), an object's
@@ -2160,7 +2135,7 @@ pub fn reveal(
 
 /// Whether opening `id`'s root row reads nothing: no keyring call (an encrypted cache not
 /// opened yet, PO-Q19) and no first catalog read (a connected profile whose engine was not
-/// told yet, D-1). Expand all opens only such roots.
+/// told yet: its catalog is still opening, R-M5-102). Expand all opens only such roots.
 pub fn opens_without_reading(id: ProfileId, cx: &App) -> bool {
     let locked = cx
         .try_global::<CatalogHost>()

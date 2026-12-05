@@ -3809,3 +3809,59 @@ M5 Task 38 (the `## m5-t07` "Left to Task 38" items). Engine side: ADR 0010 `## 
 - **Carry (Task 43 / the seam's owner):** "Loading" says the catalog loads when nothing loads it
   (an unexpanded profile). Its owner should say "not loaded" in that case, or start loading the
   catalog when a console binds it.
+
+## m5-t38b-catalog-on-connect — the catalog is read on connect (deviation D-1 withdrawn by R-M5-102)
+
+(Append-only; supersedes the D-1 sentence of `## m4-t24 — live explorer` "Connect and
+disconnect", and the "Seen in the shots" reason and the carry of `## m5-t41-merge`.)
+- **Ruling R-M5-102.** Deviation D-1 (on-connect only once the profile's root was expanded) is
+  **withdrawn**. Since M5 every connected console binds its profile's catalog for completion,
+  diagnostics and the status bar; with D-1 a session that never expanded the explorer had no
+  names to complete and a "Loading catalog…" cell while nothing loaded.
+- **Decision.** Connecting starts the catalog engine's `on_connect`, as the plan says: the one
+  condition (`root_expanded`) left `explorer::live::connect_engine`, and `note_expanded` no
+  longer starts a waiting on-connect at a root's first expansion (nothing waits any more).
+  `connect_engine` still runs once per open engine (`entry.connected`); opening the root later
+  reads nothing again.
+- **Kept unchanged.** The metadata connection stays read-only and separate from the user's
+  session (its own connect, `application_name = "Hacivat (metadata)"`); the current schema still
+  comes from the user's session (`follow_session`, `SessionSnapshot::schema`); an encrypted
+  profile still makes no keyring call before a user expansion or a connect (a connect already
+  opened the catalog under D-1: only the on-connect read moved, not the open).
+- **The status bar.** "Loading catalog…" now means a read in progress. R-M5-101 stays: a
+  loading catalog gives way at rank 52 (`connections::status::GIVE_CATALOG_LOADING`), a failed
+  one never gives way. The m5-t41-merge carry ("Loading" while nothing loads) is closed by this
+  ruling.
+- **Expand all** (`opens_without_reading`) keeps its rule: a connected root whose engine was not
+  told yet stays closed. That state now lasts only while the catalog opens.
+- Tests: `tests/completion_m5.rs::a_connect_loads_the_catalog_with_the_root_never_expanded`
+  (the root never expanded: "Loading catalog…" while the schema list is held, the cell leaves
+  once read, and `public.ord` completes `orders`);
+  `tests/explorer_live.rs::a_collapsed_connected_root_reads_its_catalog_on_connect` (replaces
+  `a_collapsed_connected_root_reads_nothing_until_it_opens`, which pinned D-1: one schema list
+  at the connect, none more at the root's expansion);
+  `tests/explorer_live.rs::a_production_connect_reads_its_catalog_read_only` (the app's own hub
+  over the fake driver: every "Hacivat (metadata)" connect is read-only and apart from the
+  user's session). `tests/explorer_toolbar.rs::expand_all_opens_only_loaded_rows_and_reads_nothing`
+  holds the second profile's catalog open in a test source (`Held`), so its connected root
+  whose engine was not told is still the case under test; once released, the engine is told
+  with the root still closed.
+- **Adapted tests (no assertion changed).** With the read on connect, the app's hub opened its
+  metadata connection through the tests' fake drivers and took their scripted connect results
+  and answers, and showed in their connection counts and requests: 31 tests in nine files
+  (one more, `exec_ui_m3b::mysql_explain_analyze_execute_keeps_the_rollback_wrap`, was already
+  failing at the base and is fixed elsewhere). These tests are about the user's sessions, so
+  their fixtures opt out of metadata introspection through the catalog host's existing test
+  seam, `explorer::live::set_source`: `support::without_metadata` installs
+  `support::live::NoMetadata`, whose catalogs are empty and in memory with a detached
+  `IntroHandle` (the engine's test double), so on-connect reads nothing. No production
+  setting was added. Opted out: the `rig`/`rig_writing`/shared `Rig` fixtures of
+  `scripts_adversarial.rs`, `scripts_run_as_script.rs` and `scripts_tabs.rs`, the first shell of
+  `scripts_no_credentials.rs`, `prod_unlock.rs`'s `bound`, and the single tests
+  `connections_errors::a_fix_on_a_connected_profile_never_sticks_pending`,
+  `connections_live::quit_closes_every_connection`,
+  `connections_live_m2b::a_real_reconnect_counts_down_and_ends_with_the_reconnected_toast`, and
+  `cross_surface_m2b`'s `untrusted_then_pin_then_capsule_shows_pinned`,
+  `reconnect_flow_shows_reconnecting_then_lost_toast`, `connect_through_ssh_fix_end_to_end`,
+  `use_an_ssh_tunnel_answer_end_to_end`. The metadata connection itself stays covered by the
+  catalog's own tests and by `a_production_connect_reads_its_catalog_read_only` above.

@@ -704,10 +704,10 @@ fn give_editor(part: crate::console::status::SegmentPart) -> Give {
 }
 // ## m5-t41-merge (ADR 0007 `## m5-t41-merge`; deviation from design/m5-language surface 5)
 /// "Loading catalog…" gives way after the engine version and Wrap, before the editor's selected
-/// count, carets, mode and "Mixed line endings": a catalog stays unloaded while the explorer has
-/// not expanded its profile (`explorer::live`, D-1: introspection starts at the root's first
-/// expansion), so the loading cell can last a whole session and must not push those off. A
-/// failed catalog never gives way (`give_editor`).
+/// count, carets, mode and "Mixed line endings": a first read of a large catalog can last a
+/// while, and the loading cell must not push those off (R-M5-101). A failed catalog never gives
+/// way (`give_editor`). ## m5-t38b-catalog-on-connect: since D-1 was withdrawn (R-M5-102) a
+/// connect starts the read, so the cell means a read in progress; the rank is unchanged.
 const GIVE_CATALOG_LOADING: Give = Yield::Whole(52);
 
 /// Rows · timing gives way after the path.

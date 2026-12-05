@@ -231,6 +231,8 @@ fn untrusted_then_pin_then_capsule_shows_pinned(cx: &mut TestAppContext) {
             verified: TlsVerified::Pinned,
         });
     let vcx = shell_with_fake(cx, "en", driver);
+    // ## m5-t38b-catalog-on-connect: the fake answers the user's sessions only.
+    without_metadata(vcx);
     let id = add_profile(
         vcx,
         test_profile("reports-qa", Some(EnvTag::Test), "10.0.0.5"),
@@ -443,6 +445,8 @@ fn reconnect_flow_shows_reconnecting_then_lost_toast(cx: &mut TestAppContext) {
     p.keepalive_s = Some(1);
     let driver = FakeDriver::new(DbmsKind::Postgres).script(vec![Ok(()), Err(refused()), Ok(())]);
     let vcx = shell_with_fake(cx, "en", driver);
+    // ## m5-t38b-catalog-on-connect: the fake answers the user's sessions only.
+    without_metadata(vcx);
     let id = add_profile(vcx, p);
     let other = add_profile(vcx, test_profile("other", Some(EnvTag::Dev), "10.0.4.13"));
     vcx.cx.update(|cx| ConnectionsModel::select(cx, Some(id)));
@@ -777,6 +781,8 @@ fn connect_through_ssh_fix_end_to_end(cx: &mut TestAppContext) {
             verified: TlsVerified::Full,
         });
     let vcx = shell_with_fake(cx, "en", driver);
+    // ## m5-t38b-catalog-on-connect: the fake answers the user's sessions only.
+    without_metadata(vcx);
     vcx.simulate_resize(gpui::size(gpui::px(960.0), gpui::px(600.0)));
     let server = start_ssh(vcx);
     let mut p = test_profile("analytics-eu", Some(EnvTag::Staging), "10.0.0.5");
@@ -829,6 +835,8 @@ fn use_an_ssh_tunnel_answer_end_to_end(cx: &mut TestAppContext) {
             verified: TlsVerified::Full,
         });
     let vcx = shell_with_fake(cx, "en", driver);
+    // ## m5-t38b-catalog-on-connect: the fake answers the user's sessions only.
+    without_metadata(vcx);
     vcx.simulate_resize(gpui::size(gpui::px(960.0), gpui::px(600.0)));
     let server = start_ssh(vcx);
     let id = add_profile(

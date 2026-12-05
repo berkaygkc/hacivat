@@ -10066,3 +10066,12 @@ the editor half is ADR 0007 `## m5-t38-fr1`.)
   pre-decided alternative reading and two readings cut differently. Mutating each branch fails
   a test.
 - M-2: a pre-decided union always names a deciding reason (`AmbiguousBoundary` by default).
+
+## m5-t38b-catalog-on-connect — the catalog a console binds is read on connect (R-M5-102)
+
+- The record is ADR 0007 `## m5-t38b-catalog-on-connect`. Deviation D-1 (ADR 0007
+  `## m4-t24 — live explorer`) is withdrawn: a connect starts the profile's catalog engine
+  (`on_connect`) whether or not its explorer root was expanded, so the catalog every connected
+  console binds (`## m5-t36`, `## m5-t38`) loads without an explorer expansion. Completion has
+  the names, and the status bar's "Loading catalog…" (`## m5-t41`, rank 52 per R-M5-101) is
+  shown only while a read runs.

@@ -793,6 +793,115 @@ fn a_console_binds_its_profiles_open_catalog(cx: &mut TestAppContext) {
     stop_core_runtime_test(cx);
 }
 
+// ## m5-t38b-catalog-on-connect
+/// Ruling R-M5-102 (ADR 0007 D-1 withdrawn): a connect loads the profile's catalog with its
+/// explorer root never expanded. The console completes a table name from it, and its status
+/// catalog cell leaves "Loading catalog…".
+#[gpui::test]
+fn a_connect_loads_the_catalog_with_the_root_never_expanded(cx: &mut TestAppContext) {
+    use hacivat_app::explorer::{adapter, live as hlive};
+    use hacivat_introspect::testing::fake::FakeIntrospector;
+    use hacivat_ui_editor::{CatalogFreshness, LanguageService as _};
+    use support::live::*;
+
+    let intro = FakeIntrospector::new(DbmsKind::Postgres);
+    intro.put_ns(
+        hacivat_meta::NsKey::schema(["app", "public"]),
+        fake_tables(&["orders", "order_items"]),
+    );
+    // The schema list is held: "Loading catalog…" shows while the read runs.
+    let gate = intro.gate(|c| {
+        matches!(
+            c,
+            hacivat_introspect::testing::fake::FakeCall::ListNamespaces
+        )
+    });
+    let vcx = shell_with_fake_prepared(
+        cx,
+        "en",
+        answers_probe(hacivat_driver::fake::FakeDriver::new(DbmsKind::Postgres)),
+        |_| {},
+    );
+    in_window(vcx, |window, _| window.activate_window());
+    let rt = vcx.cx.read(|cx| {
+        cx.global::<hacivat_app::connections::ConnectionsModel>()
+            .runtime()
+    });
+    let src = Arc::new(FakeSource::new(rt, intro, temp_dir(vcx).join("fake-cache")));
+    let as_source: Arc<dyn hlive::CatalogSource> = src.clone();
+    vcx.cx.update(|cx| hlive::set_source(as_source, cx));
+    let mut p = test_profile("app-dev", Some(EnvTag::Dev), "127.0.0.1");
+    p.database = Some("app".to_string());
+    let id = add_profile(vcx, p);
+    connect(vcx, "app-dev");
+    let console = |vcx: &VisualTestContext| {
+        let tab = with_ws(vcx, |ws, _, _| ws.active_tab())?;
+        vcx.cx.read(|cx| Consoles::by_tab(cx, tab))
+    };
+    wait_until(vcx, "the console bound to the profile's catalog", |vcx| {
+        console(vcx).is_some_and(|c| {
+            vcx.cx.read(|cx| {
+                let open = hlive::profile_catalog(id, cx)
+                    .map(|(catalog, _)| hacivat_app::console::language::catalog_identity(&catalog));
+                open.is_some() && hacivat_app::console::language::bound_catalog(c, cx) == open
+            })
+        })
+    });
+    let c = console(vcx).expect("the console");
+    let (editor, service) = vcx.cx.read(|cx| {
+        let s = Consoles::get(cx, c).expect("the console");
+        (
+            s.editor.clone().expect("an editor"),
+            s.service.clone().expect("its service"),
+        )
+    });
+    let doc = vcx.cx.read(|cx| editor.read(cx).doc());
+    // The connect started the read (the schema list waits at the gate): the cell is truthful.
+    pump_until(vcx, "the catalog cell while the read runs", || {
+        redraw_full(vcx);
+        text_of(vcx, "editor-segment-catalog-label").as_deref() == Some("Loading catalog…")
+    });
+    assert_eq!(service.status(doc).catalog, CatalogFreshness::Loading);
+    gate.release();
+    // The catalog is read: the status cell leaves Loading (D-1 left it there all session).
+    pump_until(vcx, "the catalog read", || {
+        matches!(service.status(doc).catalog, CatalogFreshness::Read { .. })
+    });
+    pump_until(vcx, "the catalog cell to leave", || {
+        redraw_full(vcx);
+        text_of(vcx, "editor-segment-catalog-label").is_none()
+    });
+    in_window(vcx, |window, cx| {
+        editor.update(cx, |v, cx| {
+            v.set_text("SELECT * FROM public.ord", cx);
+            v.select_range(24..24, cx);
+        });
+        let handle = gpui::Focusable::focus_handle(editor.read(cx), cx);
+        window.focus(&handle, cx);
+        editor.update(cx, |v, cx| {
+            assert!(v.run_command("editor.complete", window, cx));
+        });
+    });
+    pump_until(vcx, "orders from the profile's catalog", || {
+        vcx.cx.read(|cx| {
+            editor
+                .read(cx)
+                .completion_popup()
+                .is_some_and(|p| p.rows.iter().any(|r| r.label.as_ref() == "orders"))
+        })
+    });
+    // Neither the explorer nor the test ever expanded the profile's root.
+    let root_open = vcx.cx.read(|cx| {
+        hacivat_app::connections::explorer::tree(cx)
+            .expect("the tree")
+            .read(cx)
+            .is_expanded(adapter::profile_key(id))
+    });
+    assert!(!root_open, "the root was never expanded");
+    assert!(vcx.cx.read(|cx| hlive::engine_connected(id, cx)));
+    stop_core_runtime_test(cx);
+}
+
 // ## m5-t38-fr1 — the binding, usage and settings through the real `console::language` sync
 
 /// An explorer source whose every open makes a new catalog (as a reopened profile does), and

@@ -380,6 +380,8 @@ fn copies(vcx: &VisualTestContext, lib: LibraryId) -> Vec<PathBuf> {
 fn no_credentials_are_ever_written_into_a_library_folder(cx: &mut TestAppContext) {
     let (vcx, fakes) = shell_with_routes(cx, "en", routes());
     in_window(vcx, |window, _| window.activate_window());
+    // ## m5-t38b-catalog-on-connect: the routed fakes answer the user's sessions only.
+    without_metadata(vcx);
     let app_paths = paths(vcx);
     let app_root = app_paths
         .config

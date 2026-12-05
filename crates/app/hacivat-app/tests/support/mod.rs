@@ -2309,6 +2309,52 @@ pub mod live {
             self.cache_path(profile).exists()
         }
     }
+
+    // ## m5-t38b-catalog-on-connect
+    /// A catalog source with no engine behind it: every profile opens an empty in-memory
+    /// catalog whose handle is detached (`IntroHandle::detached`, the engine's test double), so
+    /// a connect's on-connect reads nothing and opens no metadata connection.
+    pub struct NoMetadata;
+
+    impl CatalogSource for NoMetadata {
+        fn ensure(&self, profile: Arc<Profile>) -> BoxFuture<'_, Result<ProfileCatalog, HubError>> {
+            let d = dialect(profile.engine);
+            let catalog = Arc::new(Catalog::new(Arc::new(ServerFacts::new(
+                profile.engine,
+                IdentCtx::new(d),
+            ))));
+            let pc = ProfileCatalog {
+                catalog: catalog.clone(),
+                handle: hacivat_introspect::engine::IntroHandle::detached(catalog),
+                cache: CacheMode::MemoryOnly(
+                    hacivat_introspect::hub::MemoryOnlyReason::CacheUnavailable,
+                ),
+            };
+            Box::pin(async move { Ok(pc) })
+        }
+
+        fn shutdown(&self, _: ProfileId) -> BoxFuture<'_, ()> {
+            Box::pin(async {})
+        }
+
+        fn has_cache(&self, _: ProfileId) -> bool {
+            false
+        }
+    }
+}
+
+// ## m5-t38b-catalog-on-connect
+/// Opts the shell's explorer out of metadata introspection (ruling R-M5-102: a connect now
+/// starts the catalog engine, which opens its own metadata connection through the fake
+/// drivers). The catalog host's test seam (`explorer::live::set_source`) gets
+/// [`live::NoMetadata`], so the drivers' scripted answers, connection counts and requests are
+/// the user's sessions' alone. For the tests about the user's connections and runs (M2, M3,
+/// the M4b script tabs), never for the catalog's own tests.
+pub fn without_metadata(vcx: &VisualTestContext) {
+    let source: std::sync::Arc<dyn hacivat_app::explorer::live::CatalogSource> =
+        std::sync::Arc::new(live::NoMetadata);
+    vcx.cx
+        .update(|cx| hacivat_app::explorer::live::set_source(source, cx));
 }
 
 // ## m4b-t14-tabs

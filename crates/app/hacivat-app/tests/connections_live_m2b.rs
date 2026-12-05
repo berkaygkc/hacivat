@@ -420,6 +420,8 @@ fn a_real_reconnect_counts_down_and_ends_with_the_reconnected_toast(cx: &mut Tes
     p.keepalive_s = Some(1);
     let driver = FakeDriver::new(DbmsKind::Postgres).script(vec![Ok(()), Err(refused()), Ok(())]);
     let (vcx, _) = shell_with(cx, "en", driver, p);
+    // ## m5-t38b-catalog-on-connect: the fake answers the user's sessions only.
+    without_metadata(vcx);
     connect(vcx, "orders-dev");
     wait_until(vcx, "the first connect", |vcx| {
         matches!(live(vcx, "orders-dev"), LiveState::Connected(_))
