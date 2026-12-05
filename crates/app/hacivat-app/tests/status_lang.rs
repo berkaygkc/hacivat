@@ -440,8 +440,9 @@ fn wrap_is_disabled_and_reduced_shows_in_reduced_mode(cx: &mut TestAppContext) {
 }
 
 /// 960 x 600 with every segment shown (a loading catalog, Reduced mode, the mode, Wrap, the
-/// cursor): the catalog, Reduced and Ln/Col stay; nothing in the bar is cut; whatever gives way
-/// leaves whole.
+/// cursor): Reduced and Ln/Col stay; nothing in the bar is cut; whatever gives way leaves whole.
+/// ## m5-t41-merge: a loading catalog may give way (ADR 0007 `## m5-t41-merge`); drawn, it is
+/// whole.
 #[gpui::test]
 fn at_960_every_language_segment_fits_or_leaves_whole(cx: &mut TestAppContext) {
     for lang in ["en", "tr"] {
@@ -452,11 +453,7 @@ fn at_960_every_language_segment_fits_or_leaves_whole(cx: &mut TestAppContext) {
         c.vcx
             .simulate_resize(gpui::size(gpui::px(960.0), gpui::px(600.0)));
         redraw_full(c.vcx);
-        for id in [
-            "editor-segment-catalog-label",
-            "editor-segment-reduced",
-            "editor-segment-lncol",
-        ] {
+        for id in ["editor-segment-reduced", "editor-segment-lncol"] {
             let drawn = registry_frame(c.vcx)
                 .into_iter()
                 .find(|r| r.path.ends_with(&format!("#{id}")))
@@ -479,6 +476,85 @@ fn at_960_every_language_segment_fits_or_leaves_whole(cx: &mut TestAppContext) {
         }
         close_all_windows(c.vcx);
     }
+    stop_core_runtime_test(cx);
+}
+
+// ## m5-t41-merge (shots `eol-mixed-*-en-XA-960x600`): with Task 38 every connected console
+// binds its profile's catalog, which stays unloaded until the explorer expands the profile.
+/// A loading catalog gives way before "Mixed line endings" (an action the cell must not push
+/// off) in the long pseudo-locale, from 960 to 2400 wide.
+#[gpui::test]
+fn a_loading_catalog_gives_way_before_the_line_endings(cx: &mut TestAppContext) {
+    let text = "SELECT 1;\r\nSELECT 2;\r\nSELECT o.id\n  FROM orders o\n WHERE o.total > 100;\n";
+    let c = fixture_console(cx, "en-XA", "SELECT 1");
+    let editor = c.editor.clone();
+    in_window(c.vcx, |_, cx| {
+        editor.update(cx, |v, cx| {
+            v.set_text(text, cx);
+            v.select_range(3..3, cx);
+        })
+    });
+    wait_with_clock(&c, "mixed line endings", |c| {
+        c.vcx
+            .cx
+            .read(|cx| c.editor.read(cx).status().mixed_line_endings)
+    });
+    let (catalog, _publisher) = unpublished_catalog();
+    bind_live(&c, &catalog);
+    wait_with_clock(&c, "the catalog loading", |c| {
+        c.service().lang_segments(c.doc()).catalog
+            == Some(hacivat_sql_editor::CatalogSegment::Loading)
+    });
+    wait_with_clock(&c, "the bar follows the console", |c| {
+        text_of(c.vcx, "editor-segment-lncol").is_some()
+    });
+    // The loading cell is never drawn while "Mixed line endings" gave way (with `Never` it
+    // stayed and pushed the line endings off, shots `eol-mixed-*-en-XA-960x600`); where there
+    // is room both show. Nothing in the bar is cut.
+    let mut both = false;
+    let mut seen = Vec::new();
+    for w in [
+        960.0, 1024.0, 1100.0, 1200.0, 1280.0, 1440.0, 1600.0, 1920.0, 2400.0,
+    ] {
+        c.vcx
+            .simulate_resize(gpui::size(gpui::px(w), gpui::px(800.0)));
+        redraw_full(c.vcx);
+        let frame = registry_frame(c.vcx);
+        let shown = |id: &str| {
+            frame
+                .iter()
+                .any(|r| r.path.ends_with(&format!("#{id}")) && r.visible && r.painted_px > 0.0)
+        };
+        let catalog = shown("editor-segment-catalog-label");
+        let eol = shown("editor-segment-eol-label");
+        assert!(
+            eol || !catalog,
+            "{w}: the loading catalog stayed while \"Mixed line endings\" gave way"
+        );
+        both |= catalog && eol;
+        let bar: Vec<String> = frame
+            .iter()
+            .filter(|r| r.path.contains("status") && r.visible)
+            .map(|r| format!("{} {}", r.text, r.path.rsplit('#').next().unwrap_or("")))
+            .collect();
+        seen.push((w, catalog, eol, bar));
+        for r in frame
+            .iter()
+            .filter(|r| r.path.contains("hacivat-app/src/console/status.rs:"))
+        {
+            assert!(
+                !r.truncated && !r.clipped,
+                "{w}: {} is cut ({})",
+                r.text,
+                r.path
+            );
+        }
+    }
+    assert!(
+        both,
+        "where there is room the loading catalog and the line endings both show: {seen:#?}"
+    );
+    close_all_windows(c.vcx);
     stop_core_runtime_test(cx);
 }
 

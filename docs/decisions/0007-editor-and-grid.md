@@ -3782,3 +3782,30 @@ M5 Task 38 (the `## m5-t07` "Left to Task 38" items). Engine side: ADR 0010 `## 
 - Tests: `hacivat-ui-editor/tests/completion_popup.rs` block `## m5-t38-fr1` (the review's
   probes A1–A5 and the service notices; the test `Fake` gained `probe_notice`,
   `probe_decline_from`, `probe_items_from`, named exception).
+
+## m5-t41-merge — a loading catalog gives way (supersedes "the catalog never gives way" in m5-t41)
+
+(After merging m5 2364215c, which brings Task 38's catalog binding, into m5-t41.)
+- **Seen in the shots.** Since Task 38 every connected console binds its profile's catalog. The
+  catalog stays at generation 0 ("Loading catalog…", ADR 0010 `## m5-t36`) until the explorer
+  expands the profile (`explorer::live`, deviation D-1: introspection starts at the root's
+  first expansion). So the loading cell can last a whole session. With `Yield::Never` it pushed
+  the carets and "Mixed line endings" off at 960 × 600 in en-XA (`multi-*`, `undo-selection`,
+  `eol-mixed`), and pushed the bar's own rows · timing cell off at 1280 (`status-everything`'s
+  state check).
+- **Ruling (deviation from design/m5-language surface 5).** Only a **failed** catalog never gives
+  way. "Loading catalog…" gives way with `Yield::Whole(52)`
+  (`connections::status::GIVE_CATALOG_LOADING`): after the engine version (60) and Wrap (55),
+  before the selected count (46), the carets and the mode (45) and "Mixed line endings" (44).
+  Where there is room it still shows. The mode shares rank 45 with the carets, so no rank keeps
+  the loading cell over the mode but under the carets: at 960 in English and Turkish, in a
+  reduced console with every segment, the loading cell now gives way where the mode did. The segment lays the bar out again when the
+  catalog cell changes kind (loading ↔ failed), not only when a part appears or leaves.
+- Test `a_loading_catalog_gives_way_before_the_line_endings` (`tests/status_lang.rs`): in en-XA
+  from 960 to 2400 wide, the loading cell is never drawn while "Mixed line endings" gave way,
+  and where there is room both show. The en/tr 960 test
+  (`at_960_every_language_segment_fits_or_leaves_whole`) no longer requires the loading cell;
+  drawn, it must be whole, and Reduced and Ln/Col must stay.
+- **Carry (Task 43 / the seam's owner):** "Loading" says the catalog loads when nothing loads it
+  (an unexpanded profile). Its owner should say "not loaded" in that case, or start loading the
+  catalog when a console binds it.

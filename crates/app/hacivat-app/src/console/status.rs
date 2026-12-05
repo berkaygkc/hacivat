@@ -34,6 +34,10 @@
 //! large), never on typing ([`EditorSegment::refresh_lang`]). Catalog and Reduced never give
 //! way; Wrap gives way right after the engine version, the mode after the editor's selected count
 //! and carets, before "Mixed line endings" and the path (`connections::status::give_editor`).
+//!
+//! ## m5-t41-merge: only a *failed* catalog never gives way; "Loading catalog…" gives way after
+//! the engine version and Wrap, before the editor's counts, the mode and "Mixed line endings"
+//! (`connections::status::GIVE_CATALOG_LOADING`; ADR 0007 `## m5-t41-merge`).
 
 use hacivat_l10n::{Count, NoArgs, ids};
 use hacivat_ui::text::{Label, TextSource};
@@ -222,9 +226,16 @@ impl EditorSegment {
         if lang == self.lang {
             return;
         }
+        // ## m5-t41-merge: loading and failed give way differently (`give_editor`): the bar
+        // lays its cells out again when the catalog cell changes its kind, not only when a part
+        // appears or leaves.
+        let catalog_kind = lang.catalog != self.lang.catalog;
         self.lang = lang;
         if let Some(editor) = self.editor.upgrade() {
             self.sync_parts(&editor, cx);
+        }
+        if catalog_kind {
+            cx.refresh_windows();
         }
         cx.notify();
     }
