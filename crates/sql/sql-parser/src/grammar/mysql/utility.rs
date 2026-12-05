@@ -1300,8 +1300,21 @@ pub(crate) fn use_statement(p: &mut Parser<'_>) -> StmtKind {
     StmtKind::Use
 }
 
-/// ## m5-t16-fr1: the statements `EXPLAIN ANALYZE` takes here.
-const ANALYZABLE: &[StmtKind] = &[StmtKind::Select, StmtKind::Table];
+/// ## m5-t16-fr1: the statements `EXPLAIN ANALYZE` takes here. ## m5-t26b (R-M5-99, supersedes
+/// m5-t16-fr1's query-only list): also `UPDATE` and `DELETE`, single- and multi-table. The
+/// servers answered for the single-table forms only (MySQL 8.0.46 and 8.4.13 parse them: Task
+/// 20's 1142 answers); the multi-table forms, a `WITH` before the write and `DESCRIBE|DESC
+/// ANALYZE` (one rule with `EXPLAIN`) are read from the manual (Inferred) and not yet confirmed
+/// by any server: the docker oracle corpus holds no row for them (T45 carry: add them so
+/// docker-full covers them; ## m5-t26b fix round 1, F3/F5). The classifier reads the
+/// inner write under the `ANALYZE` flag (`Explain { analyze: true }` with the inner statement's
+/// effects), so the `Explain` never hides it. `INSERT`/`REPLACE` stay unread (fail closed).
+const ANALYZABLE: &[StmtKind] = &[
+    StmtKind::Select,
+    StmtKind::Table,
+    StmtKind::Update,
+    StmtKind::Delete,
+];
 
 /// The statements `EXPLAIN` takes (`explainable_stmt`).
 const EXPLAINABLE: &[StmtKind] = &[
@@ -1376,8 +1389,8 @@ pub(crate) fn explain_statement(p: &mut Parser<'_>) -> StmtKind {
         .iter()
         .any(|k| p.at_kw(*k));
     let kind = if statement {
-        // ## m5-t16-fr1: `EXPLAIN ANALYZE` runs a query only (`SELECT`, `TABLE`; MySQL's
-        // multi-table UPDATE/DELETE forms are not read: fail closed).
+        // ## m5-t26b: `EXPLAIN ANALYZE` runs a query (`SELECT`, `TABLE`) or an `UPDATE`/`DELETE`
+        // (single- or multi-table); `INSERT`/`REPLACE` under it are not read (fail closed).
         child_statement(p, if analyze { ANALYZABLE } else { EXPLAINABLE });
         StmtKind::Explain
     } else {

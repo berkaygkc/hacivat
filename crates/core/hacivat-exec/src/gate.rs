@@ -203,6 +203,9 @@ impl GatePlan {
 ///    first (## m3b-t26-prod-unlock fix round 1, B-M2; before: an `Unknown` inner and every
 ///    MySQL-family one): `Confirm` with verdict `ExplainAnalyzeRollback`, naming what a
 ///    rollback does not undo (`exec-explain-analyze-not-undone`; fix round 1, I2, M7).
+///    ## m5-t26b (R-M5-100): off production on MySQL/MariaDB/TiDB an unsafe-DML inner asks the
+///    same suppressible `Confirm` (with that note) while `confirm_unsafe_where` is on, as the
+///    plain statement does in 6; the wrap is never weaker than its inner statement there.
 ///    **B-M6** (## m3b-gate-explain: after 4 and 5): a plain `EXPLAIN` of a code-free data
 ///    change runs as a read (`plain_explain_of_dml`).
 /// 6. **The table**: production `Read`/`Session` → `Run`, `Lock` → `Warn`, `Dml` →
@@ -1144,24 +1147,35 @@ fn gate_unit(
         if !wrap_allowed(inner, conn.engine) {
             return deny(class, GateReason::of(EXPLAIN_REFUSED));
         }
-        // Fix round 1 (I2, M7): on production the rollback is not enough for an inner statement
-        // Hacivat cannot classify (sequences, session advisory locks, dblink, file and network
-        // I/O survive it), nor on MySQL/MariaDB/TiDB at all (non-transactional tables keep their
-        // writes): it asks first, then runs wrapped. Never suppressible.
         // ## m3b-t26-prod-unlock (fix round 1, B-M2): on production every wrapped inner asks
-        // first (row locks, bloat, triggers' side effects outlive the rollback).
-        let asks = production;
-        let decision = if asks {
+        // first, never suppressible (row locks, bloat, triggers' side effects outlive the
+        // rollback; an inner Hacivat cannot classify and the MySQL family's non-transactional
+        // tables keep their writes), naming what the rollback does not undo. Off production the
+        // wrap runs without asking, except as below.
+        // ## m5-t26b (R-M5-100): on MySQL/MariaDB/TiDB off production the wrap is never weaker
+        // than the plain inner statement: a MyISAM/MEMORY/Aria table keeps an `EXPLAIN ANALYZE
+        // DELETE FROM t` the rollback cannot undo, so an unsafe-DML inner (no `WHERE`) asks
+        // first while `confirm_unsafe_where` is on, as the plain `DELETE FROM t` does (step 6),
+        // with the same reasons plus the rollback note, suppressible as the plain one is. It
+        // still runs wrapped once confirmed.
+        let unsafe_off_production =
+            !production && mysql && facts.unsafe_dml && conn.confirm_unsafe_where;
+        let decision = if production || unsafe_off_production {
             let mut reasons = reasons_of(report, text);
             push_unique(&mut reasons, GateReason::of(EXPLAIN_NOT_UNDONE));
             for r in extra {
                 push_unique(&mut reasons, r);
             }
-            GateDecision::Confirm {
-                reasons,
-                type_to_confirm: None,
-                irreversible: false,
-                suppressible: false,
+            let suppressible = unsafe_off_production && !facts.mixed_write;
+            if suppressible && suppressed.contains(console, key(class)) {
+                GateDecision::ExplainAnalyzeRollback
+            } else {
+                GateDecision::Confirm {
+                    reasons,
+                    type_to_confirm: None,
+                    irreversible: false,
+                    suppressible,
+                }
             }
         } else {
             GateDecision::ExplainAnalyzeRollback

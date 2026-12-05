@@ -78,9 +78,13 @@ RENAME USER 'hv_t20_u'@'%' TO 'hv_t20_v'@'%';
 CREATE ROLE hv_t20_r;
 CREATE ROLE IF NOT EXISTS hv_t20_r;
 DROP ROLE hv_t20_r;
--- EXPLAIN ANALYZE (MySQL only; MariaDB's ANALYZE stmt not read).
+-- EXPLAIN ANALYZE (MySQL only) of a query, a table and, since m5-t26b, an UPDATE or DELETE;
+-- MariaDB has no EXPLAIN ANALYZE (its statement is ANALYZE stmt, not this file's form).
 EXPLAIN ANALYZE SELECT * FROM t;
 EXPLAIN ANALYZE TABLE t;
+-- ## m5-t26b (R-M5-99): moved from gaps_t16.sql, read now.
+EXPLAIN ANALYZE UPDATE t SET a = 1;
+EXPLAIN ANALYZE DELETE FROM t;
 EXPLAIN FORMAT=JSON SELECT * FROM t;
 EXPLAIN FORMAT=TREE SELECT * FROM t;
 EXPLAIN SELECT * FROM t;

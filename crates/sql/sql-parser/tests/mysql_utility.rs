@@ -242,6 +242,97 @@ fn explain_targets() {
     assert!(n.children().any(|c| c.kind() == K::SELECT_STMT));
 }
 
+/// ## m5-t26b (R-M5-99, supersedes m5-t16-fr1's query-only `EXPLAIN ANALYZE`): MySQL's
+/// `EXPLAIN ANALYZE [FORMAT = TREE] UPDATE|DELETE …`, single- and multi-table (MySQL 8.0.46 and
+/// 8.4.13 parse the single-table forms: Task 20's 1142 answers), is an `EXPLAIN_STMT` with the
+/// `ANALYZE` flag and the write as its child statement node, read by the write's own rule.
+/// `INSERT`/`REPLACE` under `ANALYZE`, a `FORMAT` before `ANALYZE`, and MariaDB's `EXPLAIN
+/// ANALYZE` (its statement is `ANALYZE stmt`) stay errors.
+#[test]
+fn explain_analyze_of_update_and_delete() {
+    for (text, child) in [
+        ("EXPLAIN ANALYZE UPDATE t SET a = 1", K::UPDATE_STMT),
+        (
+            "EXPLAIN ANALYZE UPDATE t SET a = 1 WHERE id = 1",
+            K::UPDATE_STMT,
+        ),
+        ("EXPLAIN ANALYZE DELETE FROM t", K::DELETE_STMT),
+        (
+            "EXPLAIN ANALYZE FORMAT = TREE DELETE FROM t",
+            K::DELETE_STMT,
+        ),
+        (
+            "EXPLAIN ANALYZE FORMAT=TREE UPDATE t SET a = 1 WHERE id = 1",
+            K::UPDATE_STMT,
+        ),
+        (
+            "EXPLAIN ANALYZE UPDATE t JOIN u ON u.id = t.id SET t.a = u.a WHERE u.b = 1",
+            K::UPDATE_STMT,
+        ),
+        (
+            "EXPLAIN ANALYZE UPDATE t, u SET t.a = u.a WHERE u.id = t.id",
+            K::UPDATE_STMT,
+        ),
+        (
+            "EXPLAIN ANALYZE DELETE t FROM t JOIN u ON u.id = t.id WHERE u.b = 1",
+            K::DELETE_STMT,
+        ),
+        (
+            "EXPLAIN ANALYZE DELETE FROM t USING t JOIN u ON u.id = t.id",
+            K::DELETE_STMT,
+        ),
+        (
+            "EXPLAIN ANALYZE FORMAT = TREE DELETE t, u FROM t JOIN u ON u.id = t.id",
+            K::DELETE_STMT,
+        ),
+        (
+            "EXPLAIN ANALYZE WITH x AS (SELECT 1 AS a) DELETE FROM t WHERE a IN (SELECT a FROM x)",
+            K::DELETE_STMT,
+        ),
+        // ## m5-t26b fix round 1 (F3): `DESCRIBE` and `DESC` are `EXPLAIN` (one rule).
+        (
+            "DESCRIBE ANALYZE UPDATE t SET a = 1 WHERE id = 1",
+            K::UPDATE_STMT,
+        ),
+        ("DESC ANALYZE DELETE FROM t", K::DELETE_STMT),
+    ] {
+        accepts_in(text, mysql(), S::Explain);
+        accepts_in(text, my_at(8, 0, 46), S::Explain);
+        accepts_in(text, my_at(8, 4, 13), S::Explain);
+        let n = stmt(text, mysql());
+        assert_eq!(n.kind(), K::EXPLAIN_STMT, "{text}");
+        let options = n
+            .children()
+            .find(|c| c.kind() == K::EXPLAIN_OPTIONS)
+            .unwrap_or_else(|| panic!("{text}: no options"));
+        assert!(
+            options
+                .children()
+                .any(|f| f.kind() == K::EXPLAIN_FLAG && f.text() == "ANALYZE"),
+            "{text}"
+        );
+        let inner: Vec<K> = n
+            .children()
+            .map(|c| c.kind())
+            .filter(|k| *k != K::EXPLAIN_OPTIONS)
+            .collect();
+        assert_eq!(inner, [child], "{text}");
+        rejects_in(text, mariadb());
+    }
+    for text in [
+        "EXPLAIN ANALYZE INSERT INTO t VALUES (1)",
+        "EXPLAIN ANALYZE REPLACE INTO t VALUES (1)",
+        "EXPLAIN ANALYZE FORMAT = TREE INSERT INTO t SELECT * FROM u",
+        "EXPLAIN FORMAT = TREE ANALYZE DELETE FROM t",
+        "EXPLAIN ANALYZE ANALYZE DELETE FROM t",
+        "EXPLAIN ANALYZE EXPLAIN DELETE FROM t",
+        "EXPLAIN ANALYZE DELETE",
+        "EXPLAIN ANALYZE UPDATE t",
+    ] {
+        rejects(text);
+    }
+}
+
 /// `LOAD DATA` reads a file: `LOCAL` and the file name stay in the node.
 #[test]
 fn load_data_shows_the_file() {

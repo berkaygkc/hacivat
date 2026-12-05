@@ -1,6 +1,4 @@
 # M5 Task 26 (R-M5-75, R-M5-81, R-M5-94): the switch's false denials, pinned exactly (`switch_props.rs` `switch_false_denials_are_pinned`): id, FNV-1a 64 of the text, dialect, side (`read`: the interim report's effects are reads alone, its doubt aside; `write`: any other effect; `interim_wrong`: R-M5-96, a denial the ruling found correct, `INTERIM_WRONG`). A grammar fix removes rows; none is ever added.
-seed:752:t10all	1ca76e94ce7cf855	MySql	write
-seed:755:t10all	1c615342576c7cb6	MySql	write
 t20:mariadb:1614d7c51ca29fd8	1614d7c51ca29fd8	MariaDb	write
 t20:mariadb:18cf485bbfc0ddf4	18cf485bbfc0ddf4	MariaDb	write
 t20:mariadb:237f3bc298b6cd1c	237f3bc298b6cd1c	MariaDb	write
@@ -31,8 +29,6 @@ t20:mysql:00c09e119816d6af	00c09e119816d6af	MySql	write
 t20:mysql:12069abf88b50483	12069abf88b50483	MySql	write
 t20:mysql:1614d7c51ca29fd8	1614d7c51ca29fd8	MySql	write
 t20:mysql:18cf485bbfc0ddf4	18cf485bbfc0ddf4	MySql	write
-t20:mysql:1c615342576c7cb6	1c615342576c7cb6	MySql	write
-t20:mysql:1ca76e94ce7cf855	1ca76e94ce7cf855	MySql	write
 t20:mysql:20f4191a03d8e483	20f4191a03d8e483	MySql	write
 t20:mysql:237f3bc298b6cd1c	237f3bc298b6cd1c	MySql	write
 t20:mysql:23c307c266670dfe	23c307c266670dfe	MySql	write
@@ -60,7 +56,6 @@ t20:mysql:c380c24c2a5af64e	c380c24c2a5af64e	MySql	interim_wrong
 t20:mysql:ca8f91ed19be409b	ca8f91ed19be409b	MySql	write
 t20:mysql:cdb0491ba0b38877	cdb0491ba0b38877	MySql	write
 t20:mysql:d6788fd7ac630269	d6788fd7ac630269	MySql	write
-t20:mysql:da04301103facbd9	da04301103facbd9	MySql	write
 t20:mysql:f0e670fe302c9041	f0e670fe302c9041	MySql	write
 t20:mysql:f7695945f629a136	f7695945f629a136	MySql	write
 t20:mysql:fae9b8c71de7e494	fae9b8c71de7e494	MySql	write
