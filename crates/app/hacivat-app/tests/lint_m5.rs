@@ -26,7 +26,7 @@ use hacivat_scripts::testing::FakeEventSource;
 use hacivat_settings::LintLevel;
 use hacivat_sql_editor::SqlLanguageService;
 use hacivat_sql_editor::lint_config::{
-    ProjectDiag, SessionFacts, lint_config, parse_project_file, read_project_file, user_layer,
+    ProjectDiag, SessionFacts, lint_config, parse_project_file, user_layer,
 };
 use hacivat_ui::panes::TabId;
 use hacivat_ui_editor::{EditorView, FixOutcome, LanguageService, Refusal};
@@ -324,7 +324,7 @@ fn project_lint_file_symlink_outside_the_library_is_refused(cx: &mut TestAppCont
     let root = library_dir(None);
     std::os::unix::fs::symlink(&outside, root.join(".hacivat/sql.toml")).unwrap();
     // The reader never follows it.
-    let read = read_project_file(&root).expect("a file is there");
+    let read = hacivat_sql_editor::lint_config::read_project_file(&root).expect("a file is there");
     assert!(read.levels.is_empty());
     assert_eq!(
         read.diags,
