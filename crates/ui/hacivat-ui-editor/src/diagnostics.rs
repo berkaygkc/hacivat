@@ -299,6 +299,9 @@ impl DiagnosticsField {
         }
         let edits: Vec<Range<usize>> = desc.replaced().map(|(old, _)| old).collect();
         for e in self.items.values_mut() {
+            // ## m5-t39x-fr1 (M5): a fix belongs to the version it was offered at; a mapped
+            // item offers none (no Apply fix) until the next push brings the new version's.
+            e.diag.fixes.clear();
             if let Some(unit) = e.unit.clone() {
                 if e.diag.source == DiagSource::Execution
                     && edits
@@ -520,6 +523,8 @@ fn apply(v: &mut EditorView, mut push: DiagnosticsPush, cx: &mut Context<EditorV
             .filter_map(|(mut d, (s, e, n))| {
                 (n == 2 && !(s == e && !d.range.is_empty())).then(|| {
                     d.range = s..e;
+                    // ## m5-t39x-fr1 (M5): an older version's fixes are not offered.
+                    d.fixes.clear();
                     d
                 })
             })
@@ -636,6 +641,18 @@ pub(crate) fn drawn_diagnostics(v: &EditorView) -> Vec<EditorDiagnostic> {
         .iter()
         .filter_map(|d| f.get(d.id).cloned())
         .collect()
+}
+
+// ## m5-t39x-fr1 (M3)
+/// Hands `f` the drawn items in text order, in place (`EditorView::with_drawn_diagnostics`).
+pub(crate) fn with_drawn<'v, R>(
+    v: &'v EditorView,
+    f: impl FnOnce(&mut dyn Iterator<Item = &'v EditorDiagnostic>) -> R,
+) -> R {
+    let field = &v.diagnostics;
+    let drawn = field.drawn();
+    let mut items = drawn.iter().filter_map(|d| field.get(d.id));
+    f(&mut items)
 }
 
 /// How many items the field holds, draws and holds back.

@@ -17,6 +17,8 @@ pub mod find_bar;
 pub mod format_toast;
 // ## m3b-t01b-seams: the idle-transaction toast (Task 22).
 pub mod idle_toast;
+// ## m5-t39: the language service's diagnostics, hover and execution errors in the editor.
+pub mod lang;
 // ## m5-t40-lint-config: what each console's service formats and lints with.
 pub(crate) mod lint_wiring;
 // ## m5-t38-completion: a console's language binding (catalog, settings, usage).

@@ -818,18 +818,32 @@ fn activate(
 ) {
     match target {
         HoverTarget::Fix(fix) => {
-            let version = v.model.version();
-            let weak = cx.entity().downgrade();
-            let reply: crate::service::FixReply = Box::new(move |outcome, cx: &mut App| {
-                cx.defer(move |cx| {
-                    let _ = weak.update(cx, |v, cx| fixed(v, version, outcome, cx));
-                });
-            });
-            let _ = v.service.apply_fix(v.doc, version, fix, reply, cx);
+            let _ = request_fix(v, fix, cx);
         }
         HoverTarget::Service(id) => cx.emit(EditorEvent::HoverAction(id)),
     }
     close_in(v, window, cx);
+}
+
+// ## m5-t39x (named item; ADR 0007 `## m5-t39x-integration`)
+/// Asks the service for fix `fix` at the editor's version (the card's Apply fix, and the
+/// host's through [`EditorView::apply_fix`]). The answer lands through [`fixed`]: one
+/// `input.apply_fix` undo group when the text is still that version's (the edit moves the
+/// version on, so the same fix asked again is stale), otherwise nothing changes and the user
+/// hears why.
+pub(crate) fn request_fix(
+    v: &mut EditorView,
+    fix: FixId,
+    cx: &mut Context<EditorView>,
+) -> RequestId {
+    let version = v.model.version();
+    let weak = cx.entity().downgrade();
+    let reply: crate::service::FixReply = Box::new(move |outcome, cx: &mut App| {
+        cx.defer(move |cx| {
+            let _ = weak.update(cx, |v, cx| fixed(v, version, outcome, cx));
+        });
+    });
+    v.service.apply_fix(v.doc, version, fix, reply, cx)
 }
 
 /// A fix's answer: its edits, one undo group, when the text is still the one it was asked
@@ -847,10 +861,14 @@ fn fixed(v: &mut EditorView, asked: u64, outcome: FixOutcome, cx: &mut Context<E
         }
         _ => false,
     };
-    if !applied {
-        let text = crate::commands::message(cx, "hv-hover-fix-not-applied", &[]);
-        v.announce(text, cx);
-    }
+    // ## m5-t39x-fr1 (I3): success is announced too (politely, the editor's live region).
+    let id = if applied {
+        "hv-hover-fix-applied"
+    } else {
+        "hv-hover-fix-not-applied"
+    };
+    let text = crate::commands::message(cx, id, &[]);
+    v.announce(text, cx);
 }
 
 /// The chord of command `id`, as the host's keymap shows it.

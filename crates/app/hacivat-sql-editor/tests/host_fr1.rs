@@ -6,6 +6,8 @@
 mod support;
 
 use std::sync::Arc;
+// ## m5-t39 (named exception): the readers take the document's libpg_query oracle.
+use sql_ide::diagnostics::PgFirstError;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -31,12 +33,17 @@ use support::pg;
 
 /// A chunk read that takes ~40 ms and checks salsa's cancellation while it works (as a real
 /// sema pass over 2,000 statements does). The reviewer's probe.
-fn slow_diagnostics(a: &Analysis, f: FileId, range: TextRange) -> Result<Vec<Diag>, Cancelled> {
+fn slow_diagnostics(
+    a: &Analysis,
+    f: FileId,
+    range: TextRange,
+    _: Option<&dyn PgFirstError>,
+) -> Result<Vec<Diag>, Cancelled> {
     for _ in 0..8 {
         std::thread::sleep(Duration::from_millis(5));
         a.statement_ranges(f)?;
     }
-    word_diagnostics(a, f, range)
+    word_diagnostics(a, f, range, None)
 }
 
 fn count(d: &LDoc, code: &str) -> usize {
@@ -114,7 +121,12 @@ fn a_pass_that_gives_up_keeps_the_shown_diagnostics(cx: &mut TestAppContext) {
     d.wait_diags(cx, "shown", |x| x.len() == 1);
     // Every later pass is cancelled by writes: a panicking-free reader that always answers
     // `PendingWrite` stands for that.
-    fn always_cancelled(_: &Analysis, _: FileId, _: TextRange) -> Result<Vec<Diag>, Cancelled> {
+    fn always_cancelled(
+        _: &Analysis,
+        _: FileId,
+        _: TextRange,
+        _: Option<&dyn PgFirstError>,
+    ) -> Result<Vec<Diag>, Cancelled> {
         Err(Cancelled::PendingWrite)
     }
     d.svc.set_readers(Readers {

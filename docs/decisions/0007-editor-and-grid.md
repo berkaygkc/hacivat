@@ -3528,6 +3528,47 @@ lines; `hacivat-sql-editor/src/{preview,service}.rs`.)
   be cut, ellipsized or out of its card. It found one more: the literal case Select ellipsized
   "Anahtar sözcükler gibi" at 200 px; the Select rows are 236 px now.
 
+## m5-t39 — the Problems tab and the editor's diagnostics from the language service (R-M5-23)
+
+(ADR 0010 `## m5-t39` holds the service side.)
+
+- **The Problems tab** (`results::problems`) sits right after Output (before Plan). It joins the
+  strip the first time the console has an error or a warning, or when Show problems (⇧⌘M /
+  Ctrl+Shift+M, now enabled) opens it, and then stays, so the strip never shifts while typing.
+  Its title carries the count of errors and warnings ("Problems 3", `hv-problems-tab-count`). A
+  console that never ran keeps the M1 tile unless Show problems opened the tab.
+- **The list** shows the editor's drawn diagnostics (hints left out; a syntax error R-M5-13
+  holds is listed once it is drawn), grouped by statement ("Statement 2 · line 14"), with the
+  severity glyph and hue, the message, the rule or SQLSTATE code and line:column; "N more" for
+  what the editor does not draw. Filter toggles per kind with counts (`CheckBox`, toggled). A
+  `uniform_list` of 22 px rows.
+- **Keys** are element-level (the keymap is Task 1b's; `PROBLEMS_CONTEXT` still has no rows):
+  ↑/↓ select, Enter puts the editor's caret at the problem and focuses the editor, F8 / ⇧F8
+  select the next / previous problem (wrapping) and move the editor's caret there while the
+  list keeps the focus. The selection is kept by place and message across updates.
+- **Accessibility:** a `List` ("Problems in this console's SQL"); each row a `ListItem` named
+  "Warning: …, line 2, column 1", the selected one `selected`.
+- **The L2 error style and the squiggle (the `## m5-t24-fr2` carry):** both stay. The red wavy
+  squiggle is painted after the text, over the `text_3` underline, so on the same bytes the
+  squiggle reads on top; the underline is the tree's view (drawn under the same R-M5-13 hold)
+  and the squiggle the aggregated verdict. Residual for Task 44's review: under libpg_query's
+  `Accepts` a grammar gap of ours keeps its quiet underline without a squiggle.
+
+## m5-t39-fr1 — the Problems tab, review fix round 1 (supersedes the m5-t39 points named below)
+
+(ADR 0010 `## m5-t39-fr1` holds the service side.)
+
+- **Keys (supersedes "Keys are element-level").** `problems.next` / `problems.prev` (F8 / ⇧F8;
+  macOS also ⌃⌥⌘↓ / ⌃⌥⌘↑; DataGrip preset F2 / ⇧F2, R-M5-23) and `problems.open` (Enter) are
+  keymap commands of the `Problems` context, rebindable and in the palette. ↑/↓ stay the
+  list's own keys. Named exception: the keymap files gain the rows.
+- **Scrolling** goes to the selected row's line in the list (group headers and "N more" are
+  lines), never to its row index.
+- **Accessibility.** The filter toggles are tab stops (Space or Enter toggles); each row
+  declares its position in the list; the selected row is the list's active descendant.
+- **Redraws** follow the editor entity (its diagnostics field's counts and text version), not
+  timers; a caret blink draws nothing.
+
 ## m5-t41 — the status bar's language segments, result-tab titles, catalog collation (`design/m5-language` surface 5)
 
 (Task 41: `hacivat-sql-editor/src/status_lang.rs`; `hacivat-app/src/console/status.rs` (the
@@ -3783,6 +3824,21 @@ M5 Task 38 (the `## m5-t07` "Left to Task 38" items). Engine side: ADR 0010 `## 
   probes A1–A5 and the service notices; the test `Fake` gained `probe_notice`,
   `probe_decline_from`, `probe_items_from`, named exception).
 
+## m5-t39x-integration — Apply fix from the host (the Problems list)
+
+(ADR 0010 `## m5-t39x-integration` holds the service and app sides.)
+
+- **`EditorView::apply_fix(fix)`** (named item): the hover card's Apply fix path made public for
+  the host. `hover::request_fix` (named item, the card's former inline code) asks
+  `LanguageService::apply_fix` at the editor's version; `hover::fixed` lands the answer as one
+  `input.apply_fix` undo group only when the answer's version, the asked version and the
+  model's version agree, else nothing changes and the editor announces
+  `hv-hover-fix-not-applied`. The card's button and the Problems list's Apply fix (its button
+  and `problems.apply_fix`, Alt+Enter) both come here, so both are one undo group and both
+  refuse a fix of an older version.
+- The card itself is unchanged: it shows Apply fix for an item's first `FixId`; the app's items
+  now carry the service's one-click ids (`## m5-t08` fix round 1's contract, filled).
+
 ## m5-t41-merge — a loading catalog gives way (supersedes "the catalog never gives way" in m5-t41)
 
 (After merging m5 2364215c, which brings Task 38's catalog binding, into m5-t41.)
@@ -3809,3 +3865,28 @@ M5 Task 38 (the `## m5-t07` "Left to Task 38" items). Engine side: ADR 0010 `## 
 - **Carry (Task 43 / the seam's owner):** "Loading" says the catalog loads when nothing loads it
   (an unexpanded profile). Its owner should say "not loaded" in that case, or start loading the
   catalog when a console binds it.
+
+## m5-t39x-fr1 — Apply fix from the host, review fix round 1 (supersedes the points named below)
+
+(ADR 0010 `## m5-t39x-fr1` holds the service and app sides.)
+
+- **Keys (supersedes the m5-t39-fr1 "Keys" entry's command list).** The `Problems` context's
+  keymap commands are `problems.next` / `problems.prev` (F8 / ⇧F8; macOS also ⌃⌥⌘↓ / ⌃⌥⌘↑;
+  DataGrip preset F2 / ⇧F2), `problems.open` (Enter) and **`problems.apply_fix` (Alt+Enter,
+  ⌥↩ on macOS; `## m5-t39x-integration`)**, all rebindable and in the palette. ↑/↓ stay the
+  list's own keys.
+- **A stale answer is announced, a landed one too** (supersedes "else nothing changes and the
+  editor announces `hv-hover-fix-not-applied`"). `hover::fixed` announces `hv-hover-fix-applied`
+  ("Fix applied.") when the edits land and `hv-hover-fix-not-applied` otherwise, both polite
+  (the editor's live region). `EditorView::last_announcement` (named item) gives a host's
+  tests the last one. The version guard (`asked == model.version()`) is pinned by
+  `a_fix_answered_after_an_edit_is_not_applied` (`tests/hover_card.rs`): a held answer for the
+  asked version lands after an edit and changes nothing; with the guard removed it applies.
+- **A mapped item offers no fix.** When the field maps its items through an edit, and when a
+  push of an older version is mapped forward, the items' `fixes` are cleared: no Apply fix until
+  the next push brings the new version's ids (`a_mapped_item_offers_no_fix`).
+- **One undo group for several places** is pinned with a fix of two edits
+  (`a_fix_of_two_places_is_one_undo_group`). No shipped lint rule's fix has more than one
+  edit (`sql_lint::fix` requires exactly one), so this is pinned against the fake service.
+- **`EditorView::with_drawn_diagnostics(f)`** (named item): the drawn items in text order, in
+  place, for a host's lookup (`drawn_diagnostics` copies them).

@@ -620,3 +620,128 @@ fn shadowing_aliases_and_misses_in_rejected_statements() {
     assert_eq!(h.kind, HoverKind::Unknown(NameKind::Column));
     assert!(here.iter().all(|d| !d.code.starts_with("resolve.missing")));
 }
+
+// ## m5-t39 (hover on DML target columns) ------------------------------------------------------
+// The carry of `## m5-t35-fr1`: INSERT column lists and the targets of UPDATE `SET`, MySQL
+// `INSERT … SET` / `ON DUPLICATE KEY UPDATE` and PostgreSQL `ON CONFLICT … DO UPDATE SET` had no
+// card, because the resolver resolves them as target columns, not as name positions.
+
+/// A MySQL 8.4 catalog with two tables `t (id, n)` and `u (id, n)`, for the MySQL-only forms.
+const MYSQL_T: &str = r#"{ "dialect": "mysql", "lower_case_table_names": 0,
+  "databases": ["hv"], "search_path": ["hv"],
+  "schemas": [ { "name": "hv",
+    "relations": [ { "name": "t", "columns": [ { "name": "id", "type": "int", "nullable": false },
+                                               { "name": "n", "type": "int" } ] },
+                   { "name": "u", "columns": [ { "name": "id", "type": "int" },
+                                               { "name": "n", "type": "bigint" } ] } ] } ] }"#;
+
+fn my(text: &str) -> HoverInfo {
+    hover_in(Some(MYSQL_T), mysql(), ResolveMode::Playground, text).expect("a hover")
+}
+
+#[test]
+fn insert_column_list_names_the_target_tables_column() {
+    let text = "INSERT INTO customers (id, em┃ail) VALUES (1, 'a')";
+    let h = seed(text);
+    assert_eq!(h.kind, HoverKind::Column);
+    assert_eq!(title_args(&h), ["email"]);
+    assert_eq!(row(&h, "hover.row.type"), Some(&sql("text")));
+    assert_eq!(row(&h, "hover.row.null"), Some(&sql("NOT NULL")));
+    assert_eq!(row(&h, "hover.row.table"), Some(&sql("public.customers")));
+    assert_eq!(h.source_layer, Some(SourceLayer::Snapshot));
+    // The range is the written name.
+    let s = text.find("em┃ail").unwrap() as u32;
+    assert_eq!(h.range.start(), TextSize::from(s));
+    assert_eq!(h.range.end(), TextSize::from(s + 5));
+    // The source query cannot see the target: its own names resolve as before.
+    let h = seed("INSERT INTO orders (customer_id) SELECT i┃d FROM customers");
+    assert_eq!(row(&h, "hover.row.table"), Some(&sql("public.customers")));
+    // A column the loaded table does not have is a certain miss.
+    let h = seed("INSERT INTO customers (no┃pe) VALUES (1)");
+    assert_eq!(h.kind, HoverKind::Missing(NameKind::Column));
+    assert_eq!(title_args(&h), ["nope"]);
+}
+
+#[test]
+fn update_set_target_is_the_target_tables_column_not_a_from_tables() {
+    // `id` is a column of both `orders` (the target) and `customers` (FROM): the target wins.
+    let h = seed("UPDATE orders SET i┃d = c.id FROM customers c WHERE c.id = orders.customer_id");
+    assert_eq!(h.kind, HoverKind::Column);
+    assert_eq!(title_args(&h), ["id"]);
+    assert_eq!(row(&h, "hover.row.table"), Some(&sql("public.orders")));
+    assert!(row(&h, "hover.row.ambiguous").is_none(), "{h:?}");
+    // The value side still reads the FROM table.
+    let h = seed("UPDATE orders SET id = c.i┃d FROM customers c WHERE c.id = orders.customer_id");
+    assert_eq!(row(&h, "hover.row.table"), Some(&sql("public.customers")));
+    // A column list target.
+    let h = seed("UPDATE orders SET (status, no┃te) = ('a', 'b')");
+    assert_eq!(title_args(&h), ["note"]);
+    assert_eq!(row(&h, "hover.row.table"), Some(&sql("public.orders")));
+    // A certain miss.
+    let h = seed("UPDATE customers SET no┃pe = 1");
+    assert_eq!(h.kind, HoverKind::Missing(NameKind::Column));
+}
+
+#[test]
+fn on_conflict_do_update_set_target_is_the_tables_column() {
+    let h = seed(
+        "INSERT INTO customers (id, email) VALUES (1, 'a') \
+         ON CONFLICT (id) DO UPDATE SET ema┃il = excluded.email",
+    );
+    assert_eq!(h.kind, HoverKind::Column);
+    assert_eq!(title_args(&h), ["email"]);
+    assert_eq!(row(&h, "hover.row.table"), Some(&sql("public.customers")));
+}
+
+#[test]
+fn mysql_set_forms_name_the_target_tables_column() {
+    // ON DUPLICATE KEY UPDATE.
+    let h = my("INSERT INTO t (id, n) VALUES (1, 2) ON DUPLICATE KEY UPDATE ┃n = n + 1");
+    assert_eq!(h.kind, HoverKind::Column);
+    assert_eq!(title_args(&h), ["n"]);
+    assert_eq!(row(&h, "hover.row.type"), Some(&sql("int")));
+    assert_eq!(row(&h, "hover.row.table"), Some(&sql("hv.t")));
+    // INSERT … SET.
+    let h = my("INSERT INTO t SET ┃n = 1");
+    assert_eq!(title_args(&h), ["n"]);
+    assert_eq!(row(&h, "hover.row.table"), Some(&sql("hv.t")));
+    // A multi-table UPDATE's qualified target: the table it names.
+    // Every table of the comma list is in scope (the second one was a false certain miss, with
+    // a `resolve.missing-column` error, before Task 39).
+    let h = my("UPDATE t, u SET u.n = t.n WHERE t.id = u.i┃d");
+    assert_eq!(h.kind, HoverKind::Column, "{h:?}");
+    assert_eq!(row(&h, "hover.row.table"), Some(&sql("hv.u")));
+    assert!(h.problems.is_empty(), "{:?}", h.problems);
+    let h = my("UPDATE t, u SET u.┃n = t.n WHERE t.id = u.id");
+    assert_eq!(row(&h, "hover.row.type"), Some(&sql("bigint")), "{h:?}");
+    assert_eq!(row(&h, "hover.row.table"), Some(&sql("hv.u")));
+    // The column list of an INSERT.
+    let h = my("INSERT INTO t (i┃d) VALUES (1)");
+    assert_eq!(row(&h, "hover.row.table"), Some(&sql("hv.t")));
+}
+
+#[test]
+fn an_unknown_target_table_gives_no_object_card() {
+    // No catalog: the target column is unknown, never an object.
+    let h = hover_in(
+        None,
+        pg(),
+        ResolveMode::Playground,
+        "INSERT INTO customers (em┃ail) VALUES ('a')",
+    )
+    .expect("a hover");
+    assert_eq!(h.kind, HoverKind::Unknown(NameKind::Column));
+    assert_eq!(title_args(&h), ["email"]);
+    assert!(row(&h, "hover.row.table").is_none());
+    let h = hover_in(
+        None,
+        pg(),
+        ResolveMode::Playground,
+        "UPDATE customers SET ema┃il = 'a'",
+    )
+    .expect("a hover");
+    assert_eq!(h.kind, HoverKind::Unknown(NameKind::Column));
+    // An unloaded schema: unknown, not missing.
+    let h = seed("UPDATE pg_catalog.pg_class SET relna┃me = 'x'");
+    assert_eq!(h.kind, HoverKind::Unknown(NameKind::Column));
+}

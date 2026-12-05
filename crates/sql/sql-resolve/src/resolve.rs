@@ -176,6 +176,36 @@ pub fn resolve_name(
     }
 }
 
+// ## m5-t39 (the `## m5-t35-fr1` hover carry)
+/// The DML target columns of `scopes` (an INSERT column list, the targets of `SET` lists:
+/// UPDATE, MySQL `INSERT … SET` and `ON DUPLICATE KEY UPDATE`, PostgreSQL `ON CONFLICT … DO
+/// UPDATE`), each resolved in the scope the builder gave it (the target's columns, never a FROM
+/// table's), in the order they are written: the written name's range (statement-relative, as
+/// the tree's) and its resolution. A miss is `Unknown` under [`resolve_name`]'s rule (an
+/// unread earlier effect, a lookup whose misses are unknown). Diagnostics never read them.
+pub fn target_columns(
+    scopes: &ScopeTree,
+    ctx: &StmtContext,
+) -> Vec<(TextRange, Lookup<Resolution>)> {
+    scopes
+        .targets
+        .iter()
+        .map(|t| {
+            let r = match &t.path {
+                Some(path) if !path.is_empty() && scopes.ctx.is_some() => {
+                    column_in(scopes, t.scope, path, t.range).0
+                }
+                _ => unknown(),
+            };
+            let r = match r {
+                Lookup::Missing(_) if ctx.effects_unknown || scopes.misses_unknown => unknown(),
+                other => other,
+            };
+            (t.range, r)
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------------------------
 // Relations and functions.
 

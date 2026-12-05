@@ -70,6 +70,11 @@ mod usage;
 pub use status_lang::{CatalogSegment, LangSegments, ModeSegment, other_mode};
 
 pub use origin::DocOrigin;
+// ## m5-t39: the hover presenter the app implements, and the execution-error mapping.
+pub use diagnostics::{DiagRead, Presenter};
+#[doc(hidden)]
+pub use diagnostics::{PgOracleHold, hold_pg_oracle};
+pub use exec_diagnostics::{ExecEngine, ExecFailure, ServerPosition, error_range};
 // ## m5-t42 (named exception): the Settings › Formatting preview and the `[format]` mapping.
 pub mod format_preview;
 // ## m5-t01b-seams (T1a fix round N6): the usage seam `hacivat-app` implements.

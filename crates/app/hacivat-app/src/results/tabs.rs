@@ -348,6 +348,10 @@ pub struct ConsoleResults {
     // ## m5-t47b
     /// The Plan tab is in the strip (an explain opened it).
     plan: bool,
+    // ## m5-t39 (R-M5-23)
+    /// The Problems tab is in the strip: the console had an error or a warning, or Show
+    /// problems opened it. It then stays (the strip never shifts while typing).
+    problems: bool,
 }
 
 impl ConsoleResults {
@@ -367,6 +371,8 @@ impl ConsoleResults {
             next_count: 1,
             // ## m5-t47b
             plan: false,
+            // ## m5-t39
+            problems: false,
         }
     }
 
@@ -624,9 +630,9 @@ impl ConsoleResults {
             ActiveResult::Output => self.unread_output = false,
             ActiveResult::Tab(ix) if ix >= self.tabs.len() => return,
             ActiveResult::Tab(_) => {}
-            // ## m5-t01b-seams (R-M5-38): never shown until Task 39 draws the tab (its named
-            // line turns this into `{}`).
-            ActiveResult::Problems => return,
+            // ## m5-t01b-seams (R-M5-38); ## m5-t39: once the strip holds the tab.
+            ActiveResult::Problems if !self.problems => return,
+            ActiveResult::Problems => {}
             // ## m5-t47b: only once an explain opened it.
             ActiveResult::Plan if !self.plan => return,
             ActiveResult::Plan => {}
@@ -642,6 +648,31 @@ impl ConsoleResults {
     /// Whether the strip holds the Plan tab.
     pub fn has_plan(&self) -> bool {
         self.plan
+    }
+
+    // ## m5-t39
+    /// Whether the strip holds the Problems tab.
+    pub fn has_problems(&self) -> bool {
+        self.problems
+    }
+
+    // ## m5-t39
+    /// Puts the Problems tab in the strip quietly (the diagnostics found a problem; the tiles
+    /// draw it, while typing never notifies this model).
+    pub(crate) fn note_problems(&mut self) {
+        self.problems = true;
+    }
+
+    // ## m5-t39
+    /// Puts the Problems tab in the strip (it stays), and shows it when `activate`.
+    pub fn show_problems(&mut self, activate: bool, cx: &mut Context<Self>) {
+        if !self.problems {
+            self.problems = true;
+            cx.notify();
+        }
+        if activate {
+            self.set_active(ActiveResult::Problems, cx);
+        }
     }
 
     // ## m5-t47b
@@ -997,13 +1028,15 @@ pub(crate) fn step_tab(forward: bool, window: &mut Window, cx: &mut App) {
         return;
     };
     results.update(cx, |r, cx| {
-        // ## m5-t47b: the Plan tab, when present, comes right after Output.
-        let lead = 1 + usize::from(r.plan);
+        // ## m5-t47b: the Plan tab, when present, comes right after Output. ## m5-t39: and
+        // the Problems tab between them.
+        let problems = usize::from(r.problems);
+        let lead = 1 + problems + usize::from(r.plan);
         let count = r.tabs.len() + lead;
         let at = match r.active {
-            // ## m5-t01b-seams: Problems steps like Output until Task 39 places it.
-            ActiveResult::Output | ActiveResult::Problems => 0,
-            ActiveResult::Plan => 1,
+            ActiveResult::Output => 0,
+            ActiveResult::Problems => 1,
+            ActiveResult::Plan => 1 + problems,
             ActiveResult::Tab(ix) => ix + lead,
         };
         let next = if forward {
@@ -1013,7 +1046,8 @@ pub(crate) fn step_tab(forward: bool, window: &mut Window, cx: &mut App) {
         };
         let target = match next {
             0 => ActiveResult::Output,
-            1 if r.plan => ActiveResult::Plan,
+            1 if r.problems => ActiveResult::Problems,
+            n if r.plan && n == 1 + problems => ActiveResult::Plan,
             n => ActiveResult::Tab(n - lead),
         };
         r.set_active(target, cx);
@@ -1026,7 +1060,7 @@ pub(crate) fn can_step_tab(cx: &App) -> bool {
     // ## m3b-t25-results
     // ## m5-t47b: or the Plan tab.
     crate::results::view::shown_results(cx)
-        .is_some_and(|(_, r)| !r.read(cx).tabs.is_empty() || r.read(cx).plan)
+        .is_some_and(|(_, r)| !r.read(cx).tabs.is_empty() || r.read(cx).plan || r.read(cx).problems)
 }
 
 /// `Result N`.

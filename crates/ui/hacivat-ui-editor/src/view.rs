@@ -620,6 +620,13 @@ impl EditorView {
         cx.notify();
     }
 
+    // ## m5-t39x-fr1 (I3)
+    /// The last polite announcement this editor made ("Fix applied"), whether or not assistive
+    /// technology was there to read it.
+    pub fn last_announcement(&self) -> Option<SharedString> {
+        self.a11y.nodes().last_said.clone()
+    }
+
     /// What the editor's node declares this frame (## m3a-t29-a11y-tiers: called from
     /// `a11y::declare` in `render`, only while assistive technology is active). The label is
     /// evaluated again only when the UI-text generation changes (a language switch).
@@ -821,6 +828,16 @@ impl EditorView {
         crate::diagnostics::drawn_diagnostics(self)
     }
 
+    // ## m5-t39x-fr1 (M3)
+    /// Hands `f` the drawn items in text order without copying them (a host's lookup;
+    /// [`Self::drawn_diagnostics`] copies).
+    pub fn with_drawn_diagnostics<'v, R>(
+        &'v self,
+        f: impl FnOnce(&mut dyn Iterator<Item = &'v crate::diagnostics::EditorDiagnostic>) -> R,
+    ) -> R {
+        crate::diagnostics::with_drawn(self, f)
+    }
+
     /// How many diagnostics the field holds, draws and holds back.
     pub fn diagnostics_summary(&self) -> crate::diagnostics::DiagnosticsSummary {
         crate::diagnostics::summary(self)
@@ -840,6 +857,20 @@ impl EditorView {
     /// The keyboard focus is in the hover card (its button, or the card).
     pub fn hover_focused(&self, window: &Window) -> bool {
         crate::hover::focus_inside(self, window)
+    }
+
+    // ## m5-t39x (named item; ADR 0007 `## m5-t39x-integration`)
+    /// Applies fix `fix` of a drawn diagnostic as the hover card's Apply fix does (the host's
+    /// Apply fix, the Problems list's): the service verifies it at the editor's version and its
+    /// edits land as one `input.apply_fix` undo group; a fix of another version, or one that
+    /// does not verify, changes nothing and the editor says so. `RequestId::NONE` when the
+    /// service declined.
+    pub fn apply_fix(
+        &mut self,
+        fix: crate::diagnostics::FixId,
+        cx: &mut Context<Self>,
+    ) -> crate::service::RequestId {
+        crate::hover::request_fix(self, fix, cx)
     }
 
     /// Runs the editor command `id`; `false` when there is no such command.

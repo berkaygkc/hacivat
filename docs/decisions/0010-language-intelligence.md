@@ -8865,6 +8865,164 @@ The UI is ADR 0007 `## m5-t42`. The engine-facing parts:
   letters to Unicode. Test `m5_t42_invisible_characters_are_refused_in_table_names_and_aliases`.
 - The preview's wrapping is ADR 0007 `## m5-t42-fr2` (I3).
 
+## m5-t39 — diagnostics, hover, the Problems tab and execution-error positions (UI-EDIT-18 app half)
+
+(Task 39: `hacivat-sql-editor/src/{diagnostics,exec_diagnostics}.rs`, named lines in `host.rs`,
+`service.rs`, `worker.rs`, `statements.rs`, `preview.rs`; `hacivat-app/src/console/lang.rs`,
+`results/problems.rs`, named lines in `results/{tabs,toolbar,view}.rs` and
+`exec_ui/{orchestrator,marks}.rs`; tests `hacivat-app/tests/{diagnostics_m5,problems}.rs`.
+The editor surfaces are ADR 0007 `## m5-t39`.)
+
+### libpg_query's first error (the `## m5-t35` and `## m5-t36` carries)
+
+- `diagnostics::PgOracle` implements `sql_ide::diagnostics::PgFirstError` over
+  `sql_oracle_pg::stack::submit_coalesced(CoalesceKey { document, statement: index },
+  VersionGate::new(current, version), statement_count)` at `OraclePriority::Diagnostics`,
+  waited on the reader's pool thread. **Deviation:** `sql_oracle_pg::statement_count` (the raw
+  parser's verdict, the same guard and `PgError` cursor) instead of the carry's
+  `tree::parse_tree`: `check-deps` keeps `sql_oracle_pg::tree` to its owners
+  (`BackendOutsideOwner`), and the raw parse builds no protobuf tree, so a deep statement that
+  would hit the decoder's 100-message limit still gets a verdict. `document` is a process-unique id per open document (two services
+  can hold the same `DocId`); `current` is an `Arc<AtomicU64>` the UI thread stores every editor
+  version into (`DocShared::record`, `open`). The verdict mapping is the carry's: `Ok` →
+  `Accepts`; the oracle's own refusals (`refused_by_guard`) and `Panicked`/`Unavailable` →
+  `Unavailable`; `Stale`/`Superseded` → `Stale` (the read is then `PendingWrite` and retried).
+- **Verdicts are cached per document by statement text** (at most 4,096, statements up to
+  64 KiB; only `Accepts`/`Rejects`). A verdict is a function of the text alone (libpg_query reads
+  with `standard_conforming_strings` on, which `asks_pg_oracle` requires), so an unchanged
+  statement never asks again and the two stages of one version ask once.
+- **Readers take the oracle** (deviation in the T36 seam): `Readers::{hover, diagnostics}` are
+  now `hover_with`/`diagnostics_with` shaped (`Option<&dyn PgFirstError>`). The test fakes of
+  `hacivat-sql-editor/tests` gained the argument (named exception, no assertion changed).
+- **Stages** (the T36 carry): the parse stage keeps every syntax item, ours and libpg_query's
+  (`is_syntax`: the editor's `Parse` source and R-M5-13's hold); the semantic stage everything
+  else. Both stages read with the oracle, so `Rejects`/`Accepts` act the same in each.
+- **Hover** reads with the same oracle (`hover_with`, the `## m5-t35-fr1` I4 carry).
+
+### Rendering (`console::lang`)
+
+- `SqlLanguageService::on_diagnostics` (never the editor's notifier) calls `feed`, which reads
+  `all_diagnostics(doc, version)` (both stages mapped to the editor's version) and pushes three
+  **whole-document** pushes: syntax (`Parse` + `PgOracle`, plus the refinement hints) → editor
+  `Parse`, `Resolve` → `Semantic`, `Lint` → `Lint`. The viewport tier's landings call the
+  listener too (`## m5-t36-fr2` 7), so nothing polls per frame.
+- **Semantic items after a catalog refresh:** a whole-document push replaces everything its
+  source had, so an item computed under the older catalog is gone once the recomputation lands
+  (the `## m5-t35` carry's "cleared on refresh", without a blank in between).
+- Messages: `fluent_id(code)` with the variables of `sql_ide::diagnostics::message_args`, then
+  `sql_ide::hover::message_args` (which reads `sql_lint::rules::message_args` for `lint.*`, the 3
+  `meta.*` notes included): argument `i` is variable `i` (the T32 and T35 carries). `Sql`
+  arguments are text, `Int` a Fluent count (locale digits). The rule id is the item's `code`.
+- **Bidi** (the `## m5-t35-fr1` carry): every bidirectional control (U+061C, U+200E/F,
+  U+202A–202E, U+2066–2069) in verbatim SQL arguments, server messages, signatures and comments
+  is drawn as a visible `<U+202E>` (`visible_bidi`), so it cannot reorder the card, the list or
+  a squiggle's message.
+- **C-M5-10 (SQLite DQS):** on SQLite, `resolve.missing-column` (and lint's `unknown-column`) on
+  a token written in double quotes is a **warning** with `hv-diag-sqlite-dqs` ("… SQLite would
+  read it as the text "x"; use single quotes for text"): the statement runs, reading a string.
+- **Hover:** `diagnostics::Presenter` (implemented by the app; the service declines hovers
+  without one) renders `HoverInfo` into the card's **symbol part**: title, rows (SQL values in the
+  code face, numbers through `hv-hover-number`, `Msg` values rendered), signatures (the first
+  labelled with `hover.signatures` or `hv-hover-signature`), the source line, the comment as
+  verbatim text. **Deviation:** the card's diagnostic part stays the editor's own (the drawn item
+  at the offset) instead of `HoverInfo::problems`: the editor replaces its part with a service
+  problem part, which would hide an execution error the service does not know; both come from
+  the same aggregated diagnostics otherwise. `HoverKind::Problem` answers no symbol part.
+- **Fixes are Task 40's:** no `FixId` is offered (`EditorDiagnostic::fixes` empty, no Apply fix
+  action) until `apply_fix` can verify and apply one.
+
+### Execution errors (`exec_diagnostics`, UI-EDIT-18 step 4)
+
+- `exec_diagnostics::error_range` is pure (no `hacivat-exec` edge): PostgreSQL `P` as
+  characters or bytes of the sent text, or the document offset `hacivat-exec` already mapped
+  through the unit's `OffsetMap` (`ErrorView::doc_offset`), widened to the word there and
+  clamped to the unit; MySQL/MariaDB `near '<fragment>' at line N` underlined when the fragment
+  occurs exactly once in the sent text (an empty fragment: an empty range at the unit's end),
+  else the whole unit; SQLite and the rest: the whole unit.
+- The app pushes it with the unit as the scope at the version the run started from
+  (`run_started`, a named line after `add_exec_marks`), from `marks::apply` when a unit reaches
+  a final status (`unit_ended`): `Failed` with server text → the item ("Server error {sqlstate}:
+  {message}", `hv-diag-server-error`; the server text verbatim), `Succeeded`/`Suspended`/
+  `Cancelled` → an empty push (a re-run removes the error whatever its outcome); a refusal that
+  never reached a server has no item (the gutter's mark says it). The editor marks it stale on
+  an edit (`## m5-t08`).
+- **Deviation (server encoding, `## m5-t37-fr1` I3):** the session does not report
+  `server_encoding`, so the app uses `ErrorView::doc_offset` (characters). `error_range` takes
+  `ServerPosition::Bytes` and is tested for it; wiring it needs the PG context probe to read
+  `current_setting('server_encoding')` (carry below).
+
+### Boundary refinement (Task 46's wiring, R-M5-30)
+
+- After a version's parse passes, the worker refines its editor items when the editor split has
+  a `MissingSemicolonSuspected` cut, as a pool job (big stack): `PgSplitOracle` on PostgreSQL
+  with `standard_conforming_strings` on (off: not asked, the `## m5-t46-fr1` m4 carry),
+  `OwnStrictOracle` on MySQL/MariaDB/SQLite. The job drops itself when stale and answers through
+  `Refined::if_current(current)`; the worker publishes it (a `Syntax` with `refined`) only while
+  no newer job waits.
+- The PG refinement coalesces under its own document id (`PgShared::refine_document`), not the
+  diagnostics' one: their keys' statement parts are an offset and an index, so one id would let
+  a diagnostics job for statement 0 supersede the refinement check at offset 0, which then
+  answers `Unavailable` (found by `refinement_applies_only_to_an_unchanged_version` under load).
+- `statements` reads the refined spans when the refinement's version and generation are the
+  analysis's (a merged run stays `Heuristic`); the statements cache is cleared when one lands.
+  Run, the band, the same-frame copy and D-011 never read it.
+- `refinement_hints(doc, version)`: the confirmed cuts, pushed as `Hint`s
+  (`hv-diag-missing-semicolon`) with the parse push; a landing calls the diagnostics listener.
+- `set_refinement(bool)` (hidden; on by default) lets the app tests compare Run's answers with
+  and without refinement (the app's tests build `hacivat-sql-editor` without `test-support`).
+
+### C-M5-5 (the band's closing quotes after a client command)
+
+`DocSnapshot::split_lexing(window, max)` (named addition in `sql-split`): the splitter's own
+reading of the window from its last restart or checkpoint, lexed in the state it picked up
+there; `None` when a client command or `COPY` data holds the window start, another restart lies
+inside it, or it would lex more than `max` bytes. `preview::closing_quotes` uses it where the
+splitter lexed again before the window (bounded: `SPLIT_LEXING_MAX` = 12 KiB, the window both
+ways plus a checkpoint's 2 KiB), so the exemption no longer ends at a script's first `\set`.
+Unit test `closing_quotes_after_a_client_command_are_read_from_the_split_lexing`.
+
+### Hover on DML target columns (the `## m5-t35-fr1` T38/T39 carry)
+
+- The resolver already resolved INSERT column lists and `SET` targets as target columns; the
+  builder now also keeps them in `ScopeTree.targets` (the written name's range, the target
+  scope, the path; on MySQL the whole, maybe qualified, `SET` target, elsewhere its first part).
+- `sql_resolve::target_columns` resolves each in its target scope, never a FROM table's; a miss
+  becomes `Unknown` under `resolve_name`'s rule. `Analysis::target_names` returns them in
+  document offsets and `sql_ide::hover_with` adds them to `names`. `Analysis::names`, the
+  diagnostics and the lint never read the list, so no new `resolve.missing-*` appears.
+- Forms: INSERT column lists (a subscripted target's first part included), UPDATE `SET a` and
+  `SET (a, b)`, MySQL `INSERT … SET` and ON DUPLICATE KEY UPDATE, PostgreSQL `ON CONFLICT … DO
+  UPDATE SET`.
+- **Fixed on the way:** MySQL/MariaDB multi-table `UPDATE t, u SET …` put only `t` in scope
+  (`targets()` is the first `FromItem`), so `u.x` was a false certain `resolve.missing-column`;
+  `update()` now adds every `target_items()` entry on MySQL-like dialects.
+- Tests: `sql-ide/tests/hover.rs` block `## m5-t39` (5).
+
+### Tests
+
+- `hacivat-app/tests/diagnostics_m5.rs` (7): `pg_position_is_character_based`,
+  `mysql_near_fragment_is_underlined_when_unique`, `rerun_success_removes_the_execution_error`
+  (with the stale mark on an edit), `turkish_server_message_is_shown_verbatim` (a fake with
+  pg17-tr's wording; the Docker `P` fact is Task 37's `pg_error_position_is_in_characters`),
+  `refinement_applies_only_to_an_unchanged_version`,
+  `refined_boundary_never_changes_the_run_preview`,
+  `hover_shows_the_service_answer_through_fluent`.
+- `hacivat-app/tests/problems.rs` (2): `problems_panel_counts_and_navigates`,
+  `the_problems_tab_stays_and_counts`.
+- Unit tests: `hacivat-sql-editor` `diagnostics` (4, one over the real libpg_query thread), `exec_diagnostics` (4), `preview` (1);
+  `hacivat-app` `console::lang` (2).
+- Named exception: `hacivat-app/tests/seams_m5.rs` (Show problems is filled; 4 stubs left).
+
+### Carries
+
+- **Controller / session:** read PostgreSQL's `server_encoding` with the context probe so a
+  `SQL_ASCII` server's `P` is read as bytes (`ServerPosition::Bytes` is ready).
+- **Task 40:** `EditorDiagnostic::fixes` and the card's Apply fix (Safe fixes only); the problems
+  list's Apply fix.
+- **Task 38:** completion's `enum_column` path reads only `Analysis::names`; a `SET status =
+  '…'` target is in `Analysis::target_names`.
+- **Task 44:** shots of the Problems tab (EN/TR at 960×600) and VoiceOver on its list.
+
 ## m5-t41 — the status bar's language segments, titles from the source table, catalog collation
 
 (Task 41. The UI is ADR 0007 `## m5-t41`. D-055, R-M5-16; the carries of `## m5-t22` and
@@ -9649,6 +9807,85 @@ effects, reasons and gate class, on an unknown version and on 10.6.28.
   interim path and Task 26's switch (the review's finding). Reading them as reads is a
   classifier decision (Task 26 or later), not this grammar's.
 
+## m5-t39-fr1 — review fix round 1 (supersedes the m5-t39 points named below)
+
+(Strict review of `70b47c39`: REQUEST CHANGES, five Important findings and minors. `m5` at
+`a46bd377` was merged first, both appended ADR sections kept. The reviewer's probes are tests:
+P1 `sql-ide/tests/t39_dqs.rs`, P2 `two_readers_at_one_version_share_the_verdict`, P3/P4 the
+mutation check of the rewritten refinement test.)
+
+- **I1: SQLite DQS only on a one-part quoted name** (supersedes `## m5-t39` C-M5-10). The
+  wording applied to any item whose text began with `"`, so `"t".nope` (a range starting at the
+  quoted qualifier) read as a string constant. `console::lang::is_sqlite_dqs(code, written,
+  before)`: the item's text must be exactly one quoted identifier (inner quotes only doubled)
+  and not follow a `.`. Tests: `sqlite_dqs_is_only_a_one_part_quoted_name` (`"nope"` DQS;
+  `"t".nope`, `"t"."nope"`, a last part after `.` errors) and P1, which pins the ranges sema
+  reports for the three forms.
+- **I2: the PG refinement no longer holds a pool thread** (supersedes `## m5-t39` "Boundary
+  refinement", first point). Every refinement runs on one process-wide big-stack thread
+  (`worker::submit_refinement`, `hacivat-refine`): a PG check waits there on libpg_query's
+  thread, an own-Strict check parses there inline. The pool keeps its threads for completion,
+  hover and the counted Background lane. A stale job answers at once (its version gate), so the
+  queue does not grow behind a busy oracle for long. Hovers read **cached verdicts only**
+  (`PgShared::cached_at`): a hover never waits on libpg_query; without a verdict the statement's
+  own errors stand (`Unavailable`), which the squiggles show too until the stage's verdict
+  lands. Test: `refine_fr1.rs` `completion_and_hover_answer_while_a_refinement_waits_on_a_busy_oracle`
+  (2-thread pool, oracle held busy). The `hold_pg_oracle` test hook (doc-hidden) keeps
+  libpg_query's thread busy.
+- **I3: readers of one version share one job** (supersedes the `## m5-t39` verdict mapping
+  for `Superseded`). `submit_coalesced` keeps one queued job per key, so two readers of the
+  same statement at the same version (the two stages, a chunk and a hover) superseded each
+  other and the loser's read became `PendingWrite`. `PgShared::ask` keeps one `Asked` per
+  `(statement index, version)`: the first reader submits, the others wait for its answer; the
+  leader stores the verdict before it answers. `Superseded` now only reaches a reader of an
+  older version (stale). Test: `two_readers_at_one_version_share_the_verdict` (the review's P2).
+- **I4: the refinement version test pins the guards.** `refinement_applies_only_to_an_unchanged_version`
+  now holds the oracle busy, edits twice while a refinement is queued or running (each edit
+  moves the cut), releases it, and asserts: nothing served at the new versions while busy, the
+  old cut never served, only the newest version's refinement published
+  (`SqlLanguageService::refinements_landed`, doc-hidden), and only its hint drawn. Mutation
+  checks (each fails the test): the `refinement_hints` version filter removed (P3); the worker's
+  `if_current`, both `has_changed` checks and the poll loop's `NewJob` return removed (P4 with
+  the third guard the worker has: the stale refinement is then awaited and published, and the
+  newest version's never lands).
+- **I5: the Problems list scrolls by line, not row.** `problems::line_of(rows, ix)` counts the
+  group headers before a row; F8, ⇧F8, ↑ and ↓ scroll to that line. Test:
+  `f8_scrolls_to_the_line_of_the_problem_across_many_statements` (30 statements).
+- **Minors.**
+  - M1: the verdict cache is bounded by its texts' bytes (`VERDICT_CACHE_BYTES` = 8 MiB per
+    document), least recently used out (half the bytes at once). Test
+    `the_cache_is_bounded_by_bytes_least_recently_used_out`.
+  - M2: the Problems tab follows the editor entity (an observer compares the field's
+    `DiagnosticsSummary` and the text version; a caret blink changes neither), the timers are
+    gone. The tab still joins the strip from the push (quietly: the results model is never
+    notified by typing).
+  - M3: the list's keys are keymap commands of the `Problems` context: `problems.next` /
+    `problems.prev` (F8 / ⇧F8; macOS also ⌃⌥⌘↓ / ⌃⌥⌘↑; the DataGrip preset F2 / ⇧F2) and
+    `problems.open` (Enter); ↑/↓ stay the list's own keys. Named exception: the keymap files
+    (Task 1b's) gain the rows (`default-{macos,linux,windows}.toml`, `presets/datagrip.toml`,
+    block `## m5-t39-fr1`); FTL `## m5-t39-fr1-commands`. Test `the_list_keys_come_from_the_keymap`.
+  - M4: the filter toggles are tab stops (Space or Enter toggles); each row declares its
+    position, and the selected row is the list's active descendant.
+  - M5: the SQLSTATE goes through `visible_bidi`; the unit test covers U+061C, U+200E/F,
+    U+202A–202E and U+2066–2069 and leaves their neighbours alone.
+  - M6: `feed` ranks (most severe, then text order) and keeps `MAX_DRAWN` before Fluent runs.
+  - M7: **carry (T43/T44):** a version's refined spans land after its unrefined analysis, so
+    a merged run shows the splitter's cut for one landing after each keystroke (gutter bars, the
+    hold region). Measure it in T43; T44's shots decide whether the previous refinement's merges
+    should be carried forward through the edit.
+  - M8: stray `\'` in test comments.
+- **The `## m5-t37-fr1` I3 carry (server encoding) is done** (supersedes `## m5-t39`'s
+  deviation). After the first PostgreSQL error with a position, the console's session is asked
+  `SHOW server_encoding` once (an internal statement; never at connect, which most consoles
+  would not need). Under `SQL_ASCII` the error is placed again with `P` as bytes (recovered from
+  `ErrorView::doc_offset` through the sent text). Tests: `sql_ascii_server_position_is_in_bytes`,
+  `utf8_server_position_stays_in_characters`.
+- **Reveal in explorer from the hover card (M4-9, the T41 carry): carried to Task 44.** It
+  needs an object identity in `sql_ide::HoverInfo` (the resolved catalog object's key, absent
+  today), a `HoverTarget::Service` id the presenter maps per document, and the host's
+  `EditorEvent::HoverAction` routed to `explorer::live::reveal`: three crates and a new
+  `HoverInfo` field the other W6 tasks read, not a small change.
+
 ## m5-t41-fr1 — review fix round 1 (supersedes the m5-t41 points named below)
 
 (Strict review of `f1abd673`. The UI is ADR 0007 `## m5-t41-fr1`.)
@@ -10205,3 +10442,172 @@ ruled as R-M5-100, and the minors F2, F3, F5, F6.)
   - **T27:** `same_kind` (`sql-safety/src/backend/own.rs`) treats every `Explain { .. }` pair as
     the same kind; a difference in `Explain { analyze }` between our reading and the second
     opinion should be a `ParserDisagreement`, so it fails closed.
+
+## m5-t39x-integration — one-click fixes in the hover card and the Problems list (the T39 + T40 merge)
+
+(Task 39x, the integration task after Task 39 (`c8d046b2`, fix round 1) and `m5` at `2364215c`
+(Task 38, Task 26, Task 40) were merged; the merge is its own commit with both sides of every
+append kept and `SqlLanguageService`'s fields of both sides initialised in `Default`. Code:
+`hacivat-sql-editor/src/{service,diagnostics,lib}.rs` (named items below),
+`hacivat-app/src/console/lang.rs`, `hacivat-app/src/results/problems.rs`,
+`hacivat-ui-editor/src/{view,hover}.rs` (ADR 0007 `## m5-t39x-integration`), the keymap files
+(block `## m5-t39x`), FTL block `## m5-t39x-apply-fix`. Tests
+`hacivat-app/tests/fixes_m5.rs` (7).)
+
+### `LanguageService::diagnostics` is `editor_diagnostics` (the `## m5-t40-fr1` I4d blocking carry)
+
+- `SqlLanguageService::editor_diagnostics_with(doc, version, range, render)` (new; T40's
+  `editor_diagnostics` is now it with only the message set, so its tests are unchanged) builds
+  each editor item from the analysis diagnostics — range, severity, source (`Parse`/`PgOracle`
+  → `Parse`, `Resolve` → `Semantic`, `Lint`, `Execution`), the full code and **`fixes` from
+  `fix_ids`** — and hands it to `render`. At most `MAX_DRAWN`, the most severe first, then in
+  text order, before anything is rendered (T39-fr1 M6 moved here).
+- The trait's `diagnostics(doc, version, range)` (it answered nothing before) calls it with the
+  app's presenter, then adds the boundary refinement's `MissingSemicolonSuspected` hints. **No
+  presenter, no diagnostics**: nothing unrendered (a raw code or English) is ever answered.
+- `Presenter` gains `diagnostic(doc, &Diag, &DiagRead, &mut EditorDiagnostic)` and
+  `missing_semicolon(doc)` (the first defaults to no change; the second has no default: this
+  crate holds no UI text, `l10n check` L900). `DiagRead` gives the presenter the document's
+  dialect and a reader of its text, since the trait call has no `cx`.
+- The app's `AppPresenter` holds the app's `Arc<L10n>` (a language switch swaps its runtime in
+  place, `l10n_global::switch_locale`), and renders with T39's rules unchanged: the Fluent
+  message of `(code, args)`, the SQLite DQS wording and warning (C-M5-10, `## m5-t39-fr1` I1),
+  and the shown code (a lint rule's id without `lint.`; nothing for the other codes).
+- `console::lang::feed` pushes exactly `LanguageService::diagnostics` over the whole text, split
+  by source into the three whole-document pushes (`Parse`, `Semantic`, `Lint`). The hover card,
+  the squiggles and the Problems list therefore read one list, the fix ids included.
+
+### Apply fix in the hover card
+
+Task 8's card already offered Apply fix for an item's first `FixId` and landed the verified
+edits as one `input.apply_fix` undo group; it now gets the ids. A fix whose rule is `Unsafe`, a
+diagnostic with several candidate fixes, and a mapped (older-version) diagnostic have no id,
+so no button (R-M5-12, `## m5-t40`).
+
+### Apply fix in the Problems list
+
+- `ProblemRow::fixes` (the drawn item's). A row with a fix draws a compact ghost **Apply fix**
+  button (`hv-problems-apply-fix`; not a tab stop: the list keeps the focus and the keyboard
+  uses the command).
+- **`problems.apply_fix`** (context `Problems`, `hv-cmd-problems-apply-fix`, in the palette),
+  enabled only while the selected row has a fix. Both it and the button go through the editor's
+  own path, `EditorView::apply_fix` (the card's, `hover::request_fix`): one undo group,
+  verified at the editor's version, a refusal said by the editor (`hv-hover-fix-not-applied`).
+  The list keeps the focus.
+- **The key: Alt+Enter (⌥↩ on macOS) on every platform**, in the `Problems` context. Enter stays
+  `problems.open` (reveal the problem, focus the editor). Alt+Enter is the quick-fix chord of
+  the IntelliJ family (DataGrip's "Show Context Actions"), so the DataGrip preset needs no row
+  of its own. It collides with nothing: no keymap file or preset binds `alt-enter` in any
+  context; the `Console`/`Workspace` chords around the list are `cmd-.`/`ctrl-.` (cancel) and
+  `cmd-enter`/`ctrl-enter` (run, `Editor` only). Not `cmd-.` (VS Code's quick fix: it is
+  `exec.cancel` in `Console`, which holds the list) and not plain Enter. Enter is not a
+  printable key, so the macOS rule against Option-only printable chords does not apply.
+
+### A fix belongs to one version (pinned)
+
+`fix_ids` remembers each id with the editor's version; `apply_fix` answers `Refused(Stale)` for
+any other version. Applying a fix is an edit, so it moves the version on: the same id asked
+again is stale. After any other edit the old id is refused too, whichever path asks (the
+service, the card, the list). `a_stale_fix_is_refused` pins both: the old id after an edit,
+through the service and through `EditorView::apply_fix`, never changes the text; the new
+version's id applies once, moves the version on, and is refused the second time.
+Mutation check: with `apply_fix`'s version filter removed, the test fails at the first
+refusal (the old id answered `Edits`): the version, not the text recheck, refuses it.
+
+### Tests (`hacivat-app/tests/fixes_m5.rs`)
+
+- `lint_fix_applies_from_the_hover_card_in_{english,turkish}`: the NULL comparison's message is
+  the locale's Fluent text in the drawn item and the Problems row, both carry the one fix, the
+  card's diagnostic part has Apply fix in the locale; Show info twice and Enter apply it
+  (`SELECT * FROM t WHERE a IS NULL;`), the version moved on, one `editor.undo` restores the
+  text.
+- `lint_fix_applies_from_the_problems_list_in_{english,turkish}`: F8 selects the row, the
+  frame declares the row's Apply fix button in the locale, Alt+Enter applies it, the list keeps
+  the focus, one undo restores the text.
+- `an_unsafe_fix_offers_no_apply`: `suspicious.unused-cte` (an `Unsafe` fix): no id on the
+  drawn item, no button in the card or the list, Alt+Enter changes nothing.
+- `a_stale_fix_is_refused` (above).
+- `the_service_diagnostics_are_what_the_editor_draws`: the trait's answer has the drawn item's
+  message and fix ids, no raw id as a message, nothing at a version that is not the editor's.
+
+### Shots
+
+No shot scene draws the hover card or the Problems tab (the shots have no M5 module yet:
+ADR 0010 `## m5-t39`'s carry gives the Problems tab's shots to Task 44). **Carry (T44):** shots
+of the hover card with Apply fix and of the Problems list with a row's Apply fix (EN/TR); the
+existing shards were run for the touched console surfaces.
+
+## m5-t39-fr2 — re-review minors (supersedes the m5-t39-fr1 points named below)
+
+(Re-review of `c8d046b2`: APPROVE with four minors. F1 and F3 are fixed here; F2 and F4 are
+carries.)
+
+- **F1, the server encoding (supersedes `## m5-t39-fr1`'s "asked once").** An entry is keyed
+  by the session it was asked on (`SessionId`): after a rebind the console's new session is
+  asked again, so an answer never carries across servers. Asking marks the entry `Asking`
+  (later errors keep characters meanwhile and do not ask again); only a real reply latches
+  `Chars` or `Bytes`. An error reply clears the entry, so the next positioned error asks
+  again. One such reply is the session's `FailedNeedsRollback` inside a failed PostgreSQL
+  transaction (a Manual-mode `BEGIN` whose statement failed); a lost connection is another.
+  A reply only moves its own ask's entry. Test:
+  `a_refused_encoding_question_is_asked_again_after_rollback`. In Manual mode the editor's
+  statement fails with a position inside the user's transaction; Hacivat runs it under
+  `SAVEPOINT hv_cursor`, so the statement alone leaves the transaction open. The `SHOW` is
+  then refused with the server's 25P02, which fails the transaction. The session's own
+  `FailedNeedsRollback` answer takes the same error path. Nothing is latched and the error
+  stays in characters. After the rollback the next positioned error asks again (the
+  connection heard `SHOW server_encoding` twice) and is placed by bytes (`SQL_ASCII`).
+  Mutation: latching an error reply as characters fails the test.
+- **F3, the refinement thread.** Each job on `hacivat-refine` runs under `catch_unwind`. A
+  panicking job ends only itself: its answer's sender drops, the pass fails closed and the
+  provisional split stands. The thread lives on for every later refinement of the process.
+  Unit test: `a_panicking_refinement_job_leaves_the_thread_running`.
+- **F2: carry (T43).** The refinement queue is FIFO across documents. Behind a busy oracle,
+  stale jobs wait their turn; each answers at once when reached (its version gate), but the
+  queue still grows by one job per keystroke. T43 should do one of two things: coalesce the
+  queue to the newest job per document, or check staleness while a job waits (drop a
+  superseded job before it reaches the thread).
+- **F4: carry (T44).** A hover reads cached libpg_query verdicts only (`cached_at`). While a
+  statement's diagnostics job is in flight, a hover at the same version answers `Unavailable`
+  for it, so only the statement's own errors stand. The drawn squiggles can meanwhile be the
+  held previous version's (R-M5-13), which may show a PostgreSQL error the hover does not
+  name. They agree again once the verdict lands. Test-backed:
+  `a_hover_reads_no_verdict_until_the_diagnostics_verdict_lands`
+  (`hacivat-sql-editor/src/diagnostics.rs`). T44 decides whether a hover over a held squiggle
+  should name the held message or wait briefly for the verdict.
+
+## m5-t39x-fr1 — one-click fixes, review fix round 1 (supersedes the m5-t39x-integration points named below)
+
+(After merging m5 484a98bd: Task 41, the Windows clippy fix in `lint_m5.rs`. ADR 0007
+`## m5-t39x-fr1` holds the editor side.)
+
+- **I1, a click on a row's Apply fix** (supersedes "the list keeps the focus" for the button).
+  The button's click stops propagation, so the row's own click (reveal the problem, focus the
+  editor) does not run. The press focused the button's own handle, so the handler gives the
+  focus back to the list. Test `a_click_on_apply_fix_keeps_the_list_focused`: the list keeps the
+  focus and the editor's caret does not move.
+- **I3, accessibility.** A landed fix is announced politely: `hv-hover-fix-applied`, EN "Fix
+  applied." and TR (`# Review: PO`), from the hover card and the Problems list alike. A row
+  with a one-click fix is named `hv-problems-row-fix-a11y`: the row's name, then "fix
+  available (<key>)", where the key is the active keymap's chord for `problems.apply_fix`. If
+  the user unbound it, `hv-problems-row-fix-a11y-unbound` says no key. The row's button is
+  named `hv-problems-apply-fix-a11y` ("Apply fix: <message>"). All of this is asserted in
+  `tests/fixes_m5.rs`, in both locales. Shortcut text comes from the keymap
+  (`shell::keymap_state::shortcut_label`), never written into the message, because the key can
+  be remapped.
+- **M1.** `Presenter::diagnostic` is a required method, like `missing_semicolon`. There is no
+  default that leaves the message a raw code.
+- **M2, `fix_ids_of(doc, version, diags)`** (named item). The fix ids for a whole push are
+  computed at once: the fresh diagnostics go in a `HashSet<&Diag>` and the asked fixes in a
+  `HashMap<&Diag, FixId>`, built once. A push of N items now costs O(N) on the UI thread, not
+  O(N²). `fix_ids` is the one-item case, and `editor_diagnostics_with` calls the batch. Test
+  `the_fix_ids_of_a_large_push_take_one_pass` (`tests/format_m5.rs`, 1000 findings).
+- **M3.** `problems::selected_fix` no longer copies the drawn items. It shares
+  `find_selected`, a single pass that finds the exact match or else the first item at or after
+  the selection, with `selected_in`, over `EditorView::with_drawn_diagnostics`.
+- **M4.** `the_service_diagnostics_are_what_the_editor_draws` now asserts the exact Fluent
+  message and that no item starts with `hv-` or `lint.`. The several-places undo test is the
+  editor's own (ADR 0007): no real rule's fix has two edits.
+- **Merge.** `problems::STUB_COMMANDS` is empty now that Task 39 filled `console.show_problems`
+  and Task 41 filled `console.toggle_resolve_mode`. `tests/seams_m5.rs` lists twelve filled
+  rows and no stub (named exception).

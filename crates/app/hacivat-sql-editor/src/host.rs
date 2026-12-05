@@ -50,6 +50,9 @@ use sql_syntax::Diag;
 use sql_text::{TextRange, TextSize};
 
 use crate::catalog_bridge::{Bridge, CatalogSource, ConnState};
+// ## m5-t39
+use crate::diagnostics::PgShared;
+use sql_ide::diagnostics::PgFirstError;
 
 /// How often the host drains the catalog bridges while a connection is bound and nothing else
 /// wakes it (an app catalog change also wakes it at once through `Cmd::Poll`).
@@ -1045,19 +1048,39 @@ pub type CompletionReader = fn(
     Trigger,
     &CompletionConfig,
 ) -> Result<CompletionList, Cancelled>;
-/// `sql_ide::hover`'s shape.
-pub type HoverReader = fn(&Analysis, FileId, TextSize) -> Result<Option<HoverInfo>, Cancelled>;
-/// `sql_ide::diagnostics`' shape.
-pub type DiagnosticsReader = fn(&Analysis, FileId, TextRange) -> Result<Vec<Diag>, Cancelled>;
+/// `sql_ide::hover::hover_with`'s shape. ## m5-t39: with the document's libpg_query oracle
+/// (ADR 0010 `## m5-t35-fr1` I4: the card's problems are the squiggles').
+pub type HoverReader = fn(
+    &Analysis,
+    FileId,
+    TextSize,
+    Option<&dyn PgFirstError>,
+) -> Result<Option<HoverInfo>, Cancelled>;
+/// `sql_ide::diagnostics::diagnostics_with`'s shape, flattened. ## m5-t39: with the
+/// document's libpg_query oracle.
+pub type DiagnosticsReader =
+    fn(&Analysis, FileId, TextRange, Option<&dyn PgFirstError>) -> Result<Vec<Diag>, Cancelled>;
 
 impl Default for Readers {
     fn default() -> Self {
         Readers {
             completion: sql_ide::completions,
-            hover: sql_ide::hover,
-            diagnostics: sql_ide::diagnostics,
+            // ## m5-t39
+            hover: sql_ide::hover::hover_with,
+            diagnostics: diagnostics_with,
         }
     }
+}
+
+// ## m5-t39
+/// `sql_ide::diagnostics::diagnostics_with`, flattened (the editor caps what it draws itself).
+fn diagnostics_with(
+    a: &Analysis,
+    file: FileId,
+    range: TextRange,
+    pg: Option<&dyn PgFirstError>,
+) -> Result<Vec<Diag>, Cancelled> {
+    Ok(sql_ide::diagnostics::diagnostics_with(a, file, range, pg)?.into_items())
 }
 
 impl std::fmt::Debug for Readers {
@@ -1234,8 +1257,11 @@ pub(crate) enum Stage {
 }
 
 impl Stage {
+    // ## m5-t39 (the `## m5-t36` carry): the parse stage keeps every syntax item, ours and
+    // libpg_query's (`sql_ide::diagnostics::is_syntax`: the editor's `Parse` source, R-M5-13's
+    // hold); the semantic stage everything else.
     fn keeps(self, d: &Diag) -> bool {
-        (d.source == sql_syntax::DiagSource::Parse) == (self == Stage::Parse)
+        sql_ide::diagnostics::is_syntax(d) == (self == Stage::Parse)
     }
 }
 
@@ -1253,6 +1279,9 @@ pub(crate) struct DiagPass {
     pub file: FileId,
     pub stage: Stage,
     pub read: DiagnosticsReader,
+    // ## m5-t39
+    /// The document's libpg_query oracle (asked only on PostgreSQL, by `sql-ide`).
+    pub pg: Option<Arc<PgShared>>,
     /// The editor's viewport (its statements are read in the viewport-only tier).
     pub viewport: Option<TextRange>,
     pub slot: Arc<Slot<DiagAnswer>>,
@@ -1273,11 +1302,14 @@ enum Step {
 }
 
 impl DiagPass {
-    fn step(&mut self, a: &Analysis) -> Result<Step, Cancelled> {
+    fn step(&mut self, a: &Analysis, version: u64) -> Result<Step, Cancelled> {
+        // ## m5-t39
+        let oracle = self.pg.as_ref().map(|p| p.at(version));
+        let pg = oracle.as_ref().map(|o| o as &dyn PgFirstError);
         let large = a.is_large(self.file)?;
         if large {
             if let Some(v) = self.viewport {
-                let mut got = (self.read)(a, self.file, v)?;
+                let mut got = (self.read)(a, self.file, v, pg)?;
                 got.retain(|d| self.stage.keeps(d));
                 self.acc = got;
             }
@@ -1296,7 +1328,7 @@ impl DiagPass {
         }
         let to = (self.next + CHUNK_STATEMENTS).min(n);
         let range = TextRange::new(ranges[self.next].start(), ranges[to - 1].end());
-        let got = (self.read)(a, self.file, range)?;
+        let got = (self.read)(a, self.file, range, pg)?;
         for d in got {
             let seen = self
                 .acc
@@ -1347,7 +1379,7 @@ impl ReadJob for DiagPass {
             return Next::Done;
         }
         self.stats.probe("diagnostics");
-        let r = catch_unwind(AssertUnwindSafe(|| self.step(&a)));
+        let r = catch_unwind(AssertUnwindSafe(|| self.step(&a, version)));
         drop(a);
         self.ticket.done();
         match r {

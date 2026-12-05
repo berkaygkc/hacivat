@@ -507,6 +507,12 @@ fn same_statement(a: &CaretReach, b: &CaretReach) -> bool {
     a.smart == b.smart && a.end == b.end && a.delimiter == b.delimiter
 }
 
+// ## m5-t39 (C-M5-5)
+/// The most bytes the closing quotes' window is lexed again over after a restart: the window
+/// both ways, the splitter's checkpoint spacing (2 KiB) and a little more. A longer stretch (a
+/// long token before the window) keeps the old rule.
+pub(crate) const SPLIT_LEXING_MAX: usize = 3 * CLOSING_QUOTE_WINDOW;
+
 // ## m5-t46 (C-M5-2); fix round 1 (I1): read from the snapshot's own lexing, never lexed again.
 /// The bytes of `smart` (a statement's smart range in `doc`) within
 /// [`CLOSING_QUOTE_WINDOW`] of `caret` that hold a `'` or `"` closing a quoted token (a string
@@ -520,11 +526,29 @@ fn closing_quotes(doc: &DocSnapshot, smart: TextRange, caret: usize) -> SmallVec
     let (start, end) = (usize::from(smart.start()), usize::from(smart.end()));
     let lo = caret.saturating_sub(CLOSING_QUOTE_WINDOW).max(start);
     let hi = caret.saturating_add(CLOSING_QUOTE_WINDOW).min(end);
-    if lo >= hi || !doc.split_reads_lexed_before(size(hi.saturating_add(1))) {
+    if lo >= hi {
         return out;
     }
-    let (text, lexed) = (doc.text(), doc.lexed());
-    for i in lexed.tokens_in(TextRange::new(size(lo), size(hi))) {
+    // ## m5-t39 (C-M5-5): after a client command, `DELIMITER` or `COPY` data the splitter
+    // lexed again; its own reading of the window (from its last restart or checkpoint, at most
+    // `SPLIT_LEXING_MAX` bytes) names the closing quotes there, so the exemption no longer ends
+    // at the first `\set` of a psql script.
+    let window = TextRange::new(size(lo), size(hi));
+    let relexed;
+    let (lexed, shift) = if doc.split_reads_lexed_before(size(hi.saturating_add(1))) {
+        (doc.lexed(), 0)
+    } else {
+        match doc.split_lexing(window, SPLIT_LEXING_MAX) {
+            Some((from, l)) => {
+                relexed = l;
+                (&relexed, usize::from(from))
+            }
+            None => return out,
+        }
+    };
+    let text = doc.text();
+    let local = TextRange::new(size(lo - shift), size(hi - shift));
+    for i in lexed.tokens_in(local) {
         let quoted = matches!(
             lexed.kind(i),
             TokenKind::String
@@ -537,7 +561,7 @@ fn closing_quotes(doc: &DocSnapshot, smart: TextRange, caret: usize) -> SmallVec
             continue;
         }
         let r = lexed.range(i);
-        let (a, b) = (usize::from(r.start()), usize::from(r.end()));
+        let (a, b) = (usize::from(r.start()) + shift, usize::from(r.end()) + shift);
         if b < a + 2 || b - 1 < lo || b > hi {
             continue;
         }
@@ -653,5 +677,46 @@ fn same_runnable(a: &RangeResolution, b: &RangeResolution) -> bool {
         }
         (RangeResolution::NothingToRun, RangeResolution::NothingToRun) => true,
         _ => !sends(a) && !sends(b),
+    }
+}
+
+// ## m5-t39 (C-M5-5)
+#[cfg(test)]
+mod closing_quote_tests {
+    use super::*;
+    use sql_dialect::{ClientFlavor, DialectCtx, DialectId};
+    use sql_split::SqlDocument;
+
+    fn quotes(text: &str, caret: usize) -> SmallVec<[usize; 4]> {
+        let doc = SqlDocument::new(
+            text.to_string(),
+            DialectCtx::new(DialectId::Postgres, None),
+            ClientFlavor::Psql,
+        )
+        .snapshot();
+        let st = doc
+            .editor_split()
+            .statements()
+            .find(|s| usize::from(s.smart.start()) <= caret && caret <= usize::from(s.smart.end()))
+            .copied()
+            .expect("a statement at the caret");
+        closing_quotes(&doc, st.smart, caret)
+    }
+
+    /// After a psql command the splitter lexed again: its own reading names the closing quote,
+    /// so the exemption holds for the rest of the script (it ended at the first `\set`).
+    #[test]
+    fn closing_quotes_after_a_client_command_are_read_from_the_split_lexing() {
+        let text = "\\set x 1\nSELECT 'ab' FROM t;";
+        let close = text.rfind('\'').expect("a quote");
+        assert_eq!(quotes(text, close).as_slice(), [close]);
+        // Without the command: the snapshot's own lexing, as before.
+        let plain = "SELECT 'ab' FROM t;";
+        let close = plain.rfind('\'').expect("a quote");
+        assert_eq!(quotes(plain, close).as_slice(), [close]);
+        // A quote on the command line opens no string in SQL: the split's own state counts.
+        let tricky = "\\echo 'it\nSELECT 'ab' FROM t;";
+        let close = tricky.rfind('\'').expect("a quote");
+        assert_eq!(quotes(tricky, close).as_slice(), [close]);
     }
 }

@@ -71,6 +71,10 @@ pub struct TabsModel {
     // ## m5-t47b (NOTES M5 surface 9)
     /// The Plan tab (`list-tree`) follows Output: an explain opened it.
     pub plan: bool,
+    // ## m5-t39 (R-M5-23)
+    /// The Problems tab's title with its count badge, when the strip holds it (right after
+    /// Output).
+    pub problems: Option<SharedString>,
 }
 
 // ## m3b-t25-results
@@ -164,6 +168,29 @@ pub fn tab_strip(
         on_activate.clone(),
         cx,
     ));
+    // ## m5-t39 (R-M5-23): the Problems tab, right after Output.
+    if let Some(title) = model.problems.clone() {
+        strip = strip.child(tab(
+            TabSpec {
+                selector: "results-tab-problems".into(),
+                label_id: "results-tab-problems".into(),
+                title,
+                icon: IconName::TriangleAlert,
+                active: model.active == ActiveResult::Problems,
+                unread: None,
+                env: None,
+                env_id: None,
+                target: ActiveResult::Problems,
+                facts: None,
+                short: model.short,
+                on_menu: None,
+                on_bounds: None,
+                name: None,
+            },
+            on_activate.clone(),
+            cx,
+        ));
+    }
     // ## m5-t47b (NOTES M5 surface 9): the Plan tab, right after Output.
     if model.plan {
         strip = strip.child(tab(

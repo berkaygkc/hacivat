@@ -162,6 +162,14 @@ pub(crate) struct DocShared {
     // ## m5-t36
     /// The language side of the document (the analysis host's file, requests, diagnostics).
     lang: RefCell<Lang>,
+    // ## m5-t39
+    /// libpg_query's diagnostics side of the document (its version and verdicts).
+    pg: Arc<crate::diagnostics::PgShared>,
+    /// A boundary refinement landed since the diagnostics listener was last told.
+    refine_landed: Cell<bool>,
+    // ## m5-t39-fr1 (I4, test hook)
+    /// The versions of the refinements that landed, in order (at most the last 64).
+    refine_log: RefCell<VecDeque<u64>>,
 }
 
 // ## m5-t36
@@ -321,6 +329,10 @@ impl DocShared {
             wants_subqueries: Cell::new(false),
             // ## m5-t36
             lang: RefCell::new(Lang::default()),
+            // ## m5-t39
+            pg: crate::diagnostics::PgShared::new(),
+            refine_landed: Cell::new(false),
+            refine_log: RefCell::new(VecDeque::new()),
         }
     }
 
@@ -402,11 +414,27 @@ impl DocShared {
         } else {
             None
         };
-        let changed = slot.as_ref().is_none_or(|old| {
-            (old.version, old.generation) != (s.version, s.generation)
-                || !Arc::ptr_eq(&old.l2.folds, &s.l2.folds)
-                || visible_l2_differs(&old.l2, &s.l2, self.viewport.borrow().as_ref())
-        });
+        // ## m5-t39: a refinement changes the statements (the cache goes) and the hints (the
+        // diagnostics listener is told).
+        let refined = slot.as_ref().map(|o| o.refined.clone()) != Some(s.refined.clone());
+        if refined {
+            *self.statements.borrow_mut() = None;
+            self.refine_landed.set(true);
+            // ## m5-t39-fr1 (I4)
+            if let Some(r) = &s.refined {
+                let mut log = self.refine_log.borrow_mut();
+                if log.len() >= 64 {
+                    log.pop_front();
+                }
+                log.push_back(r.version);
+            }
+        }
+        let changed = refined
+            || slot.as_ref().is_none_or(|old| {
+                (old.version, old.generation) != (s.version, s.generation)
+                    || !Arc::ptr_eq(&old.l2.folds, &s.l2.folds)
+                    || visible_l2_differs(&old.l2, &s.l2, self.viewport.borrow().as_ref())
+            });
         let version = s.version;
         // The one it replaces is dropped here; its trees go to the pool (`DropOnPool`).
         *slot = Some(s);
@@ -512,6 +540,8 @@ impl DocShared {
     /// Records a change that made `version` (from the editor's previous version).
     fn record(&self, version: u64, desc: &ChangeDesc) {
         let prev = self.editor_version.replace(version);
+        // ## m5-t39: libpg_query's jobs asked at an older version are stale now.
+        self.pg.set_version(version);
         let mut pending = self.pending.borrow_mut();
         if version == prev + 1 {
             pending.push_back((version, desc.clone()));
@@ -707,6 +737,12 @@ pub struct SqlLanguageService {
     resolve_defaults: Cell<ResolveModeSettings>,
     /// What completion reads of the settings.
     completion: RefCell<CompletionConfig>,
+    // ## m5-t39
+    /// Renders hover answers into the editor's card (the app's Fluent); `None`: hovers are
+    /// declined.
+    presenter: RefCell<Option<Rc<dyn crate::diagnostics::Presenter>>>,
+    /// The editor items' boundary refinement runs (`set_refinement`).
+    refine_on: Arc<std::sync::atomic::AtomicBool>,
     // ## m5-t40-format
     /// The `[format]` settings the reformat commands use (`format_preview::format_options`).
     format: Cell<FormatSettings>,
@@ -793,6 +829,9 @@ impl Default for SqlLanguageService {
             usage: RefCell::new(Rc::new(NoUsage)),
             resolve_defaults: Cell::new(ResolveModeSettings::default()),
             completion: RefCell::new(CompletionConfig::default()),
+            // ## m5-t39
+            presenter: RefCell::new(None),
+            refine_on: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             // ## m5-t40-format
             format: Cell::new(FormatSettings::default()),
             fix_ids: Cell::new(0),
@@ -1451,6 +1490,88 @@ impl SqlLanguageService {
         }
     }
 
+    // ## m5-t39
+    /// Turns the editor items' boundary refinement (SPLIT-03 steps 4-5) on or off for the
+    /// versions analysed from now on (on by default; the app tests compare Run's answers
+    /// with and without it).
+    #[doc(hidden)]
+    pub fn set_refinement(&self, on: bool) {
+        self.refine_on.store(on, Ordering::Relaxed);
+    }
+
+    // ## m5-t39
+    /// Renders hover answers for the editor's card (the app's Fluent). Until one is set the
+    /// trait's `hover` declines (fail closed).
+    pub fn set_presenter(&self, presenter: Rc<dyn crate::diagnostics::Presenter>) {
+        *self.presenter.borrow_mut() = Some(presenter);
+    }
+
+    // ## m5-t39
+    /// The diagnostics of `doc` at the editor's `version` over the whole text (both stages,
+    /// mapped), `(code, args)` only: what the app renders and pushes into the editor.
+    pub fn all_diagnostics(&self, doc: DocId, version: u64) -> Arc<[Diag]> {
+        let Some(sh) = self.shared_of(doc) else {
+            return Arc::from([]);
+        };
+        if version != sh.editor_version.get() {
+            return Arc::from([]);
+        }
+        sh.mapped_diagnostics(version)
+    }
+
+    /// The confirmed statement boundaries of `doc`'s boundary refinement at the editor's
+    /// `version` (each the start word of a statement that follows one missing its `;`): the
+    /// `MissingSemicolonSuspected` hints (SPLIT-03, Task 46's wiring). Empty until the version's
+    /// refinement landed.
+    pub fn refinement_hints(&self, doc: DocId, version: u64) -> Vec<Range<usize>> {
+        let Some(sh) = self.shared_of(doc) else {
+            return Vec::new();
+        };
+        if version != sh.editor_version.get() {
+            return Vec::new();
+        }
+        sh.syntax()
+            .and_then(|s| s.refined.clone())
+            .filter(|f| f.version == version && f.generation == sh.generation())
+            .map(|f| f.confirmed.clone())
+            .unwrap_or_default()
+    }
+
+    /// Every statement span of `doc` at the editor's `version` (the problems panel's groups),
+    /// without telling the worker a viewport (`statements` does).
+    pub fn all_statements(&self, doc: DocId, version: u64) -> Vec<StatementSpan> {
+        match self.shared_of(doc) {
+            Some(sh) => {
+                // The editor's text length (a range past it would not map back through an
+                // edit that shortened the text).
+                let len = sh
+                    .lang
+                    .borrow()
+                    .buffer
+                    .as_ref()
+                    .map_or(0, |b| b.len_bytes());
+                statements::uncached(&sh, version, 0..len.max(1))
+            }
+            None => Vec::new(),
+        }
+    }
+
+    // ## m5-t39-fr1 (I4, test hook)
+    /// The versions of `doc`'s boundary refinements that landed, in order (the last 64).
+    #[doc(hidden)]
+    pub fn refinements_landed(&self, doc: DocId) -> Vec<u64> {
+        self.shared_of(doc)
+            .map(|sh| sh.refine_log.borrow().iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// The SQL context `doc` is read under (`None` before the console's context is set).
+    pub fn dialect_of(&self, doc: DocId) -> Option<DialectCtx> {
+        let sh = self.shared_of(doc)?;
+        let lang = sh.lang.borrow();
+        lang.opened.as_ref().map(|o| o.ctx)
+    }
+
     /// Asks the completions at `offset` of `doc` at the editor's `version` (immediate lane; a
     /// newer completion request of the document cancels this one). `reply` is called at most
     /// once, from a later task: with the list (at the editor's version, or mapped to it when
@@ -1576,11 +1697,18 @@ impl SqlLanguageService {
         let at = TextSize::from(u32::try_from(offset).unwrap_or(u32::MAX));
         let slot = Slot::new();
         let ticket = Arc::new(Ticket::default());
+        // ## m5-t39
+        let pg = sh.pg.clone();
         host.send(Cmd::Read(Box::new(PointRead {
             file,
             version,
             entry: "hover",
-            read: Box::new(move |a, f| (readers.hover)(a, f, at)),
+            // ## m5-t39: the card's problems with the document's libpg_query verdicts
+            // (`hover_with`, ADR 0010 `## m5-t35-fr1` I4).
+            read: Box::new(move |a, f| {
+                let oracle = pg.cached_at(version);
+                (readers.hover)(a, f, at, Some(&oracle))
+            }),
             slot: slot.clone(),
             ticket: ticket.clone(),
             stats: host.stats.clone(),
@@ -1841,48 +1969,84 @@ impl SqlLanguageService {
     /// hover card and the problems panel show Apply fix for exactly them. The same diagnostic
     /// asked again at the same version gets the same id.
     pub fn fix_ids(&self, doc: DocId, version: u64, diag: &Diag) -> SmallVec<[FixId; 1]> {
+        self.fix_ids_of(doc, version, std::slice::from_ref(diag))
+            .pop()
+            .unwrap_or_default()
+    }
+
+    // ## m5-t39x-fr1 (M2)
+    /// [`Self::fix_ids`] of every item of `diags` at once (a push): the fresh diagnostics and
+    /// the fixes already asked are hashed once, so a push of N items costs O(N) on the UI
+    /// thread, not O(N²). The same diagnostic twice in `diags` gets the same id.
+    pub fn fix_ids_of(
+        &self,
+        doc: DocId,
+        version: u64,
+        diags: &[Diag],
+    ) -> Vec<SmallVec<[FixId; 1]>> {
+        let none = || vec![SmallVec::new(); diags.len()];
         let Some(sh) = self.shared_of(doc) else {
-            return SmallVec::new();
+            return none();
         };
-        if version != sh.editor_version.get() || !crate::format::offers_one_click(diag) {
-            return SmallVec::new();
+        if version != sh.editor_version.get() {
+            return none();
         }
-        let mut lang = sh.lang.borrow_mut();
-        let fresh = lang
-            .diags
-            .values()
-            .any(|(v, ds)| *v == version && ds.iter().any(|d| d == diag));
-        if !fresh {
-            return SmallVec::new();
-        }
+        let mut guard = sh.lang.borrow_mut();
+        let lang = &mut *guard;
         lang.fixes.retain(|_, (v, _)| *v == version);
-        if let Some((id, _)) = lang.fixes.iter().find(|(_, (_, a))| a.diag == *diag) {
-            return SmallVec::from_buf([*id]);
-        }
-        let Some(buffer) = lang.buffer.as_ref() else {
-            return SmallVec::new();
-        };
-        let r = usize::from(diag.range.start())..usize::from(diag.range.end());
-        if r.end > buffer.len_bytes() {
-            return SmallVec::new();
-        }
-        let expected: Arc<str> = Arc::from(buffer.slice(r).into_owned());
         let sql_mode_known = lang.lint.as_ref().is_some_and(|c| c.sql_mode_known);
-        let n = self.fix_ids.get() + 1;
-        self.fix_ids.set(n);
-        let id = FixId(n);
-        lang.fixes.insert(
-            id,
-            (
-                version,
-                FixAsk {
-                    diag: diag.clone(),
-                    expected,
-                    sql_mode_known,
-                },
-            ),
-        );
-        SmallVec::from_buf([id])
+        let mut minted: Vec<(FixId, FixAsk)> = Vec::new();
+        let out = {
+            let fresh: HashSet<&Diag> = lang
+                .diags
+                .values()
+                .filter(|(v, _)| *v == version)
+                .flat_map(|(_, ds)| ds.iter())
+                .collect();
+            let asked: HashMap<&Diag, FixId> = lang
+                .fixes
+                .iter()
+                .map(|(id, (_, a))| (&a.diag, *id))
+                .collect();
+            let mut new_ids: HashMap<&Diag, FixId> = HashMap::new();
+            let buffer = lang.buffer.as_ref();
+            diags
+                .iter()
+                .map(|diag| {
+                    if !crate::format::offers_one_click(diag) || !fresh.contains(diag) {
+                        return SmallVec::new();
+                    }
+                    if let Some(id) = asked.get(diag).or_else(|| new_ids.get(diag)) {
+                        return SmallVec::from_buf([*id]);
+                    }
+                    let Some(buffer) = buffer else {
+                        return SmallVec::new();
+                    };
+                    let r = usize::from(diag.range.start())..usize::from(diag.range.end());
+                    if r.end > buffer.len_bytes() {
+                        return SmallVec::new();
+                    }
+                    let expected: Arc<str> = Arc::from(buffer.slice(r).into_owned());
+                    let n = self.fix_ids.get() + 1;
+                    self.fix_ids.set(n);
+                    let id = FixId(n);
+                    new_ids.insert(diag, id);
+                    minted.push((
+                        id,
+                        FixAsk {
+                            diag: diag.clone(),
+                            expected,
+                            sql_mode_known,
+                        },
+                    ));
+                    SmallVec::from_buf([id])
+                })
+                .collect()
+        };
+        for (id, ask) in minted {
+            lang.fixes.insert(id, (version, ask));
+        }
+        out
     }
 
     // ## m5-t40-fr1 (I4d)
@@ -1890,7 +2054,7 @@ impl SqlLanguageService {
     /// draws them: severity and source mapped, `message` rendered by the caller (Fluent, the
     /// app's), and **`fixes` filled from [`Self::fix_ids`]** — so the hover card and the
     /// problems panel offer Apply fix for exactly the one-click fixes, and for no mapped
-    /// diagnostic. `LanguageService::diagnostics` (Task 39) returns these.
+    /// diagnostic. ## m5-t39x: [`Self::editor_diagnostics_with`] with only the message set.
     pub fn editor_diagnostics(
         &self,
         doc: DocId,
@@ -1898,30 +2062,83 @@ impl SqlLanguageService {
         range: Range<usize>,
         message: &dyn Fn(&Diag) -> hacivat_ui_core::gpui_surface::SharedString,
     ) -> Vec<hacivat_ui_editor::EditorDiagnostic> {
+        self.editor_diagnostics_with(doc, version, range, &|d, item| item.message = message(d))
+    }
+
+    // ## m5-t39x
+    /// [`Self::editor_diagnostics`] with the whole item handed to `render` (the app's
+    /// [`crate::Presenter::diagnostic`]: the message, and its own severity and shown code where
+    /// its wording says so). Each item is built first with the range, the mapped severity and
+    /// source, the full code and the one-click fixes of [`Self::fix_ids`]. At most
+    /// `MAX_DRAWN` items, the most severe first, then in text order (the editor draws no more;
+    /// only those are rendered). Empty for a version that is not the editor's.
+    pub fn editor_diagnostics_with(
+        &self,
+        doc: DocId,
+        version: u64,
+        range: Range<usize>,
+        render: &dyn Fn(&Diag, &mut hacivat_ui_editor::EditorDiagnostic),
+    ) -> Vec<hacivat_ui_editor::EditorDiagnostic> {
         use hacivat_ui_editor::{DiagSource as Src, Severity as Sev};
-        self.analysis_diagnostics(doc, version, range)
+        let mut diags = self.analysis_diagnostics(doc, version, range);
+        if diags.len() > hacivat_ui_editor::MAX_DRAWN {
+            diags.sort_by_key(|d| {
+                (
+                    std::cmp::Reverse(d.severity),
+                    d.range.start(),
+                    d.range.end(),
+                )
+            });
+            diags.truncate(hacivat_ui_editor::MAX_DRAWN);
+        }
+        // ## m5-t39x-fr1 (M2): the fix ids of the whole push at once.
+        let fixes = self.fix_ids_of(doc, version, &diags);
+        diags
             .iter()
-            .map(|d| hacivat_ui_editor::EditorDiagnostic {
-                range: usize::from(d.range.start())..usize::from(d.range.end()),
-                severity: match d.severity {
-                    sql_syntax::Severity::Info => Sev::Info,
-                    sql_syntax::Severity::Warning => Sev::Warning,
-                    sql_syntax::Severity::Error => Sev::Error,
-                },
-                source: match d.source {
-                    sql_syntax::DiagSource::Parse | sql_syntax::DiagSource::PgOracle => Src::Parse,
-                    sql_syntax::DiagSource::Resolve => Src::Semantic,
-                    sql_syntax::DiagSource::Lint => Src::Lint,
-                    sql_syntax::DiagSource::Execution => Src::Execution,
-                },
-                message: message(d),
-                code: Some(hacivat_ui_core::gpui_surface::SharedString::from(
-                    d.code.to_string(),
-                )),
-                fixes: self.fix_ids(doc, version, d),
-                stale: false,
+            .zip(fixes)
+            .map(|(d, fixes)| {
+                let mut item = hacivat_ui_editor::EditorDiagnostic {
+                    range: usize::from(d.range.start())..usize::from(d.range.end()),
+                    severity: match d.severity {
+                        sql_syntax::Severity::Info => Sev::Info,
+                        sql_syntax::Severity::Warning => Sev::Warning,
+                        sql_syntax::Severity::Error => Sev::Error,
+                    },
+                    source: match d.source {
+                        sql_syntax::DiagSource::Parse | sql_syntax::DiagSource::PgOracle => {
+                            Src::Parse
+                        }
+                        sql_syntax::DiagSource::Resolve => Src::Semantic,
+                        sql_syntax::DiagSource::Lint => Src::Lint,
+                        sql_syntax::DiagSource::Execution => Src::Execution,
+                    },
+                    message: hacivat_ui_core::gpui_surface::SharedString::from(d.code.to_string()),
+                    code: Some(hacivat_ui_core::gpui_surface::SharedString::from(
+                        d.code.to_string(),
+                    )),
+                    fixes,
+                    stale: false,
+                };
+                render(d, &mut item);
+                item
             })
             .collect()
+    }
+
+    // ## m5-t39x
+    /// The text of `range` of `doc` as the editor last handed it (clamped; empty before
+    /// `open`).
+    fn editor_text(&self, doc: DocId, range: Range<usize>) -> String {
+        let Some(sh) = self.shared_of(doc) else {
+            return String::new();
+        };
+        let lang = sh.lang.borrow();
+        let Some(buffer) = lang.buffer.as_ref() else {
+            return String::new();
+        };
+        let end = range.end.min(buffer.len_bytes());
+        let start = range.start.min(end);
+        buffer.slice(start..end).into_owned()
     }
 
     // ## m5-t40-fr2
@@ -2196,6 +2413,8 @@ fn request_diagnostics(
         file,
         stage,
         read: readers.diagnostics,
+        // ## m5-t39
+        pg: Some(sh.pg.clone()),
         viewport,
         slot: slot.clone(),
         ticket: ticket.clone(),
@@ -2586,6 +2805,8 @@ impl LanguageService for SqlLanguageService {
         let e = docs.entry(doc).or_insert_with(DocEntry::new);
         let sh = &e.shared;
         sh.editor_version.set(snap.version);
+        // ## m5-t39
+        sh.pg.set_version(snap.version);
         sh.doc_ctx.set(ctx);
         sh.pending.borrow_mut().clear();
         *sh.latest.borrow_mut() = None;
@@ -2618,6 +2839,9 @@ impl LanguageService for SqlLanguageService {
             green: host.green().clone(),
             pool: host.pool().clone(),
             wait: Box::new(move |d| executor.timer(d)),
+            // ## m5-t39
+            refine: Some((sh.pg.refine_document(), sh.pg.current())),
+            refine_on: self.refine_on.clone(),
         };
         let analysis = cx.background_executor().spawn(worker::run(
             job_rx,
@@ -2662,6 +2886,16 @@ impl LanguageService for SqlLanguageService {
             while let Some((repaint, ask)) = next_syntax(&mut syntax_results, &weak).await {
                 if let Some(repaint) = repaint {
                     cx.update(|cx| repaint(cx));
+                }
+                // ## m5-t39: a refinement's hints reach the diagnostics listener.
+                let told = weak.upgrade().and_then(|sh| {
+                    sh.refine_landed
+                        .replace(false)
+                        .then(|| sh.lang.borrow().on_diagnostics.clone())
+                        .flatten()
+                });
+                if let Some(told) = told {
+                    cx.update(|cx| told(cx));
                 }
                 // ## m5-t28
                 if let Some(ask) = ask {
@@ -3100,6 +3334,82 @@ impl LanguageService for SqlLanguageService {
     }
 
     // ## m5-t36
+    // ## m5-t39 (the `## m5-t36` carry): the card from `hover_info`, rendered by the app's
+    // presenter.
+    // ## m5-t39x (the `## m5-t40-fr1` I4d blocking carry)
+    /// The editor's diagnostics of `doc` touching `range` at the editor's `version`: every
+    /// analysis diagnostic (syntax, libpg_query's, resolution, lint) as
+    /// [`SqlLanguageService::editor_diagnostics_with`] builds it — the one-click fixes of
+    /// `fix_ids` filled — rendered by the app's presenter (Fluent; never the raw code), then
+    /// the boundary refinement's `MissingSemicolonSuspected` hints. Without a presenter: none
+    /// (no unrendered text is ever drawn). The app's console feeds its editor from this
+    /// (`console::lang::feed`).
+    fn diagnostics(
+        &self,
+        doc: DocId,
+        version: u64,
+        range: Range<usize>,
+    ) -> Arc<[hacivat_ui_editor::EditorDiagnostic]> {
+        let Some(presenter) = self.presenter.borrow().clone() else {
+            return Arc::from([]);
+        };
+        let dialect = self.dialect_of(doc);
+        let text = |r: Range<usize>| self.editor_text(doc, r);
+        let read = crate::diagnostics::DiagRead {
+            dialect: dialect.as_ref(),
+            text: &text,
+        };
+        let mut items = self.editor_diagnostics_with(doc, version, range.clone(), &|d, item| {
+            presenter.diagnostic(doc, d, &read, item)
+        });
+        let hints: Vec<Range<usize>> = self
+            .refinement_hints(doc, version)
+            .into_iter()
+            .filter(|h| h.start <= range.end && range.start <= h.end)
+            .collect();
+        if !hints.is_empty() {
+            let message = presenter.missing_semicolon(doc);
+            items.extend(
+                hints
+                    .into_iter()
+                    .map(|h| hacivat_ui_editor::EditorDiagnostic {
+                        range: h,
+                        severity: hacivat_ui_editor::Severity::Hint,
+                        source: hacivat_ui_editor::DiagSource::Parse,
+                        message: message.clone(),
+                        code: None,
+                        fixes: SmallVec::new(),
+                        stale: false,
+                    }),
+            );
+        }
+        items.into()
+    }
+
+    fn hover(
+        &self,
+        doc: DocId,
+        version: u64,
+        offset: usize,
+        reply: hacivat_ui_editor::HoverReply,
+        cx: &mut App,
+    ) -> RequestId {
+        let Some(presenter) = self.presenter.borrow().clone() else {
+            drop(reply);
+            return RequestId::NONE;
+        };
+        self.hover_info(
+            doc,
+            version,
+            offset,
+            Box::new(move |answer: HoverAnswer, cx: &mut App| {
+                let content = presenter.hover(doc, &answer.info, cx);
+                reply(content, cx);
+            }),
+            cx,
+        )
+    }
+
     fn cancel(&self, doc: DocId, id: RequestId) {
         if id == RequestId::NONE {
             return;

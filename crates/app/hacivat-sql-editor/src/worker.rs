@@ -455,7 +455,12 @@ pub(crate) async fn run(
                     )
                     .await
                 {
-                    PassEnd::Done => {}
+                    // ## m5-t39: then the editor items' boundary refinement.
+                    PassEnd::Done => match passes.refine(&mut jobs, &doc, &job).await {
+                        PassEnd::Done => {}
+                        PassEnd::NewJob => woke = true,
+                        PassEnd::Closed => return,
+                    },
                     PassEnd::NewJob => woke = true,
                     PassEnd::Closed => return,
                 }
@@ -496,19 +501,10 @@ pub(crate) struct Syntax {
     /// in the frame before the job (its offsets may be one edit behind this version's).
     pub viewport: Option<Range<usize>>,
     /// ## m5-t18-fr1: the version's last planned pass ran to its end (not cancelled).
-    #[cfg_attr(
-        not(feature = "test-support"),
-        expect(dead_code, reason = "only the tests read it before Task 28")
-    )]
+    /// ## m5-t39: carried into the refinement's publication.
     pub complete: bool,
-    /// The trees (dropped on the pool, R-M5-54).
-    #[cfg_attr(
-        not(feature = "test-support"),
-        expect(
-            dead_code,
-            reason = "Task 24 reads their L2 (`l2`); the trees are Task 28's"
-        )
-    )]
+    /// The trees (dropped on the pool, R-M5-54). ## m5-t39: carried into the refinement's
+    /// publication.
     pub syntax: Arc<DropOnPool<DocSyntax>>,
     // ## m5-t24
     /// The trees' L2 (roles and parser folds), read on the pool; it holds no tree.
@@ -516,6 +512,23 @@ pub(crate) struct Syntax {
     // ## m5-t28
     /// The subquery oracle's map of the parsed statements (no trees).
     pub subqueries: Arc<SubqueryMap>,
+    // ## m5-t39
+    /// The editor items' boundary refinement of this version (SPLIT-03 steps 4-5), once it
+    /// ran; `None` before (or when there was nothing to judge).
+    pub refined: Option<Arc<Refinement>>,
+}
+
+// ## m5-t39 (Task 46's wiring, R-M5-30)
+/// The refined editor statements of one version: the spans the gutter and the hold read, and
+/// the confirmed cuts (a `MissingSemicolonSuspected` hint each). Never read by Run, the band or
+/// the same-frame copy (SPLIT-03 step 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Refinement {
+    pub version: u64,
+    pub generation: u64,
+    pub spans: Vec<StatementSpan>,
+    /// The confirmed cuts (the start word's bytes).
+    pub confirmed: Vec<Range<usize>>,
 }
 
 impl Syntax {
@@ -652,6 +665,12 @@ pub(crate) struct Passes {
     /// ## m5-t18-fr1 (I1): the service's parse pool (Task 36 hands the app's over).
     pub pool: Arc<ParsePool>,
     pub wait: Wait,
+    // ## m5-t39
+    /// The document's coalescing id and its current editor version (the UI thread stores
+    /// every version): a refinement asked at an older one is dropped.
+    pub refine: Option<(u64, Arc<std::sync::atomic::AtomicU64>)>,
+    /// Refinement runs (the service's switch; on unless a test turns it off).
+    pub refine_on: Arc<AtomicBool>,
 }
 
 // ## m5-t18-fr1 (I1)
@@ -878,6 +897,8 @@ impl Passes {
                 l2: l2.clone(),
                 // ## m5-t28
                 subqueries: subqueries.clone(),
+                // ## m5-t39: refined after the passes (`Passes::refine`).
+                refined: None,
             };
             if self.out.send(Some(Arc::new(published))).is_err() {
                 return PassEnd::Closed;
@@ -889,6 +910,174 @@ impl Passes {
             if stats.cancelled {
                 break;
             }
+        }
+        PassEnd::Done
+    }
+}
+
+// ## m5-t39-fr1 (I2)
+/// A refinement job (run on the refinement thread).
+type RefineJob = Box<dyn FnOnce() + Send + 'static>;
+
+/// The process's refinement thread: one big-stack thread that runs the editor-boundary
+/// refinements in order (`Passes::refine`). A PostgreSQL check waits there on libpg_query's
+/// thread and an own-Strict check parses there (inline: it is a big stack), so no parse-pool
+/// thread is ever held by a refinement, and completion, hover and the counted diagnostics lane
+/// keep the pool. A stale job answers at once (its version gate), so the queue does not grow
+/// behind a busy oracle for long.
+fn submit_refinement(job: RefineJob) -> Result<(), ()> {
+    type Queue = std::sync::Mutex<std::sync::mpsc::Sender<RefineJob>>;
+    static QUEUE: std::sync::OnceLock<Queue> = std::sync::OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<RefineJob>();
+        // Without the thread every send fails and nothing is refined (fail closed: the
+        // provisional split stands).
+        let _ = sql_text::stack::spawn_big_stack("hacivat-refine".into(), move || {
+            while let Ok(job) = rx.recv() {
+                // ## m5-t39-fr2 (F3): a panicking job ends only itself (its answer's sender
+                // drops: the refinement fails closed, the provisional split stands); the
+                // thread lives on for every later refinement of the process.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+            }
+        });
+        std::sync::Mutex::new(tx)
+    });
+    queue
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .send(job)
+        .map_err(|_| ())
+}
+
+// ## m5-t39 (Task 46's wiring; SPLIT-03 steps 4-5, R-M5-30)
+impl Passes {
+    /// Refines the editor items' heuristic boundaries of `doc` (the analysis of `job`) when its
+    /// editor split has any (`sql_split::refine`), on the pool: libpg_query on PostgreSQL with
+    /// `standard_conforming_strings` on (the `## m5-t46-fr1` m4 carry: off, it answers
+    /// `Unavailable` itself), the own Strict parser on MySQL, MariaDB and SQLite. The answer is
+    /// published (with the version's last syntax) only while the job's version is current
+    /// (`Refined::if_current`) and no newer job waits; the worker never waits on it (polled as
+    /// a pass is).
+    async fn refine(
+        &self,
+        jobs: &mut watch::Receiver<Option<Job>>,
+        doc: &DocSnapshot,
+        job: &Job,
+    ) -> PassEnd {
+        let Some((document, current)) = self.refine.clone() else {
+            return PassEnd::Done;
+        };
+        if !self.refine_on.load(Ordering::Relaxed) {
+            return PassEnd::Done;
+        }
+        let cuts = doc
+            .editor_split()
+            .diagnostics
+            .iter()
+            .any(|d| d.code == sql_split::DiagCode::MissingSemicolonSuspected);
+        let base = self.out.borrow().clone();
+        let Some(base) =
+            base.filter(|b| (b.version, b.generation) == (job.version, job.generation))
+        else {
+            return PassEnd::Done;
+        };
+        if !cuts {
+            // Nothing to judge: a refinement of an older version no longer stands.
+            return PassEnd::Done;
+        }
+        let ctx = *doc.ctx();
+        let pg = matches!(ctx.id, sql_dialect::DialectId::Postgres);
+        if pg && !ctx.modes.standard_conforming_strings {
+            return PassEnd::Done;
+        }
+        if !pg
+            && !matches!(
+                ctx.id,
+                sql_dialect::DialectId::MySql
+                    | sql_dialect::DialectId::MariaDb
+                    | sql_dialect::DialectId::Sqlite
+            )
+        {
+            return PassEnd::Done;
+        }
+        let (tx, rx) = oneshot::channel::<Option<Refinement>>();
+        let (snap, pool, version, generation) =
+            (doc.clone(), self.pool.clone(), job.version, job.generation);
+        let parsing = self.parsing.clone();
+        // ## m5-t39-fr1 (I2): on the refinement thread, never a pool thread (a PG check waits on
+        // libpg_query's thread, outside the host's counted Background lane).
+        let spawned = submit_refinement(Box::new(move || {
+            debug_assert!(on_big_stack(), "a refinement off the big stack (R-M5-25)");
+            let at = sql_split::refine::DocVersion {
+                current: current.clone(),
+                version,
+            };
+            if at.is_stale() {
+                return;
+            }
+            let done = contained(&parsing.faults, || {
+                let refined = if pg {
+                    let oracle = sql_oracle_pg::split_check::PgSplitOracle::new(document, at);
+                    sql_split::refine::refine(&snap, version, &oracle)
+                } else {
+                    let oracle =
+                        sql_parser::split_check::OwnStrictOracle::new(ctx, &pool).at_version(at);
+                    sql_split::refine::refine(&snap, version, &oracle)
+                };
+                let current = current.load(std::sync::atomic::Ordering::SeqCst);
+                refined.if_current(current).map(|r| Refinement {
+                    version,
+                    generation,
+                    spans: statements::spans_of(&snap, &r.items),
+                    confirmed: r
+                        .confirmed
+                        .iter()
+                        .map(|c| usize::from(c.start())..usize::from(c.end()))
+                        .collect(),
+                })
+            });
+            drop(tx.send(done.flatten()));
+        }));
+        if spawned.is_err() {
+            return PassEnd::Done;
+        }
+        let mut rx = rx;
+        let reply = loop {
+            let tick = (self.wait)(PASS_POLL);
+            let changed = std::pin::pin!(jobs.changed());
+            match select(tick, changed).await {
+                Either::Left(((), _)) => {}
+                Either::Right((Ok(()), _)) => return PassEnd::NewJob,
+                Either::Right((Err(_), _)) => return PassEnd::Closed,
+            }
+            match rx.try_recv() {
+                Ok(Some(reply)) => break reply,
+                Ok(None) => {}
+                Err(oneshot::Canceled) => return PassEnd::Done,
+            }
+        };
+        // Only for the version still current, with no newer job waiting.
+        let Some(refined) = reply else {
+            return PassEnd::Done;
+        };
+        match jobs.has_changed() {
+            Ok(false) => {}
+            Ok(true) => return PassEnd::NewJob,
+            Err(_) => return PassEnd::Closed,
+        }
+        let published = Syntax {
+            version: base.version,
+            generation: base.generation,
+            viewport_only: base.viewport_only,
+            viewport: base.viewport.clone(),
+            complete: base.complete,
+            syntax: base.syntax.clone(),
+            l2: base.l2.clone(),
+            subqueries: base.subqueries.clone(),
+            refined: Some(Arc::new(refined)),
+        };
+        if self.out.send(Some(Arc::new(published))).is_err() {
+            return PassEnd::Closed;
         }
         PassEnd::Done
     }
@@ -946,6 +1135,28 @@ mod tests {
     use sql_dialect::DialectId;
 
     use super::*;
+
+    // ## m5-t39-fr2 (F3)
+    /// A panicking refinement job ends only itself: the refinement thread runs the next one.
+    #[test]
+    fn a_panicking_refinement_job_leaves_the_thread_running() {
+        assert!(
+            submit_refinement(Box::new(|| panic!("a refinement job panics (scripted)"))).is_ok()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(
+            submit_refinement(Box::new(move || {
+                let _ = tx.send(on_big_stack());
+            }))
+            .is_ok(),
+            "the queue still takes jobs"
+        );
+        assert_eq!(
+            rx.recv_timeout(std::time::Duration::from_secs(30)),
+            Ok(true),
+            "the next job ran, on the big stack"
+        );
+    }
 
     fn apply(old: &str, edit: &TextEdit) -> String {
         let mut s = old.to_owned();

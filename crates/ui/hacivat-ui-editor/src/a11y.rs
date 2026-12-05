@@ -98,6 +98,10 @@ pub struct A11yState {
 pub struct A11yNodes {
     /// Polite announcements waiting for the next frame's live region, oldest first.
     pub pending: VecDeque<SharedString>,
+    // ## m5-t39x-fr1 (I3)
+    /// The last announcement made (kept after the live region took it; hosts' tests read it
+    /// through `EditorView::last_announcement`).
+    pub last_said: Option<SharedString>,
     /// The start of every line of the last window, anchored to the line's key.
     anchors: AnchorSet<u64>,
     /// The text version `anchors` are at.
@@ -783,5 +787,6 @@ pub fn announce(a: &A11yState, text: SharedString) {
     if nodes.pending.len() == MAX_PENDING_ANNOUNCEMENTS {
         nodes.pending.pop_front();
     }
+    nodes.last_said = Some(text.clone());
     nodes.pending.push_back(text);
 }

@@ -44,6 +44,11 @@ struct Fake {
     held: RefCell<Vec<(usize, HoverReply)>>,
     next: Cell<u64>,
     fixes: RefCell<Vec<FixId>>,
+    // ## m5-t39x-fr1 (I2): fix answers held until the test releases them.
+    hold_fix: Cell<bool>,
+    held_fixes: RefCell<Vec<(FixOutcome, FixReply)>>,
+    // ## m5-t39x-fr1 (M4): the fix also quotes `name` (two places).
+    two_places: Cell<bool>,
 }
 
 impl Fake {
@@ -69,6 +74,14 @@ impl Fake {
                 }),
             }],
         })
+    }
+
+    /// Answers the held fixes (as they were computed when asked).
+    fn release_fixes(&self, cx: &mut gpui::App) {
+        let held = std::mem::take(&mut *self.held_fixes.borrow_mut());
+        for (outcome, reply) in held {
+            reply(outcome, cx);
+        }
     }
 
     fn release(&self, cx: &mut gpui::App) {
@@ -133,14 +146,24 @@ impl LanguageService for Fake {
         self.fixes.borrow_mut().push(fix);
         let text = self.text.borrow().clone();
         let at = text.find("= NULL").unwrap_or(0);
+        let mut edits = vec![(at..at + 6, Arc::<str>::from("IS NULL"))];
+        if self.two_places.get()
+            && let Some(name) = text.find("name")
+        {
+            edits.insert(0, (name..name + 4, Arc::<str>::from("\"name\"")));
+        }
         let outcome = FixOutcome::Edits {
             version,
-            edits: Arc::from(vec![(at..at + 6, Arc::<str>::from("IS NULL"))]),
+            edits: Arc::from(edits),
         };
-        cx.spawn(async move |cx| {
-            cx.update(|cx| reply(outcome, cx));
-        })
-        .detach();
+        if self.hold_fix.get() {
+            self.held_fixes.borrow_mut().push((outcome, reply));
+        } else {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| reply(outcome, cx));
+            })
+            .detach();
+        }
         self.next.set(self.next.get() + 1);
         RequestId::new(self.next.get())
     }
@@ -816,4 +839,105 @@ fn the_footer_names_the_command_without_key_hints(cx: &mut TestAppContext) {
             .any(|t| t == "hv-hover-focus-hint key=hv-cmd-editor-show-info"),
         "{texts:?}"
     );
+}
+
+// ---- m5-t39x fix round 1 -------------------------------------------------------------------------
+
+fn text(o: &Opened<'_>) -> String {
+    o.vcx
+        .read(|cx| o.editor.read(cx).snapshot().buffer.to_string())
+}
+
+fn said(o: &Opened<'_>) -> Option<String> {
+    o.vcx
+        .read(|cx| o.editor.read(cx).last_announcement())
+        .map(|s| s.to_string())
+}
+
+fn apply(o: &mut Opened<'_>, fix: FixId) {
+    o.editor.update(o.vcx, |v, cx| {
+        v.apply_fix(fix, cx);
+    });
+    o.vcx.run_until_parked();
+}
+
+// ## m5-t39x-fr1 (I2)
+/// A fix asked at one version whose answer (edits for that version) lands after the text moved
+/// on is not applied: the text stays the edited one and the user hears why. Asked again at the
+/// current version, the answer lands as one change, announced.
+#[gpui::test]
+fn a_fix_answered_after_an_edit_is_not_applied(cx: &mut TestAppContext) {
+    let mut o = open_at(cx, SQL, SQL.len(), 0.0);
+    o.fake.hold_fix.set(true);
+    apply(&mut o, FixId(7));
+    assert_eq!(o.fake.held_fixes.borrow().len(), 1, "the answer is held");
+    // The text moves on before the answer lands (after the fix's place: its edits still fit).
+    type_text(&mut o, " ");
+    let edited = format!("{SQL} ");
+    o.vcx.update(|_, cx| o.fake.release_fixes(cx));
+    settle(o.vcx);
+    assert_eq!(text(&o), edited, "the stale answer changed nothing");
+    assert_eq!(said(&o).as_deref(), Some("hv-hover-fix-not-applied"));
+    // At the current version it applies.
+    apply(&mut o, FixId(7));
+    o.vcx.update(|_, cx| o.fake.release_fixes(cx));
+    settle(o.vcx);
+    assert_eq!(text(&o), edited.replace("= NULL", "IS NULL"));
+    assert_eq!(said(&o).as_deref(), Some("hv-hover-fix-applied"));
+}
+
+// ## m5-t39x-fr1 (M4)
+/// A fix whose edits touch two places lands as one undo group: one undo restores both.
+#[gpui::test]
+fn a_fix_of_two_places_is_one_undo_group(cx: &mut TestAppContext) {
+    let mut o = open_at(cx, SQL, 0, 0.0);
+    o.fake.two_places.set(true);
+    apply(&mut o, FixId(7));
+    settle(o.vcx);
+    assert_eq!(
+        text(&o),
+        "SELECT \"name\" FROM users WHERE city IS NULL;",
+        "both places fixed"
+    );
+    run(&mut o, "editor.undo");
+    assert_eq!(text(&o), SQL, "one undo restores both");
+    run(&mut o, "editor.redo");
+    assert_eq!(text(&o), "SELECT \"name\" FROM users WHERE city IS NULL;");
+}
+
+// ## m5-t39x-fr1 (M5)
+/// An item the editor maps forward through an edit offers no fix (its id was the older
+/// version's): no Apply fix in the card until the next push brings the new version's.
+#[gpui::test]
+fn a_mapped_item_offers_no_fix(cx: &mut TestAppContext) {
+    let users = SQL.find("users").unwrap();
+    let mut o = open_at(cx, SQL, SQL.len(), 0.0);
+    error_at(&mut o, users..users + 5, Some(FixId(7)));
+    let fixes = |o: &Opened<'_>| {
+        o.vcx.read(|cx| {
+            o.editor
+                .read(cx)
+                .drawn_diagnostics()
+                .iter()
+                .map(|d| d.fixes.len())
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(fixes(&o), vec![1]);
+    type_text(&mut o, " ");
+    assert_eq!(fixes(&o), vec![0], "mapped: no fix");
+    o.editor
+        .update_in(o.vcx, |v, _, cx| v.select_range(users + 1..users + 1, cx));
+    run(&mut o, "editor.show_info");
+    let card = card(&o).expect("the card");
+    let part = card
+        .content
+        .parts
+        .iter()
+        .find(|p| p.severity.is_some())
+        .expect("the diagnostic's part");
+    assert!(part.action.is_none(), "no Apply fix: {:?}", part.action);
+    // The next push offers the new version's fix again.
+    error_at(&mut o, users..users + 5, Some(FixId(8)));
+    assert_eq!(fixes(&o), vec![1]);
 }

@@ -349,10 +349,14 @@ fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext)
     // card's (`hacivat-ui-editor/tests/{diagnostics_view,hover_card}.rs`).
     // ## m5-t12b (named exception): Task 12b filled `editor.toggle_soft_wrap`
     // (`hacivat-ui-editor/tests/wrap.rs`).
-    // ## m5-t41 (named exception): Task 41 filled `console.toggle_resolve_mode`.
+    // ## m5-t39 (named exception): Task 39 filled `console.show_problems`
+    // (`tests/problems.rs`).
     // ## m5-t40-format (named exception): Task 40 filled the three format rows
     // (`hacivat-ui-editor/tests/format_commands.rs`, `tests/format_m5.rs`).
-    const FILLED: [&str; 11] = [
+    // ## m5-t41 (named exception): Task 41 filled `console.toggle_resolve_mode`
+    // (`tests/status_lang.rs`).
+    // ## m5-t39x-fr1: all three merged, twelve filled, no stub left.
+    const FILLED: [&str; 12] = [
         "console.toggle_resolve_mode",
         "editor.replace",
         "editor.replace_all",
@@ -361,14 +365,12 @@ fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext)
         "editor.show_info",
         "editor.show_problem",
         "editor.toggle_soft_wrap",
+        "console.show_problems",
         "editor.reformat",
         "editor.reformat_file",
         "editor.keyword_case",
     ];
-    // ## m5-t41 (named exception): `console.toggle_resolve_mode` is filled
-    // (`tests/status_lang.rs`).
-    // ## m5-t40-format: the three format rows are filled.
-    assert_eq!(stubs.len(), 1);
+    assert!(stubs.is_empty(), "{stubs:?}");
     for r in M5_ROWS {
         let filled = r.id.starts_with("editor.complete") || FILLED.contains(&r.id);
         assert_eq!(stubs.contains(&r.id), !filled, "{} is a stub", r.id);
@@ -847,11 +849,14 @@ fn problems_have_a_second_mac_pair_that_needs_no_fn() {
             for b in km.bindings() {
                 let first = chord_string(&b.chord[..1]);
                 if matches!(first.as_str(), "ctrl-alt-cmd-down" | "ctrl-alt-cmd-up") {
+                    // ## m5-t39-fr1 (named exception, M3): the Problems list's pair too.
                     assert!(
-                        matches!(
+                        (matches!(
                             b.command.as_str(),
                             "editor.next_problem" | "editor.prev_problem"
                         ) && b.context == "Editor"
+                            || matches!(b.command.as_str(), "problems.next" | "problems.prev")
+                                && b.context == "Problems")
                             && platform == KeymapPlatform::MacOs,
                         "{platform:?} {preset}: {} ({}) on {first}",
                         b.command,
