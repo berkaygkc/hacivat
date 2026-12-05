@@ -926,6 +926,11 @@ fn no_path_turns_deny_into_run() {
                 .any(|d| d.kind.is_unsafe_dml());
             if unsafe_dml {
                 prop_assert_ne!(&item.decision, &GateDecision::Run);
+                // ## m5-t26b (R-M5-100): nor, on the MySQL family, the unasked rollback wrap
+                // (a non-transactional table keeps what the rollback cannot undo).
+                if is_mysql(c.engine) {
+                    prop_assert_ne!(&item.decision, &GateDecision::ExplainAnalyzeRollback);
+                }
             }
         }
         // A `Read` verdict always reads only (R-M3-23), or is the B-M6 read of a plan.
@@ -2250,6 +2255,10 @@ fn explain_analyze_table_for_every_inner_class() {
                 } else if production {
                     // ## m3b-t26-prod-unlock (fix round 1, B-M2): every inner on production.
                     "confirm"
+                } else if mysql && inner == G::DmlUnsafe {
+                    // ## m5-t26b (R-M5-100): the MySQL family's wrap is never weaker than the
+                    // plain unsafe statement off production (the guard is on here).
+                    "confirm"
                 } else {
                     "explain-wrap"
                 };
@@ -2262,14 +2271,19 @@ fn explain_analyze_table_for_every_inner_class() {
                     assert_eq!(item.verdict, UnitVerdict::ExplainAnalyzeRollback);
                 }
                 if want == "confirm" {
-                    assert!(matches!(
-                        item.decision,
-                        GateDecision::Confirm {
-                            suppressible: false,
-                            type_to_confirm: None,
-                            ..
-                        }
-                    ));
+                    // Suppressible only off production, as the plain statement's is.
+                    assert!(
+                        matches!(
+                            item.decision,
+                            GateDecision::Confirm {
+                                type_to_confirm: None,
+                                suppressible,
+                                ..
+                            } if suppressible == !production
+                        ),
+                        "{inner:?} on {level:?} {engine:?}: {:?}",
+                        item.decision
+                    );
                 }
                 cases += 1;
             }
@@ -2892,25 +2906,54 @@ fn plain_explain_of_dml_is_a_read_and_explain_analyze_asks_on_production() {
 /// [FORMAT=TREE] UPDATE|DELETE …`, single- and multi-table, over the real (switched) classifier:
 /// the rollback wrap off production, asked first on production, never a parse-error denial.
 /// MariaDB has no `EXPLAIN ANALYZE` (its statement is `ANALYZE <stmt>`): still denied there.
+/// ## m5-t26b fix round 1 (R-M5-100): off production an unsafe inner (no `WHERE`) asks first
+/// while `confirm_unsafe_where` is on, as the plain statement does (see the next test).
+/// F3: `WITH … DELETE` and `DESCRIBE|DESC ANALYZE` are the same wrap.
 #[test]
 fn mysql_explain_analyze_of_dml_keeps_the_rollback_wrap_over_real_classify() {
     let none = SuppressSet::default();
-    for text in [
-        "EXPLAIN ANALYZE UPDATE t SET a = 1 WHERE id = 1",
-        "EXPLAIN ANALYZE DELETE FROM t WHERE id = 1",
-        "EXPLAIN ANALYZE UPDATE t SET a = 1",
-        "EXPLAIN ANALYZE DELETE FROM t",
-        "EXPLAIN ANALYZE FORMAT=TREE UPDATE t SET a = 1 WHERE id = 1",
-        "EXPLAIN ANALYZE FORMAT = TREE DELETE FROM t WHERE id = 1",
-        "EXPLAIN ANALYZE UPDATE t JOIN u ON u.id = t.id SET t.a = u.a WHERE u.b = 1",
-        "EXPLAIN ANALYZE DELETE t FROM t JOIN u ON u.id = t.id WHERE u.b = 1",
-        "EXPLAIN ANALYZE DELETE FROM t USING t JOIN u ON u.id = t.id WHERE u.b = 1",
+    for (text, guarded) in [
+        ("EXPLAIN ANALYZE UPDATE t SET a = 1 WHERE id = 1", false),
+        ("EXPLAIN ANALYZE DELETE FROM t WHERE id = 1", false),
+        ("EXPLAIN ANALYZE UPDATE t SET a = 1", true),
+        ("EXPLAIN ANALYZE DELETE FROM t", true),
+        (
+            "EXPLAIN ANALYZE FORMAT=TREE UPDATE t SET a = 1 WHERE id = 1",
+            false,
+        ),
+        (
+            "EXPLAIN ANALYZE FORMAT = TREE DELETE FROM t WHERE id = 1",
+            false,
+        ),
+        (
+            "EXPLAIN ANALYZE UPDATE t JOIN u ON u.id = t.id SET t.a = u.a WHERE u.b = 1",
+            false,
+        ),
+        (
+            "EXPLAIN ANALYZE DELETE t FROM t JOIN u ON u.id = t.id WHERE u.b = 1",
+            false,
+        ),
+        (
+            "EXPLAIN ANALYZE DELETE FROM t USING t JOIN u ON u.id = t.id WHERE u.b = 1",
+            false,
+        ),
+        (
+            "EXPLAIN ANALYZE WITH x AS (SELECT 1 AS a) DELETE FROM t WHERE a IN (SELECT a FROM x)",
+            false,
+        ),
+        (
+            "EXPLAIN ANALYZE WITH x AS (SELECT 1 AS a) DELETE FROM t",
+            true,
+        ),
+        ("DESCRIBE ANALYZE UPDATE t SET a = 1 WHERE id = 1", false),
+        ("DESC ANALYZE DELETE FROM t", true),
     ] {
-        for (env, want) in [
-            (EnvTag::Dev, "explain-wrap"),
-            (EnvTag::Staging, "explain-wrap"),
-            (EnvTag::Production, "confirm"),
-        ] {
+        for env in [EnvTag::Dev, EnvTag::Staging, EnvTag::Production] {
+            let want = if env == EnvTag::Production || guarded {
+                "confirm"
+            } else {
+                "explain-wrap"
+            };
             let item = real_item(DbmsKind::MySql, text, &mysql(env), &none);
             assert_eq!(
                 shape(&item.decision),
@@ -2929,6 +2972,7 @@ fn mysql_explain_analyze_of_dml_keeps_the_rollback_wrap_over_real_classify() {
     for text in [
         "EXPLAIN ANALYZE UPDATE t SET a = 1 WHERE id = 1",
         "EXPLAIN ANALYZE DELETE FROM t WHERE id = 1",
+        "DESCRIBE ANALYZE UPDATE t SET a = 1 WHERE id = 1",
     ] {
         let item = real_item(DbmsKind::MariaDb, text, &prod, &none);
         assert_eq!(
@@ -2937,6 +2981,147 @@ fn mysql_explain_analyze_of_dml_keeps_the_rollback_wrap_over_real_classify() {
             "{text}"
         );
     }
+}
+
+/// ## m5-t26b fix round 1 (R-M5-100): on a MySQL dev or staging connection the `EXPLAIN
+/// ANALYZE` wrap is never weaker than its plain inner statement. A MyISAM/MEMORY/Aria table
+/// keeps an `EXPLAIN ANALYZE DELETE FROM t` the rollback cannot undo, so with
+/// `confirm_unsafe_where` on it asks first exactly as the plain `DELETE FROM t` does (the same
+/// calm, suppressible confirmation, with the plain one's reasons and the rollback note), and
+/// still runs wrapped. A `WHERE` keeps the unasked wrap; with the setting off the wrap runs
+/// unasked, as the plain statement runs. Production is unchanged (asked, never suppressible).
+#[test]
+fn mysql_explain_analyze_wrap_is_never_weaker_than_the_plain_unsafe_statement() {
+    let none = SuppressSet::default();
+    for env in [EnvTag::Dev, EnvTag::Staging] {
+        let on = mysql(env);
+        let off = ConnSafety {
+            confirm_unsafe_where: false,
+            ..on
+        };
+        for (wrapped, plain) in [
+            ("EXPLAIN ANALYZE DELETE FROM t", "DELETE FROM t"),
+            ("EXPLAIN ANALYZE UPDATE t SET a = 1", "UPDATE t SET a = 1"),
+            ("DESC ANALYZE DELETE FROM t", "DELETE FROM t"),
+        ] {
+            let plain_item = real_item(DbmsKind::MySql, plain, &on, &none);
+            let item = real_item(DbmsKind::MySql, wrapped, &on, &none);
+            assert!(
+                matches!(
+                    item.decision,
+                    GateDecision::Confirm {
+                        type_to_confirm: None,
+                        irreversible: false,
+                        suppressible: true,
+                        ..
+                    }
+                ),
+                "{wrapped} on {env:?}: {:?}",
+                item.decision
+            );
+            assert!(
+                matches!(
+                    plain_item.decision,
+                    GateDecision::Confirm {
+                        type_to_confirm: None,
+                        suppressible: true,
+                        ..
+                    }
+                ),
+                "{plain} on {env:?}: {:?}",
+                plain_item.decision
+            );
+            let ids = reason_ids(&item.decision);
+            for id in reason_ids(&plain_item.decision) {
+                assert!(
+                    ids.contains(&id),
+                    "{wrapped} on {env:?}: {id} not in {ids:?}"
+                );
+            }
+            assert!(
+                ids.contains(&"exec-explain-analyze-not-undone"),
+                "{wrapped}: {ids:?}"
+            );
+            assert_eq!(
+                item.verdict,
+                UnitVerdict::ExplainAnalyzeRollback,
+                "{wrapped}"
+            );
+            assert_eq!(item.class, GateClass::DmlUnsafe, "{wrapped}");
+            // "Don't ask again" covers it as it covers the plain one: then it runs wrapped.
+            let mut s = SuppressSet::default();
+            s.insert(7, item.fingerprint);
+            let again = real_item(DbmsKind::MySql, wrapped, &on, &s);
+            assert_eq!(
+                again.decision,
+                GateDecision::ExplainAnalyzeRollback,
+                "{wrapped}"
+            );
+            assert_eq!(
+                again.verdict,
+                UnitVerdict::ExplainAnalyzeRollback,
+                "{wrapped}"
+            );
+            // The setting off: the plain statement runs, the wrap runs unasked.
+            assert_eq!(
+                real_item(DbmsKind::MySql, plain, &off, &none).decision,
+                GateDecision::Run,
+                "{plain}"
+            );
+            let item = real_item(DbmsKind::MySql, wrapped, &off, &none);
+            assert_eq!(
+                item.decision,
+                GateDecision::ExplainAnalyzeRollback,
+                "{wrapped}"
+            );
+            assert_eq!(
+                item.verdict,
+                UnitVerdict::ExplainAnalyzeRollback,
+                "{wrapped}"
+            );
+        }
+        // A `WHERE`: the unasked wrap, whatever the setting.
+        for c in [on, off] {
+            let item = real_item(
+                DbmsKind::MySql,
+                "EXPLAIN ANALYZE DELETE FROM t WHERE id = 1",
+                &c,
+                &none,
+            );
+            assert_eq!(item.decision, GateDecision::ExplainAnalyzeRollback, "{c:?}");
+        }
+    }
+    // Production: unchanged, asked first and never suppressible, the setting either way.
+    for c in [
+        mysql(EnvTag::Production),
+        ConnSafety {
+            confirm_unsafe_where: false,
+            ..mysql(EnvTag::Production)
+        },
+    ] {
+        let item = real_item(DbmsKind::MySql, "EXPLAIN ANALYZE DELETE FROM t", &c, &none);
+        assert!(
+            matches!(
+                item.decision,
+                GateDecision::Confirm {
+                    type_to_confirm: None,
+                    suppressible: false,
+                    ..
+                }
+            ),
+            "{:?}",
+            item.decision
+        );
+        assert_eq!(item.verdict, UnitVerdict::ExplainAnalyzeRollback);
+    }
+    // PostgreSQL's rollback undoes the write: its dev wrap is unchanged.
+    let pg = real_item(
+        DbmsKind::Postgres,
+        "EXPLAIN ANALYZE DELETE FROM t",
+        &conn(DbmsKind::Postgres, Some(EnvTag::Dev)),
+        &none,
+    );
+    assert_eq!(pg.decision, GateDecision::ExplainAnalyzeRollback);
 }
 
 // ## m3b-t26-prod-unlock (fix round 2, N1/R1/A R1-m2): on production "don't ask again" never

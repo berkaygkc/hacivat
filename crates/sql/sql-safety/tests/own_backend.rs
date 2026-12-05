@@ -666,6 +666,25 @@ fn mysql_explain_analyze_of_update_and_delete_is_the_inner_write() {
             "EXPLAIN ANALYZE FORMAT=TREE DELETE t, u FROM t JOIN u ON u.id = t.id WHERE u.b = 1",
             GateClass::Dml,
         ),
+        // ## m5-t26b fix round 1 (F3): a `WITH` before the write is the same write.
+        (
+            "EXPLAIN ANALYZE WITH x AS (SELECT 1 AS a) DELETE FROM t WHERE a IN (SELECT a FROM x)",
+            GateClass::Dml,
+        ),
+        (
+            "EXPLAIN ANALYZE WITH x AS (SELECT 1 AS a) DELETE FROM t",
+            GateClass::DmlUnsafe,
+        ),
+        // ## m5-t26b fix round 1 (F3): MySQL's `DESCRIBE` and `DESC` are `EXPLAIN`'s synonyms
+        // (one grammar rule, ours and the server's): `DESCRIBE|DESC ANALYZE <write>` is the
+        // same `EXPLAIN ANALYZE` of the write, never a `DESCRIBE t` read.
+        (
+            "DESCRIBE ANALYZE UPDATE t SET a = 1 WHERE id = 1",
+            GateClass::Dml,
+        ),
+        ("DESCRIBE ANALYZE UPDATE t SET a = 1", GateClass::DmlUnsafe),
+        ("DESC ANALYZE DELETE FROM t WHERE id = 1", GateClass::Dml),
+        ("DESC ANALYZE DELETE FROM t", GateClass::DmlUnsafe),
     ] {
         let r = classify(sql, &ctx);
         assert_eq!(r.items.len(), 1, "{sql}: {r:?}");
@@ -719,6 +738,8 @@ fn mysql_explain_analyze_of_update_and_delete_is_the_inner_write() {
         ("EXPLAIN ANALYZE FORMAT=TREE", &ctx),
         ("EXPLAIN ANALYZE DELETE FROM t", &maria),
         ("EXPLAIN ANALYZE UPDATE t SET a = 1 WHERE id = 1", &maria),
+        ("DESCRIBE ANALYZE UPDATE t SET a = 1 WHERE id = 1", &maria),
+        ("DESC ANALYZE DELETE FROM t", &maria),
     ] {
         let r = classify(sql, ctx);
         assert_eq!(r.request_class, CoarseClass::Unknown, "{sql}: {r:?}");
@@ -730,5 +751,84 @@ fn mysql_explain_analyze_of_update_and_delete_is_the_inner_write() {
             ),
             "{sql}"
         );
+    }
+}
+
+/// ## m5-t26b fix round 1 (F2): our walk alone, with no second opinion, reads the write under
+/// MySQL's `EXPLAIN ANALYZE`, so a regression in our parser or walk is caught even while
+/// `sqlparser` (the second opinion) still names the write: the walk's own effects carry
+/// `WRITE_DATA` and the `ExplainAnalyze` reason, and the report with the second opinion silent is
+/// an `Explain { analyze: true }` of class `Dml` (the write). The `NoWhere` pattern (`DmlUnsafe`)
+/// is the second opinion's alone, as for a plain `DELETE FROM t` (own.rs module docs: SAFE-07's
+/// destructive patterns come from the second opinion's walk until Task 27 adds the own tree's):
+/// pinned as `Dml` with the second opinion silent and the full class with it, for the explained
+/// and the plain statement alike, so when Task 27 lands both silent rows move together.
+#[test]
+fn own_walk_alone_reads_the_write_under_mysql_explain_analyze() {
+    use sql_safety::own_backend_hooks::{OwnWalkStub, classify_own_stubbed, own_walk_effects};
+    let ctx = ctx_with(DialectId::MySql, None, None);
+    let silent = OwnWalkStub {
+        second_silent: true,
+        ..OwnWalkStub::default()
+    };
+    for (sql, plain, want) in [
+        (
+            "EXPLAIN ANALYZE DELETE FROM t",
+            "DELETE FROM t",
+            GateClass::DmlUnsafe,
+        ),
+        (
+            "EXPLAIN ANALYZE UPDATE t SET a = 1",
+            "UPDATE t SET a = 1",
+            GateClass::DmlUnsafe,
+        ),
+        (
+            "EXPLAIN ANALYZE DELETE FROM t WHERE id = 1",
+            "DELETE FROM t WHERE id = 1",
+            GateClass::Dml,
+        ),
+        (
+            "EXPLAIN ANALYZE WITH x AS (SELECT 1 AS a) DELETE FROM t",
+            "WITH x AS (SELECT 1 AS a) DELETE FROM t",
+            GateClass::DmlUnsafe,
+        ),
+        (
+            "DESC ANALYZE DELETE FROM t",
+            "DELETE FROM t",
+            GateClass::DmlUnsafe,
+        ),
+    ] {
+        let (effects, codes) =
+            own_walk_effects(sql, &ctx).unwrap_or_else(|| panic!("{sql}: Strict refuses it"));
+        assert!(
+            effects.contains(EffectSet::WRITE_DATA),
+            "{sql}: {effects:?}"
+        );
+        assert!(
+            codes.contains(&ReasonCode::ExplainAnalyze),
+            "{sql}: {codes:?}"
+        );
+        let r = classify_own_stubbed(sql, &ctx, &silent);
+        assert_eq!(r.items.len(), 1, "{sql}: {r:?}");
+        assert_eq!(
+            r.items[0].kind,
+            StmtKind::Explain { analyze: true },
+            "{sql}"
+        );
+        assert!(r.items[0].effects.contains(EffectSet::WRITE_DATA), "{sql}");
+        assert!(
+            r.items[0].flags.contains(RiskFlags::EXPLAIN_ANALYZE),
+            "{sql}"
+        );
+        assert!(!has(&r, ReasonCode::ParseError), "{sql}: {r:?}");
+        assert!(read_only_denies(&r), "{sql}");
+        // With the second opinion silent: the write's class, the plain statement's too.
+        let p = classify_own_stubbed(plain, &ctx, &silent);
+        assert_eq!(gate(&r), GateClass::Dml, "{sql}: {r:?}");
+        assert_eq!(gate(&p), GateClass::Dml, "{plain}: {p:?}");
+        // With it: the same class as the plain statement's.
+        let full = classify(sql, &ctx);
+        assert_eq!(gate(&full), want, "{sql}: {full:?}");
+        assert_eq!(gate(&classify(plain, &ctx)), want, "{plain}");
     }
 }

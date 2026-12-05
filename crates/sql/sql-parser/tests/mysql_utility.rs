@@ -289,6 +289,12 @@ fn explain_analyze_of_update_and_delete() {
             "EXPLAIN ANALYZE WITH x AS (SELECT 1 AS a) DELETE FROM t WHERE a IN (SELECT a FROM x)",
             K::DELETE_STMT,
         ),
+        // ## m5-t26b fix round 1 (F3): `DESCRIBE` and `DESC` are `EXPLAIN` (one rule).
+        (
+            "DESCRIBE ANALYZE UPDATE t SET a = 1 WHERE id = 1",
+            K::UPDATE_STMT,
+        ),
+        ("DESC ANALYZE DELETE FROM t", K::DELETE_STMT),
     ] {
         accepts_in(text, mysql(), S::Explain);
         accepts_in(text, my_at(8, 0, 46), S::Explain);
