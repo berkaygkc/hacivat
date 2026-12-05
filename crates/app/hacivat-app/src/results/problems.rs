@@ -77,7 +77,9 @@ pub const TOGGLE_RESOLVE_MODE: &str = "console.toggle_resolve_mode";
 /// The M5 console commands that are still stubs (registered disabled). A task that fills one
 /// removes it here (and lowers the count in `tests/seams_m5.rs`, a named exception).
 /// ## m5-t39: Show problems is filled.
-pub const STUB_COMMANDS: [&str; 1] = [TOGGLE_RESOLVE_MODE];
+// ## m5-t41: `console.toggle_resolve_mode` is filled (`console::status`).
+// ## m5-t39x-fr1: both merged, none left.
+pub const STUB_COMMANDS: [&str; 0] = [];
 
 // ## m5-t39-fr1 (M3)
 /// Selects the next problem and moves the editor's caret there (F8; DataGrip F2).

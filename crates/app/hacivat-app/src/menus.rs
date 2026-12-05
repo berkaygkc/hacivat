@@ -112,6 +112,9 @@ fn layout() -> [(&'static str, Vec<MenuEntry>); 6] {
                 S,
                 A("workspace.toggle_explorer"),
                 A("explorer.focus_filter"),
+                // ## m5-t41 (ADR 0007 `## m5-t12b` carry): View > Soft wrap, with a check.
+                S,
+                A("editor.toggle_soft_wrap"),
                 S,
                 A("workspace.toggle_theme"),
                 A("workspace.next_language"),
@@ -197,6 +200,13 @@ struct MenuTitle(MenuTitleFn);
 
 impl hacivat_ui_core::gpui_surface::Global for MenuTitle {}
 
+// ## m5-t41
+/// Whether the menu item of `id` carries a check now: View > Soft wrap while the followed
+/// console's editor wraps. The macOS menus are rebuilt when it changes (the editor segment asks).
+fn checked(id: &str, cx: &App) -> bool {
+    id == "editor.toggle_soft_wrap" && crate::console::status::followed_soft_wrap(cx)
+}
+
 /// Installs the menu title hook (replacing an earlier one).
 pub fn set_menu_title(cx: &mut App, hook: MenuTitleFn) {
     cx.set_global(MenuTitle(hook));
@@ -234,7 +244,8 @@ pub fn build_menus(model: &[MenuGroup], cx: &App) -> Vec<Menu> {
                             name: tr_id(cx, title_id),
                             action,
                             os_action: None,
-                            checked: false,
+                            // ## m5-t41
+                            checked: checked(id, cx),
                             disabled: !enabled || held,
                         })
                     }
@@ -263,6 +274,10 @@ pub fn popup_items(model: &[MenuGroup], cx: &App) -> Vec<MenuItemSpec> {
                         continue;
                     };
                     let mut item = MenuItemSpec::new(text_fn_id(title_id), id).disabled(!enabled);
+                    // ## m5-t41
+                    if checked(id, cx) {
+                        item = item.checked(true);
+                    }
                     if shortcut_label(cx, id).is_some() && !shadowed.contains(&id) {
                         let keys: TextFn = Rc::new(move |cx: &App| {
                             shortcut_label(cx, id).unwrap_or_default().into()

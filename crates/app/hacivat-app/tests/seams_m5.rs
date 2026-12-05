@@ -353,8 +353,11 @@ fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext)
     // (`tests/problems.rs`).
     // ## m5-t40-format (named exception): Task 40 filled the three format rows
     // (`hacivat-ui-editor/tests/format_commands.rs`, `tests/format_m5.rs`).
-    // ## m5-t39x: both merged, eleven filled.
-    const FILLED: [&str; 11] = [
+    // ## m5-t41 (named exception): Task 41 filled `console.toggle_resolve_mode`
+    // (`tests/status_lang.rs`).
+    // ## m5-t39x-fr1: all three merged, twelve filled, no stub left.
+    const FILLED: [&str; 12] = [
+        "console.toggle_resolve_mode",
         "editor.replace",
         "editor.replace_all",
         "editor.next_problem",
@@ -367,7 +370,7 @@ fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext)
         "editor.reformat_file",
         "editor.keyword_case",
     ];
-    assert_eq!(stubs.len(), 1);
+    assert!(stubs.is_empty(), "{stubs:?}");
     for r in M5_ROWS {
         let filled = r.id.starts_with("editor.complete") || FILLED.contains(&r.id);
         assert_eq!(stubs.contains(&r.id), !filled, "{} is a stub", r.id);
@@ -752,11 +755,13 @@ fn new_slots_render_nothing_so_m3_shots_hold(cx: &mut TestAppContext) {
     assert!(service.diagnostics(DocId(9), 0, 0..8).is_empty());
     assert_eq!(service.status(DocId(9)), LanguageStatus::default());
     assert_eq!(service.origin(DocId(9)), None);
-    service.set_origin(DocId(9), DocOrigin::Console);
+    vcx.cx
+        .update(|cx| service.set_origin(DocId(9), DocOrigin::Console, cx));
     assert_eq!(service.origin(DocId(9)), Some(DocOrigin::Console));
     service.close(DocId(9));
     assert_eq!(service.origin(DocId(9)), None);
-    service.set_origin(DocId(9), DocOrigin::Console);
+    vcx.cx
+        .update(|cx| service.set_origin(DocId(9), DocOrigin::Console, cx));
     assert_eq!(service.origin(DocId(9)), None, "ignored once closed");
     // The usage seam (T1a N6): until Task 36 nothing is recorded or ranked.
     use hacivat_sql_editor::{NoUsage, UsageEntry, UsageSink};

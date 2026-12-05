@@ -470,12 +470,16 @@ pub fn install(cx: &mut App) {
     cx.observe_global::<FocusedEditor>(|cx| {
         note_focus(cx);
         cx.refresh_windows();
+        // ## m5-t41-fr1: View > Soft wrap's check follows the followed console.
+        cx.defer(crate::menus::rebuild);
     })
     .detach();
     // ## fix round 1 (C1): a tab switch moves no focus; the active tab is what the user sees.
     cx.observe_global::<ActiveTab>(|cx| {
         note_active(cx);
         cx.refresh_windows();
+        // ## m5-t41-fr1: View > Soft wrap's check follows the followed console.
+        cx.defer(crate::menus::rebuild);
     })
     .detach();
     cx.observe_global::<Consoles>(watch_sessions).detach();
@@ -681,12 +685,31 @@ fn give_editor(part: crate::console::status::SegmentPart) -> Give {
     use crate::console::status::SegmentPart;
     match part {
         SegmentPart::Reduced => Yield::Never,
+        // ## m5-t41 (design/m5-language surface 5): the catalog never gives way; Wrap gives way
+        // right after the engine version; the mode (## m5-t41-fr1: 45, tied with the carets,
+        // which come later in the row and so leave first) after the selected count and the
+        // carets, before "Mixed line endings" (44) and the path (deviation: the design keeps it
+        // always; the M2b ruling keeps the connection's path at the minimum window,
+        // `the_capsule_degrades_to_fit_the_minimum_window`, and the line endings button is an
+        // action the mode's cell must not push off, shots `eol-mixed-*-XA-960x600`).
+        // ## m5-t41-merge: only a failed catalog stays; a loading one gives way first (below).
+        SegmentPart::Catalog => Yield::Never,
+        SegmentPart::Wrap => Yield::Whole(55),
+        SegmentPart::Mode => Yield::Whole(45),
         SegmentPart::Selected => Yield::Whole(46),
         SegmentPart::Carets => Yield::Whole(45),
         SegmentPart::LineEndings => Yield::Whole(44),
         SegmentPart::LnCol => Yield::Whole(25),
     }
 }
+// ## m5-t41-merge (ADR 0007 `## m5-t41-merge`; deviation from design/m5-language surface 5)
+/// "Loading catalog…" gives way after the engine version and Wrap, before the editor's selected
+/// count, carets, mode and "Mixed line endings": a catalog stays unloaded while the explorer has
+/// not expanded its profile (`explorer::live`, D-1: introspection starts at the root's first
+/// expansion), so the loading cell can last a whole session and must not push those off. A
+/// failed catalog never gives way (`give_editor`).
+const GIVE_CATALOG_LOADING: Give = Yield::Whole(52);
+
 /// Rows · timing gives way after the path.
 const GIVE_ROWS: Give = Yield::Whole(20);
 /// The message ellipsizes, down to a floor, only once every cell that can give way left
@@ -823,8 +846,16 @@ fn console_segments(
     // ## m3c-t41-chrome: the right-aligned group: the editor segment's parts, then the
     // version; the cell before them takes the room left over.
     let right = cells.len();
+    // ## m5-t41-merge: a loading catalog gives way; a failed one stays.
+    let catalog_loading = crate::console::view::segment_of(console, cx).is_some_and(|s| {
+        s.read(cx).lang().catalog == Some(hacivat_sql_editor::CatalogSegment::Loading)
+    });
     for (part, cell) in crate::console::editor_segment_cells(console, cx) {
-        cells.push((give_editor(part), cell.into_any_element()));
+        let give = match part {
+            crate::console::status::SegmentPart::Catalog if catalog_loading => GIVE_CATALOG_LOADING,
+            _ => give_editor(part),
+        };
+        cells.push((give, cell.into_any_element()));
     }
     if let Some((part, segment)) = version {
         // ## m3c-t41-chrome: its selector, for the order test.

@@ -36,6 +36,14 @@
 //!   every text column compares by code point and its header tooltip says the collation is not
 //!   known (`hv-grid-sort-tip-unknown`). A catalog lookup through the column's origin fills
 //!   [`collation_of`] later (ruling request in the Task 36 report).
+//! - **## m5-t41: the catalog's collation** (T36 R1 carry, P-7, M4-3). A text column whose
+//!   result names its origin (`ColumnMeta::origin`: PostgreSQL's table OID and attribute
+//!   number, MySQL/MariaDB's and SQLite's schema, table and column) compares by the collation
+//!   the console's catalog declares for that column ([`catalog_collation`]: PostgreSQL
+//!   `tr-x-icu`, MySQL `utf8mb4_tr_0900_ai_ci`), and its tooltip names it. Without a catalog,
+//!   an origin, a loaded table, a declared collation, or with an OID two databases share, the
+//!   M3 fallback stands: code point and "collation unknown". A column whose collation is the
+//!   database's default declares none, so it keeps the fallback too.
 //! - **The note row** under the result toolbar (NOTES surface 18, M3c-20; [`note_kind`]):
 //!   "Sorting N rows…" with Cancel once a sort has run 200 ms; on a partial result "Sorted
 //!   locally: …" with Clear sort; rows that arrived after the sort wait in the unsorted tail
@@ -65,6 +73,12 @@ use hacivat_ui_grid::{GRID_CONTEXT, GridView};
 use hacivat_values::valfmt::compare::{CollationUse, Comparator, comparator_for};
 use hacivat_values::valfmt::{BinaryDisplay, ColumnFacts};
 use hacivat_values::{ColumnMeta, LogicalType, ValueRef};
+// ## m5-t41
+use hacivat_meta::props::Props;
+use hacivat_meta::{CatalogSnapshot, NsKey, ObjectKind, ServerId};
+use hacivat_values::OriginHint;
+
+use crate::console::ConsoleId;
 
 use hacivat_ui::toast::{Toast, ToastKind, ToastQueue};
 
@@ -110,11 +124,145 @@ pub fn collation_of(meta: &ColumnMeta) -> Option<Arc<str>> {
 /// The keys of `spec` over `snapshot`'s columns on `engine`, each with its column's collation
 /// ([`collation_of`]). A key past the schema is left out.
 pub fn job_keys(snapshot: &StoreSnapshot, spec: &SortSpec, engine: DbmsKind) -> Vec<JobKey> {
+    job_keys_in(snapshot, spec, engine, None, None)
+}
+
+// ## m5-t41
+/// [`job_keys`] with the collations `catalog` declares for the columns' origins
+/// ([`catalog_collation`]) where the result names none.
+///
+/// ## m5-t41-fr1: only the sorted columns are looked up; `database` is the console session's
+/// current database (PostgreSQL's OIDs are per database, [`catalog_collation`]).
+pub fn job_keys_in(
+    snapshot: &StoreSnapshot,
+    spec: &SortSpec,
+    engine: DbmsKind,
+    catalog: Option<&CatalogSnapshot>,
+    database: Option<&str>,
+) -> Vec<JobKey> {
     let columns = &snapshot.schema().columns;
-    let collations: Vec<Option<Arc<str>>> = columns.iter().map(collation_of).collect();
+    let sorted = |i: usize| spec.keys.iter().any(|k| k.col.0 as usize == i);
+    let collations: Vec<Option<Arc<str>>> = columns
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            if !sorted(i) {
+                return None;
+            }
+            collation_of(c).or_else(|| catalog.and_then(|cat| catalog_collation(c, cat, database)))
+        })
+        .collect();
     let refs: Vec<Option<&str>> = collations.iter().map(|c| c.as_deref()).collect();
     job_keys_with(snapshot, spec, engine, &refs)
 }
+
+// ## m5-t41 (T36 R1 carry, P-7, M4-3)
+/// The collation `catalog` declares for the column `meta`'s origin names (module docs);
+/// `None` when the result names no origin, the table is not loaded, the column declares no
+/// collation, or the origin is ambiguous.
+///
+/// ## m5-t41-fr1 (I3): a PostgreSQL OID is looked up only in `database` (the console
+/// session's current database: OIDs are per database), and found there once; with no known
+/// database there is no answer.
+pub fn catalog_collation(
+    meta: &ColumnMeta,
+    catalog: &CatalogSnapshot,
+    database: Option<&str>,
+) -> Option<Arc<str>> {
+    match meta.origin.as_ref()? {
+        OriginHint::Pg { table_oid, attnum } => {
+            let attnum = u32::try_from(*attnum).ok().filter(|n| *n > 0)?;
+            if *table_oid == 0 {
+                return None;
+            }
+            // PostgreSQL OIDs are per database: the session's database only, found once.
+            let database = database?;
+            let mut found: Option<Option<Arc<str>>> = None;
+            for ns in catalog
+                .namespaces
+                .values()
+                .filter(|ns| ns.key().path.first().is_some_and(|d| &**d == database))
+            {
+                for kind in RELATION_KINDS {
+                    let Some(rel) = ns.find_by_server_id(kind, ServerId::Oid(*table_oid)) else {
+                        continue;
+                    };
+                    if found.is_some() {
+                        return None;
+                    }
+                    let column = ns
+                        .children_of_kind(rel, ObjectKind::Column)
+                        .find_map(|(_, o)| match o.props() {
+                            Props::Column(c) if c.ordinal == attnum => Some(c.collation().cloned()),
+                            _ => None,
+                        });
+                    found = Some(column.flatten());
+                }
+            }
+            found.flatten()
+        }
+        OriginHint::MySql {
+            schema,
+            table,
+            column,
+        }
+        | OriginHint::Sqlite {
+            database: schema,
+            table,
+            column,
+        } => {
+            if schema.is_empty() || table.is_empty() || column.is_empty() {
+                return None;
+            }
+            let ns = catalog.namespaces.get(&NsKey::schema([schema.clone()]))?;
+            let mut rels = RELATION_KINDS
+                .iter()
+                .flat_map(|kind| ns.lookup_kind(*kind, table))
+                .filter(|&i| {
+                    ns.obj(i)
+                        .is_some_and(|o| o.name().as_ref() == table.as_ref())
+                });
+            let rel = rels.next()?;
+            if rels.next().is_some() {
+                return None;
+            }
+            let col = ns.child_by_name(rel, ObjectKind::Column, column)?;
+            match ns.obj(col)?.props() {
+                Props::Column(c) => c.collation().cloned(),
+                _ => None,
+            }
+        }
+    }
+}
+
+// ## m5-t41-fr1 (I3)
+/// The database console `console`'s session is on: what the session read of its context, else
+/// the profile's database (a PostgreSQL session never changes database); `None` when neither
+/// is known.
+fn console_database(console: ConsoleId, cx: &App) -> Option<String> {
+    let state = crate::console::Consoles::get(cx, console)?;
+    let from_session = state.session.as_ref().and_then(|s| {
+        let snapshot = s.state();
+        let db = snapshot.borrow().schema.as_ref()?.database.clone();
+        db.filter(|d| !d.is_empty())
+    });
+    from_session.or_else(|| {
+        let profile = cx
+            .try_global::<crate::connections::ConnectionsModel>()?
+            .get(state.profile?)?;
+        profile.database.clone().filter(|d| !d.is_empty())
+    })
+}
+
+/// The kinds whose columns a result's origin can name.
+const RELATION_KINDS: [ObjectKind; 6] = [
+    ObjectKind::Table,
+    ObjectKind::View,
+    ObjectKind::MaterializedView,
+    ObjectKind::ForeignTable,
+    ObjectKind::VirtualTable,
+    ObjectKind::Partition,
+];
 
 /// [`job_keys`] with each schema column's collation given (`collations[i]` for column `i`).
 pub fn job_keys_with(
@@ -221,6 +369,9 @@ struct LocalSort {
     /// The sort the grid shows, and how many rows it sorted (the rest are the tail).
     shown: Option<(SortSpec, u64)>,
     running: Option<Running>,
+    // ## m5-t41
+    /// The console of the grid (its catalog's collations; Re-sort asks with it again).
+    console: Option<ConsoleId>,
 }
 
 /// A sort job in flight.
@@ -296,6 +447,8 @@ pub fn on_requested(
     adapter: &Rc<GridAdapter>,
     spec: SortSpec,
     on_change: OnChange,
+    // ## m5-t41: the console whose catalog names the columns' collations.
+    console: Option<ConsoleId>,
     cx: &mut App,
 ) {
     if spec.is_empty() {
@@ -314,7 +467,19 @@ pub fn on_requested(
     let snapshot = adapter.snapshot();
     let rows = snapshot.row_count();
     let engine = adapter.display().engine();
-    let keys = job_keys(&snapshot, &spec, engine);
+    // ## m5-t41: the collations the console's catalog declares.
+    let catalog = console
+        .and_then(|c| crate::console::Consoles::get(cx, c)?.profile)
+        .and_then(|p| crate::explorer::adapter::catalog_of(p, cx));
+    // ## m5-t41-fr1 (I3)
+    let database = console.and_then(|c| console_database(c, cx));
+    let keys = job_keys_in(
+        &snapshot,
+        &spec,
+        engine,
+        catalog.as_deref(),
+        database.as_deref(),
+    );
     let tips = tips_of(&snapshot, &spec, &keys);
     let request = {
         let sorts = cx.default_global::<Sorts>();
@@ -326,6 +491,8 @@ pub fn on_requested(
             request: 0,
             shown: None,
             running: None,
+            // ## m5-t41
+            console,
         });
         if state.generation != generation || state.adapter.upgrade().is_none() {
             // A re-run (or a retargeted tile): what was shown belongs to other rows.
@@ -334,6 +501,8 @@ pub fn on_requested(
             state.shown = None;
         }
         state.on_change = on_change;
+        // ## m5-t41
+        state.console = console;
         // A newer sort: the older job's drop raises its flag.
         state.running = None;
         state.request += 1;
@@ -572,7 +741,9 @@ pub fn resort(grid: &Entity<GridView>, cx: &mut App) {
         return;
     };
     let on_change = state.on_change.clone();
-    on_requested(grid, &adapter, spec, on_change, cx);
+    // ## m5-t41
+    let console = state.console;
+    on_requested(grid, &adapter, spec, on_change, console, cx);
 }
 
 // ---- the header tooltips ------------------------------------------------------------------

@@ -260,7 +260,7 @@ fn console_defaults_to_playground_file_to_script(cx: &mut TestAppContext) {
             s.set_connection(doc, Some(binding), cx);
         });
         if let Some(o) = origin {
-            d.svc.set_origin(doc, o);
+            cx.update(|cx| d.svc.set_origin(doc, o, cx));
             cx.update(|cx| d.svc.refresh(doc, cx));
         }
         d
@@ -386,4 +386,37 @@ fn m3_preview_truth_and_d011_unchanged(cx: &mut TestAppContext) {
         let fresh = preview_of(&snap, &caret(at), ExecAction::Execute1, true, None);
         assert_eq!(ours, Some(fresh), "caret {at}");
     }
+}
+
+// ## m5-t41-fr2
+/// An origin changed in place (a console saved into a library) moves the mode `status()`
+/// answers, and the status listener is told (deferred), so the status bar's label follows; the
+/// same origin again tells nothing.
+#[gpui::test]
+fn an_origin_change_tells_the_status_listener(cx: &mut TestAppContext) {
+    let host = private_host();
+    let svc = SqlLanguageService::with_host(host);
+    let doc = DocId(11);
+    let s = svc.clone();
+    let d = LDoc::open_on(cx, svc, doc, "SELECT 1", pg(), move |cx| {
+        s.set_origin(doc, DocOrigin::Console, cx)
+    });
+    assert_eq!(d.svc.status(doc).mode, Some("hv-status-resolve-playground"));
+    let told = Rc::new(std::cell::Cell::new(0u32));
+    let t = told.clone();
+    d.svc.on_status(doc, Rc::new(move |_| t.set(t.get() + 1)));
+    let file = DocOrigin::LibraryFile {
+        library: hacivat_scripts::LibraryId::new(),
+        rel: hacivat_scripts::RelPath::parse("q/a.sql").expect("a path"),
+    };
+    cx.update(|cx| {
+        d.svc.set_origin(doc, file.clone(), cx);
+        assert_eq!(told.get(), 0, "told later, never inside the call");
+    });
+    cx.run_until_parked();
+    assert_eq!(told.get(), 1);
+    assert_eq!(d.svc.status(doc).mode, Some("hv-status-resolve-script"));
+    cx.update(|cx| d.svc.set_origin(doc, file, cx));
+    cx.run_until_parked();
+    assert_eq!(told.get(), 1, "an unchanged origin tells nothing");
 }
