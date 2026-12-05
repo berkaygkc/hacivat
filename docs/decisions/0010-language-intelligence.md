@@ -10067,9 +10067,20 @@ ruled as R-M5-100, and the minors F2, F3, F5, F6.)
   gate gives the same D-062 wrap (asked on production; asked off production without a `WHERE`
   under R-M5-100), never a `DESCRIBE t` read. On MariaDB both stay the parse-error denial (no
   `ANALYZE` after `EXPLAIN|DESCRIBE|DESC` there). Evidence class Inferred (manual), like the
-  multi-table forms: no server row yet; the `docker-full` carry covers them.
+  multi-table forms: not yet confirmed by any server. The docker oracle corpus holds no row for
+  the multi-table forms, `WITH … DELETE` or `DESCRIBE|DESC ANALYZE` (it covers only the
+  single-table `EXPLAIN ANALYZE UPDATE|DELETE` of `inferred_t16.sql` and the two `DELETE`
+  probes), so `docker-full` does not check them.
 - **F5:** the `ANALYZABLE` doc comment says the servers answered for the single-table forms only;
-  the multi-table, `WITH` and `DESCRIBE|DESC ANALYZE` forms are read from the manual.
+  the multi-table, `WITH` and `DESCRIBE|DESC ANALYZE` forms are read from the manual and not yet
+  confirmed by any server.
 - **F6:** `inferred_t16.sql`'s stale `EXPLAIN ANALYZE` header (it said MariaDB's `ANALYZE stmt` is
   not read and did not name the UPDATE/DELETE entries) now names what the section holds; a
   comment change only (no entry text changed, so no golden id or listing row moves).
+- **Carries (fr1 confirmation review):**
+  - **T45:** add the multi-table `EXPLAIN ANALYZE UPDATE|DELETE` forms, `EXPLAIN ANALYZE WITH …
+    DELETE` and `DESCRIBE|DESC ANALYZE UPDATE|DELETE` texts to the docker oracle corpus, so
+    `docker-full` confirms (or refutes) them on MySQL 8.0/8.4 and MariaDB.
+  - **T27:** `same_kind` (`sql-safety/src/backend/own.rs`) treats every `Explain { .. }` pair as
+    the same kind; a difference in `Explain { analyze }` between our reading and the second
+    opinion should be a `ParserDisagreement`, so it fails closed.
