@@ -686,7 +686,10 @@ jobs:
     if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (inputs.scope == '' || inputs.scope == 'full')
     runs-on: ${{ matrix.os }}
     # ## m3b-ci (controller): the M3b shot set (3,244 states) outgrew 60 min on hosted runners.
-    timeout-minutes: 180
+    # ## m5-ci-12: the M5 set outgrew 180 min in macOS's single process (cancelled at 3 h 2 m,
+    # CI 47463431705). macOS stays one process so shot-diff sees every M1 baseline state; its
+    # cap rises within the 6 h hosted limit. Linux keeps its two 180-minute shards.
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 330 || 180 }}
     # ## m3c-t45 (controller): Linux renders ~2.5 s per shot on hosted runners, so the M3c set
     # (4,860 states) needs ~3.4 h in one process, past the 180 min bound: Linux runs it in two
     # shards (`--shard k/n`, every other state), each its own process with its own thread
