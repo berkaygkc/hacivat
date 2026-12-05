@@ -222,6 +222,11 @@ struct Lang {
     viewport_touched: bool,
     /// The parked viewport watch's wake (it parks after 2 s without `statements()`).
     viewport_wake: Option<futures::channel::oneshot::Sender<()>>,
+    // ## m5-t41-fr1 (I2)
+    /// Told (deferred, never inside a call) when what `status()` answers may have changed: a
+    /// configuration change (mode, origin defaults, tier, binding), the catalog loading,
+    /// publishing or failing, a diagnostics pass finding the file large or not.
+    on_status: Option<InvalidateFn>,
     // ## m5-t40-lint-config
     /// The lint configuration the document's file is analysed with (settings, the project
     /// file, the session's facts; `set_lint_config`). `None`: `sql_lint`'s defaults.
@@ -845,7 +850,10 @@ impl SqlLanguageService {
     /// and not opened again is dropped, so one made before re-opening a closed id is lost; tell
     /// the origin again after `open`, and again whenever it changes (a renamed or moved file, a
     /// library re-rooted; Task 36's carry, ADR 0007 `## m5-t01b`).
-    pub fn set_origin(&self, doc: DocId, origin: crate::DocOrigin) {
+    ///
+    /// ## m5-t41-fr2: `cx` (named exception): a changed origin may change the mode `status()`
+    /// answers (a console saved into a library), so the status listener is told.
+    pub fn set_origin(&self, doc: DocId, origin: crate::DocOrigin, cx: &mut App) {
         if self.closed.borrow().contains(&doc) {
             return;
         }
@@ -855,6 +863,8 @@ impl SqlLanguageService {
         let sh = self.docs.borrow().get(&doc).map(|e| e.shared.clone());
         if changed && let Some(sh) = sh {
             self.send_config(doc, &sh);
+            // ## m5-t41-fr2
+            status_changed(&sh, cx);
         }
     }
 
@@ -1230,6 +1240,18 @@ impl SqlLanguageService {
     fn reconfigure(&self, doc: DocId, sh: &Rc<DocShared>, cx: &mut App) {
         self.send_config(doc, sh);
         self.diagnose(doc, sh, true, cx);
+        // ## m5-t41-fr1 (I2): the mode, the tier or the binding may show differently.
+        status_changed(sh, cx);
+    }
+
+    // ## m5-t41-fr1 (I2)
+    /// Calls `listener` (deferred, never inside a call) whenever what [`LanguageService::status`]
+    /// answers for `doc` may have changed (the status bar's language parts follow it). One
+    /// listener per document; a later call replaces it.
+    pub fn on_status(&self, doc: DocId, listener: InvalidateFn) {
+        if let Some(sh) = self.shared_of(doc) {
+            sh.lang.borrow_mut().on_status = Some(listener);
+        }
     }
 
     /// Binds `doc` to a connection (`None`: no connection, every catalog name `Unknown`): its
@@ -1276,12 +1298,21 @@ impl SqlLanguageService {
             // ## m5-t36-fr2 (6): only a generation newer than the one the newest request was
             // sent at asks again (binding writes the first one; the bind's own request reads it).
             let watch = cx.spawn(async move |cx| {
+                // ## m5-t41-fr1 (I2): the freshness `status()` answers, as last told.
+                let mut told = freshness_key(&watched, live);
                 loop {
                     ex.timer(crate::host::BRIDGE_POLL).await;
                     let now = watched.generation.load(Ordering::Relaxed);
                     let Some(sh) = weak.upgrade() else {
                         return;
                     };
+                    // ## m5-t41-fr1 (I2): loading, read or failed changed: the status bar
+                    // follows without waiting for an editor event.
+                    let key = freshness_key(&watched, live);
+                    if key != told {
+                        told = key;
+                        cx.update(|cx| status_changed(&sh, cx));
+                    }
                     // ## m5-t38-fr1 (M3): a closed subscription ends the watch and tells the
                     // app (deferred: the listener binds again, which replaces this task).
                     if watched.closed.load(Ordering::Relaxed) {
@@ -2187,7 +2218,12 @@ fn request_diagnostics(
         };
         match outcome {
             Some(o @ (Outcome::Ready { .. } | Outcome::Empty)) => {
+                // ## m5-t41-fr1 (I2): "Reduced analysis" follows the pass's finding.
+                let was_large = sh.lang.borrow().large;
                 let listener = sh.land_diagnostics(stage, version, o);
+                if sh.lang.borrow().large != was_large {
+                    cx.update(|cx| status_changed(&sh, cx));
+                }
                 // ## m5-t36-fr2 (7): the viewport-only tier asks again when the viewport moves.
                 let large = sh.lang.borrow().large;
                 let watching = sh.lang.borrow().viewport_watch.is_some();
@@ -3215,6 +3251,26 @@ impl LanguageService for SqlLanguageService {
             reduction,
             catalog,
         }
+    }
+}
+
+// ## m5-t41-fr1 (I2)
+/// Tells `sh`'s status listener, deferred (it reads the service and the editor).
+fn status_changed(sh: &DocShared, cx: &mut App) {
+    if let Some(listener) = sh.lang.borrow().on_status.clone() {
+        cx.defer(move |cx| listener(cx));
+    }
+}
+
+/// What `status()` answers of a bound catalog's freshness, as a key: failed, loading, read.
+fn freshness_key(state: &ConnState, live: bool) -> u8 {
+    if state.closed.load(Ordering::Relaxed) {
+        0
+    } else if state.age_secs().is_none() || (live && state.generation.load(Ordering::Relaxed) == 0)
+    {
+        1
+    } else {
+        2
     }
 }
 

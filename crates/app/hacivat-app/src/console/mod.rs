@@ -57,6 +57,8 @@ pub fn install(cx: &mut App) {
     // ## m3b-t22-tx-ui (named exception): the transaction mirror and the idle reminders.
     tx_badge::install(cx);
     idle_toast::install(cx);
+    // ## m5-t41: `console.toggle_resolve_mode`, before Task 1b's stub registers.
+    status::register_lang_commands(cx);
     // ## m5-t40-lint-config (named line)
     lint_wiring::install(cx);
 }

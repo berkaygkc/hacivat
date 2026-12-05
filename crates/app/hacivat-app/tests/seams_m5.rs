@@ -349,9 +349,11 @@ fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext)
     // card's (`hacivat-ui-editor/tests/{diagnostics_view,hover_card}.rs`).
     // ## m5-t12b (named exception): Task 12b filled `editor.toggle_soft_wrap`
     // (`hacivat-ui-editor/tests/wrap.rs`).
+    // ## m5-t41 (named exception): Task 41 filled `console.toggle_resolve_mode`.
     // ## m5-t40-format (named exception): Task 40 filled the three format rows
     // (`hacivat-ui-editor/tests/format_commands.rs`, `tests/format_m5.rs`).
-    const FILLED: [&str; 10] = [
+    const FILLED: [&str; 11] = [
+        "console.toggle_resolve_mode",
         "editor.replace",
         "editor.replace_all",
         "editor.next_problem",
@@ -363,7 +365,10 @@ fn m5_stub_commands_are_disabled_and_out_of_the_palette(cx: &mut TestAppContext)
         "editor.reformat_file",
         "editor.keyword_case",
     ];
-    assert_eq!(stubs.len(), 2);
+    // ## m5-t41 (named exception): `console.toggle_resolve_mode` is filled
+    // (`tests/status_lang.rs`).
+    // ## m5-t40-format: the three format rows are filled.
+    assert_eq!(stubs.len(), 1);
     for r in M5_ROWS {
         let filled = r.id.starts_with("editor.complete") || FILLED.contains(&r.id);
         assert_eq!(stubs.contains(&r.id), !filled, "{} is a stub", r.id);
@@ -748,11 +753,13 @@ fn new_slots_render_nothing_so_m3_shots_hold(cx: &mut TestAppContext) {
     assert!(service.diagnostics(DocId(9), 0, 0..8).is_empty());
     assert_eq!(service.status(DocId(9)), LanguageStatus::default());
     assert_eq!(service.origin(DocId(9)), None);
-    service.set_origin(DocId(9), DocOrigin::Console);
+    vcx.cx
+        .update(|cx| service.set_origin(DocId(9), DocOrigin::Console, cx));
     assert_eq!(service.origin(DocId(9)), Some(DocOrigin::Console));
     service.close(DocId(9));
     assert_eq!(service.origin(DocId(9)), None);
-    service.set_origin(DocId(9), DocOrigin::Console);
+    vcx.cx
+        .update(|cx| service.set_origin(DocId(9), DocOrigin::Console, cx));
     assert_eq!(service.origin(DocId(9)), None, "ignored once closed");
     // The usage seam (T1a N6): until Task 36 nothing is recorded or ranked.
     use hacivat_sql_editor::{NoUsage, UsageEntry, UsageSink};

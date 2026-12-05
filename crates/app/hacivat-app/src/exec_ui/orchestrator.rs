@@ -925,6 +925,9 @@ fn submit(
     // ## m4-t27-refresh-ui (named lines)
     reports: Vec<Option<Vec<hacivat_exec::StmtReport>>>,
     terms: RunTerms,
+    // ## m5-t41 (named exception): each unit's title from its source table
+    // (`results::titles`), by the units' order.
+    titles: Vec<Option<Arc<str>>>,
     cx: &mut App,
 ) {
     let run_as_one = terms.run_as_one;
@@ -1086,6 +1089,38 @@ fn submit(
         );
     }
     tabs.retain(|id, _| live.contains(id));
+    // ## m5-t41: the units' source titles, kept as their prepared units are.
+    let source_titles = cx
+        .default_global::<RunPrep>()
+        .titles
+        .entry(console)
+        .or_default();
+    for (i, title) in titles.into_iter().enumerate() {
+        if let Some(title) = title {
+            source_titles.insert(
+                UnitId {
+                    run: ticket.run,
+                    ordinal: u32::try_from(i).unwrap_or(u32::MAX),
+                },
+                title,
+            );
+        }
+    }
+    source_titles.retain(|id, _| live.contains(id));
+}
+
+// ## m5-t41-fr1 (I4)
+/// How long Run waits, after the classification, for the units' source titles
+/// (`results::titles`) before it sends without them.
+pub const TITLE_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+// ## m5-t41
+/// The title console `console`'s result tab of unit `unit` takes from its source table
+/// (`results::titles`), while the tab keeps its unit; `None`: none.
+pub fn source_title(console: ConsoleId, unit: UnitId, cx: &App) -> Option<Arc<str>> {
+    cx.try_global::<RunPrep>()
+        .and_then(|p| p.titles.get(&console))
+        .and_then(|m| m.get(&unit).cloned())
 }
 
 /// The prepared unit (final text, binds, masked text) behind console `console`'s result tab of
@@ -1292,6 +1327,10 @@ struct RunPrep {
     next_refusal: u64,
     /// The prepared unit behind each result tab, per console ([`prepared_unit`]).
     prepared: HashMap<ConsoleId, HashMap<UnitId, PreparedUnit>>,
+    // ## m5-t41 (named exception)
+    /// Each result tab's title from its source table, per console ([`source_title`]); kept
+    /// as long as the prepared unit.
+    titles: HashMap<ConsoleId, HashMap<UnitId, Arc<str>>>,
     // ## m3c-t38 (named exception)
     /// Each console's last run's value limit (bytes kept per cell).
     cell_caps: HashMap<ConsoleId, u32>,
@@ -2002,8 +2041,21 @@ fn pipeline(job: Job, cx: &mut App) -> hacivat_ui_core::gpui_surface::Task<()> {
         });
     let ctx = classify_ctx_in(&job.profile, &sctx, expect);
     let texts: Vec<Arc<str>> = prepared.iter().map(|p| p.final_text.clone()).collect();
+    // ## m5-t41 (named lines): each unit's title from its source table, read on the app's
+    // parse pool beside the classification (`results::titles`).
+    let titles = crate::results::titles::source_titles(texts.clone(), ctx.dialect);
     let pool = cx.update(classifier);
     let reports: Vec<hacivat_exec::SafetyReport> = match pool.classify_units(texts, ctx).await { Ok(r) => r, Err(never) => match never {} };
+    // ## m5-t41-fr1 (I4): the titles get at most `TITLE_WAIT` once the classification is in;
+    // a later answer is dropped and the tabs keep `Result N` (Run is never held by a title).
+    let titles = {
+        let timer = cx.background_executor().timer(TITLE_WAIT);
+        futures::pin_mut!(titles);
+        match futures::future::select(titles, timer).await {
+            futures::future::Either::Left((titles, _)) => titles,
+            futures::future::Either::Right(_) => vec![None; prepared.len()],
+        }
+    };
 
     // 3. The gate, with the connection as it is now.
     let (conn, suppressed) = cx.update(|cx: &mut App| {
@@ -2329,6 +2381,8 @@ fn pipeline(job: Job, cx: &mut App) -> hacivat_ui_core::gpui_surface::Task<()> {
                 // ## m3c-t38
                 cell_cap: job.cell_cap,
             },
+            // ## m5-t41
+            titles,
             cx,
         );
     });

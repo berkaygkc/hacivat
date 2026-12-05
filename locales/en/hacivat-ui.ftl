@@ -6136,6 +6136,39 @@ hv-settings-lint-sqlite = Missing GROUP BY on SQLite
 # The note under it.
 hv-settings-lint-sqlite-note = SQLite runs a query that names a column outside GROUP BY next to an aggregate and takes the value from any row of the group; the other databases refuse it. Off: the rule says nothing on SQLite.
 
+## m5-t41-status
+# The resolve-mode segment's tooltip in Playground (D-055); a click switches the document to Script.
+hv-status-resolve-playground-tip = Playground: each statement is checked on its own, against the live schema. Click to switch to Script.
+# The resolve-mode segment's tooltip in Script (D-055); a click switches the document to Playground.
+hv-status-resolve-script-tip = Script: each statement sees the tables created and changed above it in this file. Click to switch to Playground.
+# The status bar segment when only the analysis is reduced (R-M5-16): the document has too many statements; the editor is not in Reduced mode.
+hv-status-reduced-analysis = Reduced analysis
+# The tooltip of "Reduced mode" (the editor's large-file tier).
+hv-status-reduced-tip = This document is large, so it is in reduced mode. Completion, hover and lint work on the statement at the caret and the lines in view. Soft wrap is off. Run, find and highlighting work as usual.
+# The tooltip of "Reduced analysis".
+hv-status-reduced-analysis-tip = This document has too many statements for a full analysis. Completion, hover and lint work on the statement at the caret and the lines in view. Run, find and highlighting work as usual.
+# The soft-wrap segment, a button that turns soft wrap on or off for this editor.
+hv-status-wrap-on = Wrap: On
+hv-status-wrap-off = Wrap: Off
+# The soft-wrap segment's tooltip.
+# Variables:
+#   $key (String) - the shortcut of the soft wrap command, e.g. "⌥⌘Z".
+hv-status-wrap-tip = Soft wrap · { $key }
+# The soft-wrap segment's tooltip when the command has no shortcut.
+hv-status-wrap-tip-no-key = Soft wrap
+# The soft-wrap segment's tooltip in reduced mode, where it is disabled.
+hv-status-wrap-reduced = Soft wrap is off in reduced mode.
+# The catalog segment while the connection's catalog loads: completion knows no names from it yet.
+hv-status-catalog-loading = Loading catalog…
+hv-status-catalog-loading-tip = Completion offers names from the catalog once it loads. Until then it guesses nothing.
+# The catalog segment when the connection's catalog could not be loaded.
+hv-status-catalog-failed = Catalog not loaded
+hv-status-catalog-failed-tip = The catalog could not be loaded, so completion offers no names from it.
+
+## m5-t41-fr1
+# The soft-wrap segment's tooltip in the read-only preview of a very large file, where it is disabled.
+hv-status-wrap-preview = Soft wrap is off in the read-only preview.
+
 ## m5-t40-format
 # Said politely when a reformat or keyword-case change could not be applied because the text changed while it was computed; nothing changed.
 # Review: PO

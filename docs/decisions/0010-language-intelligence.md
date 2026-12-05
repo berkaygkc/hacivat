@@ -8865,6 +8865,85 @@ The UI is ADR 0007 `## m5-t42`. The engine-facing parts:
   letters to Unicode. Test `m5_t42_invisible_characters_are_refused_in_table_names_and_aliases`.
 - The preview's wrapping is ADR 0007 `## m5-t42-fr2` (I3).
 
+## m5-t41 — the status bar's language segments, titles from the source table, catalog collation
+
+(Task 41. The UI is ADR 0007 `## m5-t41`. D-055, R-M5-16; the carries of `## m5-t22` and
+`## m5-t36`, ADR 0007 `## m5-t12b`, the plan's P-7 and the M3c T36 ruling R1.)
+
+### Status segments (`hacivat-sql-editor/src/status_lang.rs`)
+
+- `segments(LanguageStatus) -> LangSegments`: the mode as a label id and its tooltip id; "Reduced
+  analysis" for `Reduction::ReducedAnalysis` only (`Reduction::Reduced` is the editor's own
+  "Reduced mode"); the catalog only for `Loading` and `Failed`. Fluent ids only: the crate stays
+  l10n-free.
+- `SqlLanguageService::toggle_resolve_mode(doc)` sets the other mode with `set_resolve_mode(doc,
+  Some(mode))` (T36's carry: "the toggle calls `set_resolve_mode`"), so the host file is
+  reconfigured and both diagnostics stages are asked at once; `None` for a document that is not
+  open. `lang_segments(doc)` is `segments(status(doc))`.
+
+### Titles from the source table (`hacivat-app/src/results/titles.rs`)
+
+- **Rule** (`single_read_relation`): over Task 22's `touched_objects_for_text` of the unit's
+  final text (the bytes Run classifies and sends), as `## m5-t22`'s carry says ("the result tab's
+  single read relation is `reads()` of the statement"): exactly one statement; not
+  `explain_only`, not `external`; no write and no DDL; every read a `Relation` and every read
+  naming the same `QualifiedName` as written. The title is its parts joined by `.`, quotes undone,
+  never re-cased. Names resolve through nothing (`PinnedSession::unknown()`, no catalog): the
+  title is what was written, so it needs no catalog and no binding.
+- **Off the UI thread** (R-M5-25): one job per run on the app's analysis host's parse pool
+  (`AnalysisHost::current()`; the facade's `run_blocking` runs inline there), started beside the
+  classification and awaited with it before the run is sent; its answer comes back on a oneshot
+  (as the classifier pool's does). Without a host, or if the pool refuses the job, there is no
+  title from the source. The answers are kept per console and unit as the prepared units are
+  (`orchestrator::source_title`), and `ConsoleResults::apply` reads them when it opens or reuses
+  a tab.
+- **Order:** the comment title first, then the table, then `Result N` (datagrip/07 ALG-EXEC-04).
+
+### Catalog collation for the local sort (`hacivat-app/src/results/sort.rs`)
+
+- `catalog_collation(meta, catalog)`: the column the result's `OriginHint` names, in the console's
+  catalog (`explorer::adapter::catalog_of(profile)`), and its declared `ColumnProps::collation`
+  (M4-3):
+  - PostgreSQL: the relation with server id `Oid(table_oid)` among tables, views, materialized
+    views, foreign tables, virtual tables and partitions, found in **one** namespace only (OIDs
+    are per database; two hits are unknown), then its column whose `ordinal` is `attnum`
+    (attribute numbers ≤ 0 are system columns: unknown);
+  - MySQL/MariaDB and SQLite: namespace `[schema]`, the one relation of that name (the stored
+    name compared exactly), its column by name (`child_by_name`).
+- `job_keys_in(snapshot, spec, engine, catalog)` uses it where the result names no collation
+  (`collation_of`, still `None` for every engine); `comparator_for` maps the name as M3c does.
+  The console is handed to `sort::on_requested` (and kept for Re-sort).
+- **A column at the database's default declares no collation**, so it keeps the code-point
+  fallback (the database default is not in the snapshot's column facts).
+
+### Not absorbed (reported)
+
+- **"Reveal in explorer" in the hover card (M4-9, A-17).** The hover's mapping to the editor's
+  `HoverContent` is Task 39's (parallel, `## m5-t36` carry), and `sql_ide::HoverInfo` carries no
+  object identity to reveal. **Carry (Task 39 or a follow-up):** add the resolved object's
+  identity (kind, path) to `HoverInfo`, give relation and column parts a
+  `HoverAction { target: HoverTarget::Service(id) }`, and in the app map
+  `EditorEvent::HoverAction(id)` to `explorer::live::reveal(profile, &ObjectKey, …)`.
+- **`## m5-t21`'s "M4 / Task 41: `ColumnInfo` needs MySQL/MariaDB's `INVISIBLE` flag before `*`
+  can expand there."** Not done here: it changes `sql_catalog::ColumnInfo` (eight struct
+  literals in `sql-catalog` and `hacivat-meta`), the overlay (in-file `CREATE TABLE … INVISIBLE`)
+  and `sql-resolve`'s star expansion that M6 consumes; none of it is W6 wiring. The fail-closed
+  answer stands (`*` on a MySQL/MariaDB relation expands to `Unknown`). `hacivat-meta` already
+  keeps the flag (`ColumnProps::hidden`). Owner: the controller (M6 pre-flight or a small task).
+
+### Carries
+
+- **Task 38:**
+  - When a console is bound or its catalog publishes, call `EditorSegment::refresh_lang` (through
+    `console::view::segment_of`) so the catalog segment follows without waiting for an editor
+    event.
+  - The catalog segment's design wants "Loading `<schema>`…" only when completion met `Unknown`
+    for a schema it needed, and a retry on failure: completion would report the unloaded
+    schema to the service (a status field), and the failed segment's click would bind again.
+- **Task 39:** "Reveal in explorer" (above).
+- **Task 43:** the title job is one extra Strict parse per unit per Run on the pool (beside the
+  classification); measure it with the Run latency.
+
 ## m5-t40 — format and lint wiring; one-click Safe fixes (SQL-FMT in the editor; R-M5-12)
 
 (Task 40: `hacivat-sql-editor/src/{format,lint_config}.rs`, `service.rs` (named items: the
@@ -9569,6 +9648,48 @@ effects, reasons and gate class, on an unknown version and on 10.6.28.
   and `ANALYZE FORMAT=JSON <dml>` stay `Unknown` (denied on read-only) in both classifiers, the
   interim path and Task 26's switch (the review's finding). Reading them as reads is a
   classifier decision (Task 26 or later), not this grammar's.
+
+## m5-t41-fr1 — review fix round 1 (supersedes the m5-t41 points named below)
+
+(Strict review of `f1abd673`. The UI is ADR 0007 `## m5-t41-fr1`.)
+
+- **I1: `hacivat_exec::data_title`** (named exception in `hacivat-exec/src/titles.rs`): the
+  comment-title cleaner for data (no comment markers, a leading `*` kept), sharing `cleaned`
+  (formerly the body of `sanitized`) and `TITLE_MAX_GRAPHEMES`. `results::titles` builds the
+  name as written, passes it through `data_title`, and keeps it only when it comes back
+  unchanged (`single_read_relation_in`); else no title.
+- **I2: `SqlLanguageService::on_status(doc, listener)`** (named exception in `service.rs`): one
+  listener per document, always called deferred (it reads the service and the editor; the tier
+  change reaches `reconfigure` from inside the editor's update). It is called by `reconfigure`
+  (a mode, an origin default, a tier or a binding change), by the binding's watcher when the
+  freshness `status()` answers changes kind (failed, loading, read: `freshness_key`), and when
+  a diagnostics pass changes `large`. Nothing is polled beyond the watcher T36 already runs.
+- **I3: the PostgreSQL lookup is scoped to the console session's database**
+  (`catalog_collation(meta, catalog, database)`): only namespaces whose path starts with it, and
+  found once there; `None` without a database. The database is what the console's session read
+  of its context, else the profile's database (a PostgreSQL session never changes database).
+  MySQL/MariaDB/SQLite origins name their schema, so they need none. Tests
+  `a_pg_oid_is_never_matched_outside_the_console_database` (the reviewer's probe) and the
+  two-database case in `the_catalog_collation_follows_the_origin`.
+- **`job_keys_in` looks up the sorted columns only** (`only_the_sorted_columns_are_looked_up`).
+- **I4: Run's wait for the titles is bounded:** the title future is raced against a 50 ms timer
+  (`TITLE_WAIT`) that starts once the classification is in; if the timer wins, every unit has
+  no source title. With a saturated pool the tab opens with the pool still held
+  (`a_saturated_parse_pool_never_delays_run`).
+- **Ruling, CTEs** (supersedes `## m5-t41`): a CTE is titled by the single table under it (Task
+  22's reads never list a CTE's own name); pinned with UNION, scalar subquery and `TABLE`.
+- **Carries:** Task 43 (precomputed ICU sort keys, the 24× probe), Task 44 (View > Soft wrap
+  disabled in reduced mode); `## m5-t41`'s Task 38 carry about `refresh_lang` is done by
+  `on_status` (Task 38 needs only to bind).
+
+## m5-t41-fr2 — follow-up after the fix round 1 approval
+
+- **`set_origin` tells the status listener** (supersedes `## m5-t41-fr1` I2's list): an origin
+  changed in place (a future save of a console into a library) can change the mode `status()`
+  answers, so `SqlLanguageService::set_origin` now takes `cx` (named exception; callers in
+  `console/view.rs` and the tests) and calls `status_changed` when the origin changed. Test
+  `an_origin_change_tells_the_status_listener` (`hacivat-sql-editor/tests/service_m5.rs`):
+  told once, deferred, the mode reads Script; the same origin again tells nothing.
 
 ## m5-t38 — completion end to end with the language service (UI-EDIT-16)
 

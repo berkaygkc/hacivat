@@ -5966,6 +5966,40 @@ hv-settings-lint-sqlite = SQLite'ta eksik GROUP BY
 # Review: PO
 hv-settings-lint-sqlite-note = SQLite, bir toplama işlevinin yanında GROUP BY dışındaki bir sütunu adlandıran sorguyu çalıştırır ve değeri grubun herhangi bir satırından alır; diğer veritabanları bunu reddeder. Kapalı: kural SQLite'ta bir şey söylemez.
 
+## m5-t41-status
+# Review: PO
+hv-status-resolve-playground-tip = Deneme: her ifade canlı şemaya göre tek başına denetlenir. Betik'e geçmek için tıklayın.
+# Review: PO
+hv-status-resolve-script-tip = Betik: her ifade, bu dosyada üstünde oluşturulan ve değiştirilen tabloları görür. Deneme'ye geçmek için tıklayın.
+# Review: PO
+hv-status-reduced-analysis = Kısıtlı analiz
+# Review: PO
+hv-status-reduced-tip = Bu belge büyük olduğu için kısıtlı modda. Tamamlama, bilgi kartı ve denetim imlecin bulunduğu ifadede ve görünen satırlarda çalışır. Satır sarma kapalıdır. Çalıştırma, bulma ve renklendirme her zamanki gibi çalışır.
+# Review: PO
+hv-status-reduced-analysis-tip = Bu belgede tam analiz için çok fazla ifade var. Tamamlama, bilgi kartı ve denetim imlecin bulunduğu ifadede ve görünen satırlarda çalışır. Çalıştırma, bulma ve renklendirme her zamanki gibi çalışır.
+# Review: PO
+hv-status-wrap-on = Sarma: Açık
+# Review: PO
+hv-status-wrap-off = Sarma: Kapalı
+# Review: PO
+hv-status-wrap-tip = Satır sarma · { $key }
+# Review: PO
+hv-status-wrap-tip-no-key = Satır sarma
+# Review: PO
+hv-status-wrap-reduced = Kısıtlı modda satır sarma kapalıdır.
+# Review: PO
+hv-status-catalog-loading = Katalog yükleniyor…
+# Review: PO
+hv-status-catalog-loading-tip = Tamamlama, katalog yüklenince oradaki adları önerir. O zamana kadar tahmin yürütmez.
+# Review: PO
+hv-status-catalog-failed = Katalog yüklenmedi
+# Review: PO
+hv-status-catalog-failed-tip = Katalog yüklenemedi; tamamlama ondan ad önermez.
+
+## m5-t41-fr1
+# Review: PO
+hv-status-wrap-preview = Salt okunur önizlemede satır sarma kapalıdır.
+
 ## m5-t40-format
 # Review: PO
 hv-format-not-applied = Biçimlendirme uygulanmadı: hazırlanırken metin değişti.

@@ -66,6 +66,9 @@ mod origin;
 mod status_lang;
 mod usage;
 
+// ## m5-t41: the status bar's language segments.
+pub use status_lang::{CatalogSegment, LangSegments, ModeSegment, other_mode};
+
 pub use origin::DocOrigin;
 // ## m5-t42 (named exception): the Settings › Formatting preview and the `[format]` mapping.
 pub mod format_preview;

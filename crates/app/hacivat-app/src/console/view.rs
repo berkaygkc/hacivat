@@ -589,7 +589,8 @@ impl ConsoleHost {
                     sync_completion_contexts(&editor, cx);
                 }
             }));
-        self.set_segment(&editor, cx);
+        // ## m5-t41 (named exception): the segment shows the console's language parts.
+        self.set_segment(&editor, state.service.as_ref(), cx);
         self.mode = Mode::Ready {
             console,
             editor,
@@ -726,7 +727,13 @@ impl ConsoleHost {
     /// The editor's status segment and a status bar cell for each of its parts; and the
     /// placeholder an empty console shows ("Write SQL here. ⌘↵ runs the statement at the
     /// caret.", design/m3a-query surface 1, m3b-safe surface 24).
-    fn set_segment(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
+    fn set_segment(
+        &mut self,
+        editor: &Entity<EditorView>,
+        // ## m5-t41 (named exception)
+        service: Option<&Rc<SqlLanguageService>>,
+        cx: &mut Context<Self>,
+    ) {
         let placeholder: hacivat_ui::text::TextFn = Rc::new(|cx: &App| {
             let key =
                 crate::shell::keymap_state::shortcut_label(cx, "editor.run").unwrap_or_default();
@@ -739,7 +746,7 @@ impl ConsoleHost {
             )
         });
         editor.update(cx, |e, cx| e.set_placeholder(Some(placeholder), cx));
-        let segment = cx.new(|cx| EditorSegment::new(editor, cx));
+        let segment = cx.new(|cx| EditorSegment::new(editor, service, cx));
         self.segment_cells = SegmentPart::ALL
             .into_iter()
             .map(|part| cx.new(|cx| SegmentCell::new(&segment, part, cx)))
@@ -962,7 +969,8 @@ impl ConsoleHost {
             None => Some(hacivat_sql_editor::DocOrigin::Console),
         };
         if let Some(origin) = origin {
-            service.set_origin(doc, origin);
+            // ## m5-t41-fr2 (named exception): `cx`.
+            service.set_origin(doc, origin, cx);
         }
         // ## m5-t36-fr1: Settings' resolve modes follow (documents without a chosen mode).
         let defaults_service = service.clone();
@@ -988,7 +996,8 @@ impl ConsoleHost {
                 results: Some(results.clone()),
                 sql: None,
                 log,
-                service: Some(service),
+                // ## m5-t41 (named exception): the status segment's language parts.
+                service: Some(service.clone()),
             },
         );
         exec_attach(console, &editor, window, cx);
@@ -1050,7 +1059,8 @@ impl ConsoleHost {
                 };
                 defaults_service.set_resolve_defaults(defaults, cx);
             }));
-        self.set_segment(&editor, cx);
+        // ## m5-t41 (named exception): the segment shows the document's language parts.
+        self.set_segment(&editor, Some(&service), cx);
         // ## m4b-t14-tabs (named exception, R-M4b-5): a script tab never autosaves into the
         // consoles folder.
         let autosave = autosave.filter(|_| autosave::allowed(self.script.is_some()));
@@ -2019,6 +2029,14 @@ pub fn editor_segment(console: ConsoleId, cx: &App) -> Option<AnyView> {
     let tab = Consoles::get(cx, console)?.tab;
     let host = cx.try_global::<Hosts>()?.by_tab.get(&tab)?.host.upgrade()?;
     host.read(cx).segment.clone().map(Into::into)
+}
+
+// ## m5-t41
+/// The editor segment entity of `console` (its language parts, the resolve-mode toggle).
+pub(crate) fn segment_of(console: ConsoleId, cx: &App) -> Option<Entity<EditorSegment>> {
+    let tab = Consoles::get(cx, console)?.tab;
+    let host = cx.try_global::<Hosts>()?.by_tab.get(&tab)?.host.upgrade()?;
+    host.read(cx).segment.clone()
 }
 
 // ## m3c-t41-chrome (F2 M8; M3c-35)

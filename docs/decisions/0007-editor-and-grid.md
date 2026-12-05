@@ -3528,6 +3528,172 @@ lines; `hacivat-sql-editor/src/{preview,service}.rs`.)
   be cut, ellipsized or out of its card. It found one more: the literal case Select ellipsized
   "Anahtar sözcükler gibi" at 200 px; the Select rows are 236 px now.
 
+## m5-t41 — the status bar's language segments, result-tab titles, catalog collation (`design/m5-language` surface 5)
+
+(Task 41: `hacivat-sql-editor/src/status_lang.rs`; `hacivat-app/src/console/status.rs` (the
+editor segment's parts, named), `connections/status.rs` (their give-way ranks, named),
+`console/view.rs` (`set_segment` takes the service, named), `menus.rs` (View > Soft wrap, named),
+`results/titles.rs`, `results/tabs.rs` (named), `results/sort.rs` (named), `results/view.rs` (one
+call, named), `exec_ui/orchestrator.rs` (named lines), `results/problems.rs` (the stub list);
+tests `hacivat-app/tests/{status_lang,result_titles,sort_collation}.rs`. The engine side is ADR
+0010 `## m5-t41`.)
+
+### The status bar's language segments
+
+- **Order.** The followed console's right group reads `[catalog] [Reduced] [mode] [Wrap]
+  [Mixed line endings] [carets] [selected] [Ln, Col] [engine]` (`SegmentPart::ALL`). Catalog
+  and Reduced never give way; Wrap gives way right after the engine version
+  (`Yield::Whole(55)`); the mode after the encryption and before the editor's counts, "Mixed
+  line endings" and the connection's path (`Yield::Whole(47)`); then the M3c parts as before.
+- **The resolve mode** (D-055): "Playground" / "Script" ("Deneme" / "Betik", T36's
+  `hv-status-resolve-*`), `text-2`, a button. Its tooltip explains the mode and says what a
+  click does (`hv-status-resolve-{playground,script}-tip`). A click switches the document's
+  mode (`SqlLanguageService::toggle_resolve_mode`: the other mode, chosen for this document, so
+  Settings' default no longer moves it) and the service reads the document again at once
+  (`set_resolve_mode` reconfigures the host file and asks both diagnostics stages). The palette
+  command `console.toggle_resolve_mode` (Task 1b's stub, filled; still no default chord) does
+  the same for the console the status bar follows; it is enabled only while that console shows
+  a mode.
+- **Reduced.** "Reduced mode" (the editor's tier, unchanged) now carries its explanation as a
+  tooltip (`hv-status-reduced-tip`); when only the service's large-file rule applies (the tier
+  is full, `Reduction::ReducedAnalysis`) the same cell reads "Reduced analysis"
+  (`hv-status-reduced-analysis{,-tip}`).
+- **Catalog.** Only while the console's bound catalog loads ("Loading catalog…", a static
+  6 px amber dot) or after it failed ("Catalog not loaded", `circle-alert` in `text` ink), each
+  with a tooltip saying what it means for completion (`hv-status-catalog-*`). A read catalog
+  says nothing.
+- **Wrap** (ADR 0007 `## m5-t12b` carry): "Wrap: On" / "Wrap: Off" ("Sarma: Açık/Kapalı":
+  T12b's ruling, "kaydır" means scroll), `text-2`, a button that calls
+  `EditorView::set_soft_wrap`. In reduced mode (any tier but `Full`) it reads "Wrap: Off" in
+  `text-disabled`, does nothing, and its tooltip says why (`hv-status-wrap-reduced`); otherwise
+  its tooltip names the command's chord (`hv-status-wrap-tip`, `-no-key` without one).
+- **Still Focus.** A click on the mode or Wrap button keeps the keyboard focus in the editor
+  (`prevent_default` on mouse down: the workspace root would take it).
+- **View > Soft wrap** (`editor.toggle_soft_wrap`, after the explorer's items) carries a check
+  while the followed console's editor wraps (`menus::checked`, both the macOS menu and the
+  in-window menu); the macOS menus are rebuilt when the segment sees the wrap state change.
+- **When the parts are read.** The segment reads the service's parts (`lang_segments`) when its
+  editor's status or tier changes and when the mode is toggled (`EditorSegment::refresh_lang`).
+  Nothing on the host wakes the UI (`## m5-t36`), so a catalog that finishes loading shows on
+  the next editor event (carry: Task 38).
+- **960 × 600.** The two new cells are the shortest of the bar ("Playground", "Wrap: Off";
+  TR "Deneme", "Sarma: Kapalı"); Wrap gives way after the version when room runs out.
+
+### Result-tab titles from the source table (M3a Deferred)
+
+A tab is titled by its statement's comment (M3b), else by **the one relation the statement
+reads** (`orders`, data, never re-cased), else `Result N` (datagrip/07 ALG-EXEC-04: comment,
+then table, then `Result N`). The title is computed with the run (ADR 0010 `## m5-t41`), so
+it is there when the tab opens and never changes under the user; a re-run of the same tab
+takes the new run's title.
+
+### The grid's local sort by the catalog collation (T36 R1, P-7)
+
+A text column whose result names its origin compares by the collation the console's catalog
+declares for that column (`tr-x-icu` → Turkish ICU, `utf8mb4_tr_0900_ai_ci` → Turkish ICU), and
+its header tooltip names it (M3c's `hv-grid-sort-*` texts). Otherwise M3's code point order and
+"collation unknown" stand. The lookup is ADR 0010 `## m5-t41`.
+
+### Deviations from design/m5-language surface 5
+
+- **Reduced is a label with a tooltip**, not a button with `zap-off` opening a 300 px popover:
+  the icon set has no `zap-off`, and the tooltip carries the same text. The "why" line names no
+  threshold: the service does not say which rule applied, and sema's viewport rule (16,000
+  statements or 4 MiB, `## m5-t36`) differs from the design's 50,000.
+- **The catalog segment** shows whenever the bound catalog loads or failed, not only "when
+  completion met `Unknown` for a schema it needed": the service's status has no such signal and
+  no schema name, so the texts name the catalog, not a schema (`hv-status-catalog-*`, not the
+  design's `hv-lang-cat-*` with `{ $schema }`). "Catalog not loaded" is not a retry button
+  (binding again is Task 38's).
+- **No focus ring on the mode button**: the status bar's buttons are not Tab stops (as M3c's
+  line endings button and the transaction segment); the keyboard path is the palette.
+- **View > Soft wrap is not disabled in reduced mode**: its enabled state is the editor
+  command's (`hacivat-ui-editor`), which says "Soft wrap is not available in Reduced mode" when
+  run there; the status segment is the disabled one.
+- **The mode can give way** (design: "Mode … never drop"): as a cell that never gives way it
+  pushed the connection's path off the 960 px bar (M2b's `the_capsule_degrades_to_fit_the_minimum_window`)
+  and made the console's message ellipsize while a cell that could leave stayed
+  (`at_960_in_turkish_the_trust_segments_keep_their_place`, "hide before truncate"); the path and
+  the message are M2b/M3a rulings, the mode is not a trust signal. It leaves after the encryption
+  and before the editor's counts and "Mixed line endings" (an action: in pseudo-locale at 960 px
+  the mode pushed it off, shots `eol-mixed-*-en-XA-960x600`) and the path; the palette command
+  still switches the mode.
+- **"Reveal in explorer" in the hover card is not done** (ADR 0010 `## m5-t41`, carry).
+
+### Tests
+
+- `status_lang.rs` (3): `status_segment_toggles_mode_and_recomputes` (Playground does not offer
+  the table the file creates above; a click on the segment switches to Script, keeps the focus
+  in the editor, and completion offers it; the palette command switches back),
+  `wrap_segment_toggles_soft_wrap_and_the_view_menu_follows`,
+  `language_segments_sit_before_the_cursor`.
+- `result_titles.rs` (2): `single_table_select_titles_the_tab` (through Run on a fake session:
+  `orders`, then a join and `SELECT 1` keep `Result 1`, a comment wins, the table again),
+  `only_one_read_relation_titles` (14 texts on Task 22's facade).
+- `sort_collation.rs` (3): `turkish_collation_column_sorts_ilik_irmak_istek_izmir`,
+  `unknown_collation_keeps_the_m3_fallback` (no catalog, a default collation, no origin, an
+  unknown OID), `the_catalog_collation_follows_the_origin` (PostgreSQL, MySQL with its ICU
+  order, SQLite, an OID in two databases).
+- `hacivat-sql-editor` unit tests of `status_lang` (2).
+- **Mutations checked:** the toggle staying in the same mode fails
+  `status_segment_toggles_mode_and_recomputes`; no source title fails
+  `single_table_select_titles_the_tab`; no catalog lookup fails the Turkish sort and the lookup
+  test.
+- Named exceptions: `tests/seams_m5.rs` (`console.toggle_resolve_mode` filled: 4 stubs left);
+  the existing tests whose status bar or titles changed (listed in the task report).
+
+## m5-t41-fr1 — review fix round 1 (supersedes the m5-t41 points named below)
+
+(Strict review of `f1abd673`: REQUEST CHANGES. The reviewer's probes are tests now:
+`result_titles.rs`, `sort_collation.rs`, `status_lang.rs`. The engine side is ADR 0010
+`## m5-t41-fr1`.)
+
+- **I1, a table name never reaches the tab strip as it is.** A quoted name with a line feed
+  panicked GPUI's `shape_line` in a debug build, and a right-to-left override reordered the
+  strip. A source title now goes through `hacivat_exec::data_title` (the M3b comment titles'
+  cleaner, made public: hostile characters and white-space runs one space, cut after
+  `TITLE_MAX_GRAPHEMES`), and a name the cleaner would change is no title: the tab keeps
+  `Result N`. Tests: `a_name_the_cleaner_would_change_gives_no_title` (line feed, RLO, ESC,
+  tab, a 5,000-character name), `a_hostile_table_name_never_reaches_the_tab_strip` (the
+  reviewer's real-pipeline probe), `data_titles_clean_hostile_text_and_keep_the_rest`
+  (`hacivat-exec`).
+- **I2, the language parts follow the service, never the typing** (supersedes `## m5-t41`'s
+  "When the parts are read"). The segment registers `SqlLanguageService::on_status` and reads
+  the parts when the service says they may have changed: a mode, Settings default, tier or
+  binding change (`reconfigure`), the bound catalog going from loading to read or failed (the
+  binding's watcher), a diagnostics pass finding the file large or not. An editor event no
+  longer reads them. Tests: `the_catalog_cell_follows_the_catalog_without_an_editor_event`,
+  `a_settings_mode_change_updates_the_bar`.
+- **The mode's give-way rank is 45** (supersedes `## m5-t41`'s 47): it ties with the carets,
+  which come later in the row and so leave first, so a selection count or the carets never stay
+  while the mode leaves (the reviewer's 960 probe:
+  `at_960_a_selection_count_never_hides_the_mode`), and it still leaves before "Mixed line
+  endings" (44), which the shots `eol-mixed-*-en-XA-960x600` keep. The review asked for 43;
+  43 is below the line endings button's 44, so the mode would stay while that button left,
+  the failure `## m5-t41` fixed.
+- **The read-only preview's Wrap** says its own reason ("Soft wrap is off in the read-only
+  preview.", `hv-status-wrap-preview`), not reduced mode's.
+- **View > Soft wrap's check follows the followed console:** the menus are rebuilt when the
+  focused editor or the active tab changes (`connections::status::install`), as when wrap is
+  toggled.
+- **Titles:** a quoted part keeps its quotes, in the dialect's quoting (`"a.b"` is one name,
+  `a.b` two parts; MySQL/MariaDB backticks). Ruling: a CTE is titled by the single table under
+  it (`## m5-t41` said a CTE kept `Result N`; it never did); a UNION of one table, a scalar
+  subquery over the same table and `TABLE orders` are titled by it too (so would `COPY orders
+  TO STDOUT` be, but Run refuses it before any tab opens). Pinned by
+  `ctes_unions_subqueries_and_table_follow_the_one_table_rule`.
+- **Run never waits on a title** (I4): `orchestrator::TITLE_WAIT`, 50 ms after the
+  classification; then the tab is `Result N`. Test: `a_saturated_parse_pool_never_delays_run`.
+- **Tests added for the cells:** `wrap_is_disabled_and_reduced_shows_in_reduced_mode`,
+  `at_960_every_language_segment_fits_or_leaves_whole` (a loading catalog, Reduced mode, the
+  mode, Wrap and the cursor at 960 × 600 in English and Turkish).
+- **Carries.**
+  - **Task 44:** View > Soft wrap is enabled in reduced mode (its enabled state is the editor
+    command's, `hacivat-ui-editor`; running it there says "not available"): disable it there,
+    with the reason.
+  - **Task 43:** the local sort by an ICU collation is about 24× the code-point sort (the
+    reviewer's 100k-row probe): precompute sort keys.
+
 ## m5-t40 — the format commands (SQL-FMT in the editor; R-M5-18)
 
 (Task 40: `hacivat-ui-editor/src/commands/format.rs`; named exceptions `commands/mod.rs` (the
@@ -3616,3 +3782,30 @@ M5 Task 38 (the `## m5-t07` "Left to Task 38" items). Engine side: ADR 0010 `## 
 - Tests: `hacivat-ui-editor/tests/completion_popup.rs` block `## m5-t38-fr1` (the review's
   probes A1–A5 and the service notices; the test `Fake` gained `probe_notice`,
   `probe_decline_from`, `probe_items_from`, named exception).
+
+## m5-t41-merge — a loading catalog gives way (supersedes "the catalog never gives way" in m5-t41)
+
+(After merging m5 2364215c, which brings Task 38's catalog binding, into m5-t41.)
+- **Seen in the shots.** Since Task 38 every connected console binds its profile's catalog. The
+  catalog stays at generation 0 ("Loading catalog…", ADR 0010 `## m5-t36`) until the explorer
+  expands the profile (`explorer::live`, deviation D-1: introspection starts at the root's
+  first expansion). So the loading cell can last a whole session. With `Yield::Never` it pushed
+  the carets and "Mixed line endings" off at 960 × 600 in en-XA (`multi-*`, `undo-selection`,
+  `eol-mixed`), and pushed the bar's own rows · timing cell off at 1280 (`status-everything`'s
+  state check).
+- **Ruling (deviation from design/m5-language surface 5).** Only a **failed** catalog never gives
+  way. "Loading catalog…" gives way with `Yield::Whole(52)`
+  (`connections::status::GIVE_CATALOG_LOADING`): after the engine version (60) and Wrap (55),
+  before the selected count (46), the carets and the mode (45) and "Mixed line endings" (44).
+  Where there is room it still shows. The mode shares rank 45 with the carets, so no rank keeps
+  the loading cell over the mode but under the carets: at 960 in English and Turkish, in a
+  reduced console with every segment, the loading cell now gives way where the mode did. The segment lays the bar out again when the
+  catalog cell changes kind (loading ↔ failed), not only when a part appears or leaves.
+- Test `a_loading_catalog_gives_way_before_the_line_endings` (`tests/status_lang.rs`): in en-XA
+  from 960 to 2400 wide, the loading cell is never drawn while "Mixed line endings" gave way,
+  and where there is room both show. The en/tr 960 test
+  (`at_960_every_language_segment_fits_or_leaves_whole`) no longer requires the loading cell;
+  drawn, it must be whole, and Reduced and Ln/Col must stay.
+- **Carry (Task 43 / the seam's owner):** "Loading" says the catalog loads when nothing loads it
+  (an unexpanded profile). Its owner should say "not loaded" in that case, or start loading the
+  catalog when a console binds it.
