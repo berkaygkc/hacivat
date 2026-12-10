@@ -46,6 +46,9 @@ fn shell_with_profile(
     max_connections: u8,
 ) -> &'static mut VisualTestContext {
     let vcx = shell_with_fake(cx, "en", pg_fake());
+    // ## m5-t38b-fr1: these tests count the user's sessions' connects ("no reconnect"); a
+    // metadata connect landing between two reads must not count (no metadata connection).
+    without_metadata(vcx);
     let mut p = test_profile(name, env, "10.0.0.7");
     p.max_connections = max_connections;
     add_profile(vcx, p);

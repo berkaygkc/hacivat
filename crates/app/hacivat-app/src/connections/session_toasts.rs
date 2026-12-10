@@ -396,6 +396,10 @@ fn kind_name(kind: Kind) -> &'static str {
 #[cfg(feature = "test-support")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShownToast {
+    // ## m5-t38b-fr1 (named exception): a test finds its toast's buttons by this id, never by
+    // the queue's last toast (other toasts can come after it).
+    /// The toast's id in the queue (`ToastQueue::visible_ids`).
+    pub id: u64,
     /// `lost`, `idle`, `idle-tx` or `gap`.
     pub kind: &'static str,
     pub title: Option<String>,
@@ -417,7 +421,7 @@ pub fn shown(cx: &App) -> Vec<ShownToast> {
     t.record
         .iter()
         .filter(|(id, _, _)| visible.contains(id))
-        .map(|(_, kind, toast)| {
+        .map(|(id, kind, toast)| {
             let body = (toast.text)(cx).to_string();
             let mut lines: Vec<String> = Vec::new();
             if !body.is_empty() {
@@ -425,6 +429,7 @@ pub fn shown(cx: &App) -> Vec<ShownToast> {
             }
             lines.extend(toast.bullets.iter().map(|b| b(cx).to_string()));
             ShownToast {
+                id: *id,
                 kind,
                 title: toast.title.as_ref().map(|f| f(cx).to_string()),
                 lines,

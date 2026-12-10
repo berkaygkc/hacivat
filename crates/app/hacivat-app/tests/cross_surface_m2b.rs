@@ -499,11 +499,14 @@ fn reconnect_flow_shows_reconnecting_then_lost_toast(cx: &mut TestAppContext) {
     vcx.cx
         .update(|cx| ConnectionsModel::select(cx, Some(other)));
     vcx.run_until_parked();
-    let toast_id = vcx.cx.read(|cx| {
-        *hacivat_ui::toast::ToastQueue::visible_ids(cx)
-            .last()
-            .expect("a toast")
-    });
+    // ## m5-t38b-fr1: the session-lost toast's own id, whatever toast came after it.
+    let toast_id = toast.id;
+    assert!(
+        vcx.cx
+            .read(hacivat_ui::toast::ToastQueue::visible_ids)
+            .contains(&toast_id),
+        "the session-lost toast is still shown"
+    );
     click_selector(vcx, &format!("button-toast-action-{toast_id}-0"));
     assert_eq!(
         vcx.cx.read(|cx| cx.global::<ConnectionsModel>().selected()),

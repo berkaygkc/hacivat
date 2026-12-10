@@ -27,7 +27,9 @@ use gpui::TestAppContext;
 use hacivat_driver::fake::FakeDriver;
 use hacivat_proto::{DbmsKind, EnvTag};
 use hacivat_session::LiveState;
-use support::{add_profile, connect, fake, live, shell_with_fake, test_profile, wait_until};
+use support::{
+    add_profile, connect, fake, live, shell_with_fake, test_profile, wait_until, without_metadata,
+};
 
 /// Boot-and-quit cycles per run.
 const CYCLES: usize = 50;
@@ -122,6 +124,9 @@ fn watchdog_fails_a_hung_cycle() {
 /// then quits through `App::shutdown`, as the bounded quit does (P15).
 fn boot_core_then_shutdown(cx: &mut TestAppContext) {
     let vcx = shell_with_fake(cx, "en", FakeDriver::new(DbmsKind::Postgres));
+    // ## m5-t38b-fr1: the open-connection counts are the user's session's; the catalog's
+    // metadata connection at quit is T45's sibling test (no metadata connection here).
+    without_metadata(vcx);
     add_profile(vcx, test_profile("a", Some(EnvTag::Dev), "127.0.0.1"));
     connect(vcx, "a");
     wait_until(vcx, "the connect to finish", |vcx| {

@@ -3865,3 +3865,53 @@ disconnect", and the "Seen in the shots" reason and the carry of `## m5-t41-merg
   `reconnect_flow_shows_reconnecting_then_lost_toast`, `connect_through_ssh_fix_end_to_end`,
   `use_an_ssh_tunnel_answer_end_to_end`. The metadata connection itself stays covered by the
   catalog's own tests and by `a_production_connect_reads_its_catalog_read_only` above.
+
+## m5-t38b-fr1 — review round 1 (adds to `## m5-t38b-catalog-on-connect`)
+
+- **Finding 1 (single-session profiles).** For single-session profiles, and for SQLite
+  `:memory:` and its `temp` schema, the metadata reads run on the user's own session
+  (`SessionManager::meta_on_user_session`, `Request::MetaRead`), not on a connection of their
+  own. The actor refuses such a read (`Busy`, nothing sent) unless the session is idle with no
+  transaction or cursor, and runs it inside Hacivat's own read-only transaction, rolled back. With
+  the read on connect, the user's first statement can wait behind a catalog read. A refusal when
+  the connection is asked for is asked again every `busy_retry` (250 ms). A read refused `Busy`
+  marks its namespace Failed, which is read again after `failed_retry_after` (30 s).
+- **Finding 6 (opt-out reach, corrected).** The m5-t38b list named the opted-out tests one by
+  one. The opt-out is in shared fixtures, so it covers many more tests than the 31 that failed:
+  every test of `prod_unlock.rs` (through `bound`), of `scripts_adversarial.rs`,
+  `scripts_run_as_script.rs` and `scripts_tabs.rs` (through their rig fixtures), of
+  `connections_errors.rs` (its own `shell_with_fake`, round 1) and of `console.rs`
+  (`shell_with_profile`, round 1), and `teardown_stress.rs`'s boot-and-quit cycles (round 1).
+  Each of these tests is about the user's sessions; none is about the catalog.
+- **Round 1 test changes (no assertion loosened).**
+  - Exact connection counts that raced the asynchronous metadata connect are now taken with no
+    metadata connection: `teardown_stress::boot_core_then_shutdown` (`open_connections() == 1`
+    right after Connected), and `console.rs`'s "no reconnect" counts
+    (`a_dragged_console_tab_keeps_its_editor_and_session` and
+    `a_console_moved_out_of_its_closing_pane_keeps_its_state`, through `shell_with_profile`).
+    Also `connections_errors::the_initial_focus_is_safe_for_every_class`, whose Retry and
+    Use-database fixes connect and then read `connect_calls()` and `last_request()` (through the
+    file's `shell_with_fake`). The other exact `open_connections()`, `connect_calls()` and
+    `close_calls()` checks were looked at: they either never reach Connected (the dialog's Test,
+    rejected or held connects, nothing connected) or were already opted out.
+  - `support::live::NoMetadata` answers `CacheMode::Persistent { encrypted: false, rebuilt:
+    None }`, which toasts nothing, as `FakeSource` does. `MemoryOnly(CacheUnavailable)` pushed
+    `model-cache-disabled-by-policy` at every connect of an opted-out test.
+  - `cross_surface_m2b::reconnect_flow_shows_reconnecting_then_lost_toast` clicks the
+    session-lost toast's own action by its id (`session_toasts::ShownToast::id`, test-support
+    only, a named exception), not the queue's last toast.
+- **User-visible effects of R-M5-102.**
+  - Every connect opens a short-lived "Hacivat (metadata)" connection per engine task. It
+    holds a slot of the profile's connection budget at `Priority::Introspection` while it
+    reads.
+  - The `hv-metadata-ns-dropped` and `intro-hint-level-lowered` toasts can now appear without
+    the explorer ever being opened.
+  - There is no per-profile opt-out of the read on connect.
+- **Carry to Task 43 (finding 2).** When the metadata connect fails, a failed on-connect
+  `ScopeRefresh` publishes nothing, so the catalog stays at generation 0 and the status bar says
+  "Loading catalog…" all session. It should turn into the failed state ("Catalog not loaded"),
+  or retry.
+- **Carry to Task 45 (finding 3).** Sibling tests with metadata on:
+  - for quit: hold a metadata read, quit, and `open_connections() == 0` within the shutdown
+    budget;
+  - for pins: the metadata connect carries the pin, and no second certificate dialog opens.

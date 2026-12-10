@@ -2313,7 +2313,9 @@ pub mod live {
     // ## m5-t38b-catalog-on-connect
     /// A catalog source with no engine behind it: every profile opens an empty in-memory
     /// catalog whose handle is detached (`IntroHandle::detached`, the engine's test double), so
-    /// a connect's on-connect reads nothing and opens no metadata connection.
+    /// a connect's on-connect reads nothing and opens no metadata connection. It says the cache
+    /// is persistent (never written), so opening it toasts nothing; its catalog stays at
+    /// generation 0, so a bound console shows "Loading catalog…" as before R-M5-102.
     pub struct NoMetadata;
 
     impl CatalogSource for NoMetadata {
@@ -2326,9 +2328,13 @@ pub mod live {
             let pc = ProfileCatalog {
                 catalog: catalog.clone(),
                 handle: hacivat_introspect::engine::IntroHandle::detached(catalog),
-                cache: CacheMode::MemoryOnly(
-                    hacivat_introspect::hub::MemoryOnlyReason::CacheUnavailable,
-                ),
+                // ## m5-t38b-fr1: the mode that toasts nothing (`live::opened`), as Task 15's
+                // `FakeSource` answers. `MemoryOnly(CacheUnavailable)` would push
+                // `model-cache-disabled-by-policy` at every connect of an opted-out test.
+                cache: CacheMode::Persistent {
+                    encrypted: false,
+                    rebuilt: None,
+                },
             };
             Box::pin(async move { Ok(pc) })
         }

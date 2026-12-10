@@ -103,6 +103,9 @@ fn shell_with_fake(
     // Connects and tests run on the core runtime, whose threads wake the UI's tasks (P22).
     vcx.executor().allow_parking();
     vcx.run_until_parked();
+    // ## m5-t38b-fr1: every test here is about the user's connect and its error dialog; the
+    // fake's connect counts and last request are the user's alone (no metadata connection).
+    without_metadata(vcx);
     vcx
 }
 
@@ -1601,8 +1604,6 @@ fn try_again_starts_a_new_gesture(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_fix_on_a_connected_profile_never_sticks_pending(cx: &mut TestAppContext) {
     let vcx = shell_with_fake(cx, "en", ok_fake());
-    // ## m5-t38b-catalog-on-connect: the fake answers the user's sessions only.
-    without_metadata(vcx);
     let id = saved_profile(vcx, AuthProviderId::None);
     vcx.cx.update(|cx| ConnectionsModel::connect(cx, id, None));
     wait_until_mut(vcx, "the connect to finish", |vcx| {
