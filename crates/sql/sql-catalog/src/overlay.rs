@@ -1597,17 +1597,31 @@ impl CatalogView for OverlayView {
                 let Some(rule) = self.rules.table else {
                     return server_dependent();
                 };
+                // ## m5-t43-perf: nothing of the schema's relations changed → the base's list.
+                if ns.relations.is_empty() {
+                    return Lookup::Found(list);
+                }
                 let mut out: Vec<RelInfo> = Vec::with_capacity(list.len() + ns.relations.size());
+                // The overlay's keys some base relation has (each base name folded once, where
+                // the overlay's own relations were looked for in the base list once each, every
+                // base name folded again for each: O(base × overlay)).
+                let mut in_base: std::collections::HashSet<&IdentKey> =
+                    std::collections::HashSet::new();
                 for r in list.iter() {
-                    match ns.relations.get(&rule.key(&r.name.name)) {
+                    match ns.relations.get_key_value(&rule.key(&r.name.name)) {
                         None => out.push(r.clone()),
-                        Some(RelEntry::Defined(d)) => out.push(d.info.clone()),
-                        Some(_) => {}
+                        Some((k, RelEntry::Defined(d))) => {
+                            in_base.insert(k);
+                            out.push(d.info.clone());
+                        }
+                        Some((k, _)) => {
+                            in_base.insert(k);
+                        }
                     }
                 }
                 for (k, e) in ns.relations.iter() {
                     if let RelEntry::Defined(d) = e
-                        && !list.iter().any(|r| rule.key(&r.name.name) == *k)
+                        && !in_base.contains(k)
                     {
                         out.push(d.info.clone());
                     }

@@ -170,6 +170,43 @@ fn estimate(statements: usize, bytes: usize) -> f64 {
 
 const BUDGET: isize = 64 << 20;
 
+// ## m5-t43-perf
+/// P5 (alg/25 §2.1): the memory a 2 MB file costs, rope + trees + salsa + caches, ≤ 64 MB. Sema's
+/// share is measured (the held bytes after the sweep: its text, every statement's tree, salsa's
+/// memos and the shared green cache); the editor's rope and its line index are counted as
+/// 1.5 × the text (ropey's chunks are at most half empty; the line index is a `u32` a line),
+/// a bound rather than a measure. The editor's GPU texture footprint is not heap memory (PF-20:
+/// reported beside P5 by the app bench, not here).
+#[test]
+#[ignore = "perf"]
+fn memory_2mb_under_64mb() {
+    if !sql_testkit::perf::perf_enabled() {
+        return;
+    }
+    big(|| {
+        let text = reference_2mb();
+        let (held, peak) = analysed("p5", &text);
+        let rope = text.len() * 3 / 2 + 4 * text.lines().count();
+        let total = held as f64 + rope as f64;
+        let mb = |b: f64| b / f64::from(1 << 20);
+        let ok = sql_testkit::perf::emit_value(
+            "P5",
+            "memory_2mb_under_64mb",
+            mb(total),
+            "MiB",
+            Some(64.0),
+            &format!(
+                "\"bytes\":{},\"sema_held_mib\":{:.2},\"sema_peak_mib\":{:.2},\"rope_bound_mib\":{:.2}",
+                text.len(),
+                mb(held as f64),
+                mb(peak as f64),
+                mb(rope as f64)
+            ),
+        );
+        assert!(ok, "{:.1} MiB for a 2 MB file", mb(total));
+    });
+}
+
 #[test]
 #[ignore = "perf"]
 fn memory_for_a_2mb_file_is_under_64mb() {

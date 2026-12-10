@@ -211,3 +211,143 @@ fn unchanged_catalog_refresh_backdates_resolve() {
         let _ = FileId(0);
     });
 }
+
+// ## m5-t43-perf: the split's side cache (the file's last `SqlDocument`, the change applied)
+// answers what a split of the new text does. After every edit of a random sequence (inserts,
+// deletes and replacements, across statement boundaries, inside strings, comments and dollar
+// quotes, with multi-byte letters) the segments, the statements (range and text) and the
+// diagnostics equal those of a fresh database opened with the same text; a dialect switch and
+// a close and reopen in between start over.
+mod split_cache {
+    use super::*;
+    use proptest::prelude::*;
+    use sql_dialect::ClientFlavor;
+    use sql_sema::{Segment, SqlDb};
+    use sql_text::TextRange;
+
+    const PIECES: [&str; 15] = [
+        "SELECT id FROM customers;",
+        " ",
+        "\n",
+        ";",
+        "'it''s ğüşiöç'",
+        "-- note ş\n",
+        "/* block ;",
+        "*/",
+        "$$ body; $$",
+        "$tag$",
+        "INSERT INTO orders (id) VALUES (1);",
+        "DELIMITER //\n",
+        "//",
+        "\\g",
+        "Ünvan",
+    ];
+
+    type View = (Vec<Segment>, Vec<(TextRange, String)>, Vec<String>);
+
+    fn view(db: &SqlDb, file: FileId) -> View {
+        let a = db.analysis();
+        let text = a.text(file).unwrap().unwrap();
+        let stmts = a
+            .statement_ranges(file)
+            .unwrap()
+            .into_iter()
+            .map(|r| (r, text[usize::from(r.start())..usize::from(r.end())].to_owned()))
+            .collect();
+        (
+            a.segments(file).unwrap(),
+            stmts,
+            codes(&a.diagnostics(file, everything()).unwrap()),
+        )
+    }
+
+    fn fresh(text: &str, ctx: sql_dialect::DialectCtx) -> View {
+        let mut db = SqlDb::new();
+        db.set_catalog(C, Arc::new(seed()));
+        db.open(F, Arc::from(text), ctx, ClientFlavor::None, &script());
+        view(&db, F)
+    }
+
+    /// An edit: where (a fraction of the text, snapped to a character), how much to delete
+    /// (characters) and which pieces to insert.
+    fn edits() -> impl Strategy<Value = Vec<(f64, usize, Vec<usize>)>> {
+        prop::collection::vec(
+            (
+                0.0..=1.0f64,
+                0usize..30,
+                prop::collection::vec(0..PIECES.len(), 0..3),
+            ),
+            1..12,
+        )
+    }
+
+    fn edited(text: &str, (at, del, ins): &(f64, usize, Vec<usize>)) -> String {
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        let i = ((chars.len() as f64) * at) as usize;
+        let start = chars.get(i).map_or(text.len(), |c| c.0);
+        let end = chars.get(i + del).map_or(text.len(), |c| c.0);
+        let mut out = String::from(&text[..start]);
+        for p in ins {
+            out.push_str(PIECES[*p]);
+        }
+        out.push_str(&text[end..]);
+        out
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+        #[test]
+        fn the_cached_split_answers_what_a_fresh_split_does(
+            start in prop::collection::vec(0..PIECES.len(), 0..40),
+            steps in edits(),
+            switch_at in 0usize..12,
+        ) {
+            let start: String = start.iter().map(|p| PIECES[*p]).collect();
+            big(move || {
+                let mut db = SqlDb::new();
+                db.set_catalog(C, Arc::new(seed()));
+                let mut ctx = pg();
+                db.open(F, Arc::from(start.as_str()), ctx, ClientFlavor::None, &script());
+                let _ = view(&db, F);
+                let mut text = start;
+                for (n, step) in steps.iter().enumerate() {
+                    text = edited(&text, step);
+                    if n == switch_at {
+                        ctx = mysql();
+                        db.set_dialect(F, ctx, ClientFlavor::None);
+                    }
+                    if n == switch_at + 3 {
+                        db.close(F);
+                        db.open(F, Arc::from(text.as_str()), ctx, ClientFlavor::None, &script());
+                    }
+                    db.set_text(F, Arc::from(text.as_str()));
+                    assert_eq!(view(&db, F), fresh(&text, ctx), "after step {n}: {text:?}");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn the_change_is_one_edit_between_the_common_ends() {
+        big(|| {
+            // Typing, deleting and replacing inside a multi-byte letter's neighbourhood.
+            let mut db = SqlDb::new();
+            db.set_catalog(C, Arc::new(seed()));
+            let texts = [
+                "SELECT 'ğ'; SELECT 2;",
+                "SELECT 'ğş'; SELECT 2;",
+                "SELECT 'ş'; SELECT 2;",
+                "SELECT 'ş'; SELECT 2; SELECT 3;",
+                "",
+                "SELECT 1",
+                "SELECT 1",
+                "SELECT 11",
+            ];
+            db.open(F, Arc::from(texts[0]), pg(), ClientFlavor::None, &script());
+            for t in texts {
+                db.set_text(F, Arc::from(t));
+                assert_eq!(view(&db, F), fresh(t, pg()), "{t:?}");
+            }
+        });
+    }
+}

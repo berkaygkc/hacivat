@@ -1711,3 +1711,63 @@ fn a_reinvoke_under_loading_gets_its_own_deadline(cx: &mut TestAppContext) {
         "5.1 s after the re-invoke"
     );
 }
+
+// ---- ## m5-t43-perf: P12 ----------------------------------------------------------------------
+
+/// P12 (UI-EDIT-16): a refilter keystroke → its frame ≤ 16 ms p95, with the popup open over the
+/// service's largest list (200 items, the engine's cut) in a 50,000-line document: each key is
+/// timed from the input handler through the refilter and the frame's draw (the GPUI test
+/// platform: no present; the app's `b3 --bench completion-popup` measures the presented
+/// frame). Narrowing keys and Backspaces alternate, so the list keeps refiltering both ways.
+/// `#[ignore = "perf"]`, `HACIVAT_PERF=1`, `--release`.
+#[gpui::test]
+#[ignore = "perf"]
+fn refilter_frame_16ms(cx: &mut TestAppContext) {
+    if std::env::var("HACIVAT_PERF").as_deref() != Ok("1") {
+        return;
+    }
+    let mut doc = String::with_capacity(50_000 * 42);
+    for i in 0..50_000 {
+        doc.push_str(&format!("SELECT c{i}, name FROM orders WHERE id = {i};\n"));
+    }
+    doc.push_str("SELECT * FROM ");
+    let labels: Vec<String> = (0..200)
+        .map(|i| format!("customer_order_item_{i:03}_archive"))
+        .collect();
+    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let fake = Fake::with(items(&refs));
+    let mut o = open(cx, &doc, fake);
+    type_and_wait(&mut o, "c");
+    assert!(popup(&o).is_some(), "the popup opened");
+    let keys = ["u", "s", "t"];
+    let mut took = Vec::new();
+    for round in 0..110 {
+        for k in keys {
+            let started = std::time::Instant::now();
+            type_text(&mut o, k);
+            draw(o.vcx);
+            took.push(started.elapsed());
+        }
+        for _ in keys {
+            let started = std::time::Instant::now();
+            press(&mut o, "backspace");
+            draw(o.vcx);
+            took.push(started.elapsed());
+        }
+        if round == 0 {
+            took.clear();
+        }
+        assert!(popup(&o).is_some(), "the popup stays open while refiltering");
+    }
+    took.sort_unstable();
+    let n = took.len();
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    let at = |q: usize| ms(took[(n * q).div_ceil(100).saturating_sub(1).min(n - 1)]);
+    let (p50, p95, p99, max) = (at(50), at(95), at(99), ms(took[n - 1]));
+    let pass = p95 <= 16.0;
+    println!(
+        "bench-ide: {{\"id\":\"P12\",\"name\":\"refilter_frame_16ms\",\"n\":{n},\"best_ms\":{:.4},\"p50_ms\":{p50:.4},\"p95_ms\":{p95:.4},\"p99_ms\":{p99:.4},\"max_ms\":{max:.4},\"stat\":\"p95\",\"budget_ms\":16.0000,\"pass\":{pass},\"items\":200,\"lines\":50000}}",
+        ms(took[0])
+    );
+    assert!(pass, "P12: refilter p95 {p95:.2} ms");
+}

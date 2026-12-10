@@ -41,5 +41,10 @@ pub use required::{
     AllowedChildren, Req, TokenReq, children_allowed, children_allowed_with, meets_requirements,
     required_alternatives,
 };
+// ## m5-t43-perf: the green forms Strict's single walk reads (R-M5-93).
+pub use required::{
+    GreenNodeData, GreenTokenData, children_allowed_with_green, green_kind,
+    meets_requirements_green,
+};
 pub use sql_text::{TextRange, TextSize};
 pub use stmt_kind::StmtKind;

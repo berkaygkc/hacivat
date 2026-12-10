@@ -316,9 +316,41 @@ pub fn sort_rows(
         }
         columns.push(values);
     }
+    // ## m5-t43-perf (the Task 41 carry): an ICU-collated key's text values get their sort keys
+    // once per row (`Comparator::write_text_key`); two rows that both have one compare by their
+    // bytes, which orders exactly as the collator does. Any other pair asks the comparator.
+    let mut text_keys: Vec<Option<TextKeys>> = Vec::with_capacity(keys.len());
+    for (key, values) in keys.iter().zip(&columns) {
+        if !key.cmp.has_text_keys() {
+            text_keys.push(None);
+            continue;
+        }
+        let mut k = TextKeys {
+            bytes: Vec::new(),
+            spans: Vec::with_capacity(values.len()),
+        };
+        for (row, v) in values.iter().enumerate() {
+            if row as u64 % EXTRACT_CHECK == EXTRACT_CHECK - 1 && cancelled() {
+                return Err(Cancelled);
+            }
+            let start = k.bytes.len();
+            k.spans.push(if key.cmp.write_text_key(*v, &mut k.bytes) {
+                (start, k.bytes.len())
+            } else {
+                (usize::MAX, 0)
+            });
+        }
+        text_keys.push(Some(k));
+    }
     let cmp = |a: u64, b: u64| {
-        for (key, values) in keys.iter().zip(&columns) {
-            let o = key.cmp.cmp(values[a as usize], values[b as usize]);
+        for ((key, values), tk) in keys.iter().zip(&columns).zip(&text_keys) {
+            let keyed = tk
+                .as_ref()
+                .and_then(|k| Some((k.get(a as usize)?, k.get(b as usize)?)));
+            let o = match keyed {
+                Some((x, y)) => x.cmp(y),
+                None => key.cmp.cmp(values[a as usize], values[b as usize]),
+            };
             let o = if key.desc { o.reverse() } else { o };
             if o != std::cmp::Ordering::Equal {
                 return o;
@@ -327,6 +359,21 @@ pub fn sort_rows(
         std::cmp::Ordering::Equal
     };
     stable_order(rows, &cmp, cancelled)
+}
+
+// ## m5-t43-perf
+/// One sort key's ICU sort keys, one span per row in a shared buffer (`(usize::MAX, 0)`: the
+/// row's value has none, it compares through the comparator).
+struct TextKeys {
+    bytes: Vec<u8>,
+    spans: Vec<(usize, usize)>,
+}
+
+impl TextKeys {
+    fn get(&self, row: usize) -> Option<&[u8]> {
+        let (start, end) = *self.spans.get(row)?;
+        (start != usize::MAX).then(|| &self.bytes[start..end])
+    }
 }
 
 // ---- the state --------------------------------------------------------------------------------

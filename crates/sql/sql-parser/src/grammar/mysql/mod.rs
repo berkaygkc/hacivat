@@ -725,6 +725,14 @@ type Bound = Option<(u16, u16)>;
 /// Whether MariaDB reserves `word` at `version` (ASCII case-insensitive). An unknown version
 /// reads the newest list (as the keyword tables do).
 pub(crate) fn mariadb_reserved(word: &str, version: Option<ServerVersion>) -> bool {
+    // ## m5-t43-perf (R-M5-93): a word no entry can equal skips the scan (`WordFilter`).
+    static WORDS: std::sync::OnceLock<crate::word_filter::WordFilter> = std::sync::OnceLock::new();
+    let words = WORDS.get_or_init(|| {
+        crate::word_filter::WordFilter::of(MARIADB_RESERVED.iter().map(|(w, _, _)| *w))
+    });
+    if !words.may(word) {
+        return false;
+    }
     MARIADB_RESERVED.iter().any(|(w, from, before)| {
         w.eq_ignore_ascii_case(word)
             && match version {

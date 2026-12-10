@@ -28,7 +28,54 @@
 use sql_syntax::{SyntaxKind, SyntaxNode, SyntaxToken, TextRange};
 
 /// The first literal of `root` the server's scanner or `base_yylex` would refuse.
+///
+/// ## m5-t43-perf (R-M5-93): the scan below builds a red token for every token of the tree; it
+/// runs only when the green tree holds a token it could refuse ([`may_refuse`]: an `E'…'` or
+/// `U&'…'` string, a `U&"…"` identifier, an empty `""` identifier, a `$n` past `INT_MAX`), so
+/// a tree without one answers `None` without it, as the scan would.
 pub(crate) fn first_refused(root: &SyntaxNode) -> Option<TextRange> {
+    if !may_refuse(root.green()) {
+        return None;
+    }
+    first_refused_scan(root)
+}
+
+/// Whether some token of `node` is one [`first_refused_scan`] can refuse. The scan refuses only
+/// at a token it looks at, of these kinds and with these predicates (a plain `'…'` string, and
+/// the continuation segments it skips, never are), so `false` means it answers `None`.
+fn may_refuse(node: &sql_syntax::GreenNodeData) -> bool {
+    let mut stack = vec![node.children()];
+    while let Some(top) = stack.last_mut() {
+        let Some(child) = top.next() else {
+            stack.pop();
+            continue;
+        };
+        match child {
+            rowan::NodeOrToken::Node(n) => stack.push(n.children()),
+            rowan::NodeOrToken::Token(t) => {
+                let text = t.text();
+                let possible = match sql_syntax::green_kind(t.kind()) {
+                    SyntaxKind::STRING => starts_with_ci(text, "E'") || starts_with_ci(text, "U&'"),
+                    SyntaxKind::UNICODE_QUOTED_IDENT => true,
+                    SyntaxKind::QUOTED_IDENT => {
+                        text.starts_with('"') && quoted_body(text.as_bytes(), b'"').is_empty()
+                    }
+                    SyntaxKind::POSITIONAL_PARAM => text
+                        .strip_prefix('$')
+                        .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()) && !fits_i32(n)),
+                    _ => false,
+                };
+                if possible {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The scan [`first_refused`] runs (every token of `root`, in order).
+pub(crate) fn first_refused_scan(root: &SyntaxNode) -> Option<TextRange> {
     let tokens: Vec<SyntaxToken> = root
         .descendants_with_tokens()
         .filter_map(|e| e.into_token())

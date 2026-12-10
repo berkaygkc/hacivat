@@ -10205,3 +10205,95 @@ ruled as R-M5-100, and the minors F2, F3, F5, F6.)
   - **T27:** `same_kind` (`sql-safety/src/backend/own.rs`) treats every `Explain { .. }` pair as
     the same kind; a difference in `Explain { analyze }` between our reading and the second
     opinion should be a `ParserDisagreement`, so it fails closed.
+
+## m5-t43-perf — the M5 performance gates (P1–P13) and the fixes they asked for
+
+(Task 43, on the m5 tip `29016cd0`. The numbers, the machine and the raw `bench-ide:` lines are
+in `docs/benchmarks/m5.md`; this section records the decisions.)
+
+- **The perf tests** (`#[ignore = "perf"]`, run only with `HACIVAT_PERF=1`, in `--release`).
+  Every measure prints one `bench-ide: {json}` line *before* its assertion, so a missed budget
+  still leaves its number:
+  - `sql-testkit/src/perf.rs` holds the shared helpers: nearest-rank statistics, the line
+    format, a seeded SplitMix64, the seed-schema workload generator (mixed DQL/DML/DDL per
+    dialect) and the 160k-column `MemCatalog` JSON.
+  - The test files:
+    - `sql-ide/tests/perf_m5.rs`: P1 ×6, P3 and P4 (the engine's part), P6, plus the T25, T33a
+      and T41 reports.
+    - `hacivat-sql-editor/tests/perf_m5.rs`: P1 and P6 over M4's `SnapshotView`.
+    - `sql-sema/tests/memory.rs`: `memory_2mb_under_64mb` (P5).
+    - `hacivat-ui-editor/tests/perf_m5.rs`: P9, P11 ×2.
+    - `hacivat-ui-editor/tests/completion_popup.rs`: `refilter_frame_16ms` (P12).
+    - `sql-parser`, `sql-safety` and `sql-fmt` `tests/perf_m5.rs`: P7, P8, P8b and P13.
+- **`cargo xtask bench-ide [--check-budget] [--out f] [--only crate]`** replaces the exit-2 stub.
+  - It runs each perf suite as `cargo test --release --locked -p X --test T -- --ignored
+    --nocapture --test-threads 1`, with `HACIVAT_PERF=1`. xtask takes no SQL crate, per T1a I3.
+  - It collects the `bench-ide:` lines and writes `target/bench-ide.json` (schema 1).
+  - Without `--check-budget` the run is a relative signal (hosted CI, L2). With it, a failed
+    suite or a `"pass":false` line fails the command.
+- **The app bench** (`b3`, feature `bench`) gains these modes:
+  - `completion-popup`: P2, explicit invoke → the first presented frame with the popup placed,
+    and P12, a refilter key → its presented frame. Both are measured at the end of line 25,000
+    of the 50k-line fixture, with an edit before every invoke, so the chunked passes run
+    (T36 minor 3).
+  - `typing-with-analysis`: P3, graded as `typing`.
+  - `open-2mb`: the plan's name for `open` (P4).
+
+  `completion_snapshot_view` and `classify_while_formatting` are engine tests rather than app
+  modes. The first is P1 over `SnapshotView` in `hacivat-sql-editor`. The second is P8b in
+  `sql-safety`. Neither needs a window to measure what its budget names.
+- **Incremental split in sema** (fixes P1 and P3; closes the `## m5-t25` and `## m5-t36` carry
+  "`split` is O(n) per keystroke"):
+  - Before, the `split` query built a new `SqlDocument` from the whole text on every revision.
+    That meant lexing and splitting 1 MB for each keystroke, about 20 ms.
+  - Now sema keeps each open file's last split `SqlDocument` in a side cache (`Shared::docs`,
+    not a salsa input). The next revision applies the change to it as one edit, the bytes
+    between the common prefix and the common suffix, snapped to character boundaries in both
+    texts. `SqlDocument::apply` relexes from the nearest exact state and resplits a window; by
+    its own contract (M3b Task 5) it answers what a document built from the new text answers.
+  - The cache is checked against the text and is rebuilt when the dialect or flavor differs.
+    `close` drops it.
+  - The answer is the same with or without the cache. The tests are `backdating.rs`
+    `split_cache::*`: a 64-case proptest of random edit sequences (strings, comments, dollar
+    quotes, `DELIMITER`, multi-byte letters, a dialect switch, a close and reopen), each step
+    compared with a fresh database on the segments, statements and diagnostics.
+  - This is preferred to handing the worker's split to salsa as inputs (the documented
+    fallback): no new input, and no ordering between the worker's and the host's revisions.
+- **`stmt_if_not_exists` is memoized**, keyed like `stmt_effects` (fixes P1 Script mode). Before,
+  every run of `script_effects` (every text edit, in Script mode) parsed each `CREATE TABLE …
+  IF NOT EXISTS` of the file again and read its effects a second time. The value is the same
+  function of the same inputs.
+- **`OverlayView::relations` folds each base name once** (P1 Script mode). Before, each relation
+  the overlay defines was looked for in the base list by folding every base name again, which is
+  O(base × overlay) folds. Now the overlay keys that a base relation has are collected in the
+  base pass. The output (list and order) is unchanged, and a schema whose relations the overlay
+  did not touch answers the base list itself.
+- **`touched` memoizes `range_items` per query level** for the length of a walk. This is the T41
+  title job: 44 ms → 3 ms for the 10 KB unit. Each qualified column reference walked its level's
+  whole subtree, select list included, which is quadratic in a long select list. The tree does
+  not change during a walk, so the cache is exact. The classifier's touched walk gets the same
+  gain.
+- **ICU sort keys** (the `## m5-t41` carry):
+  - `Comparator::has_text_keys` and `write_text_key` (`hacivat-values`) give an ICU-collated
+    text value its `icu_collator` sort key, without truncation and with the PAD SPACE trim
+    applied.
+  - `sort_rows` builds the keys once per row for an ICU-collated sort key. Two rows that both
+    have one compare by bytes; any other pair asks the comparator.
+  - Tests:
+    - `compare.rs` `sort_keys::keys_order_as_the_comparator`: a proptest over Turkish letters,
+      combining marks and spaces showing that key order equals `Comparator::cmp`.
+    - `keys_exist_only_for_icu_text`.
+    - `results_sort.rs` `icu_sort_keys_order_as_the_collator`: 70,000 mixed rows (text, NULL
+      and integers) under three Turkish collations, ascending, descending and on two keys,
+      equal to a stable sort with the comparator.
+- **`PreviewRunner` runs on the host's parse pool** (the `## m5-t42` deviation 5 carry). It uses
+  `AnalysisHost::current()`, which never starts a host, so a Settings page alone still starts
+  none. Without a host it keeps its own big-stack thread. A panicking job still cancels the
+  receiver.
+- **Open (with the measure and the proposal, not loosened):** see `docs/benchmarks/m5.md` §4.
+  - The T39 F2 refine queue lives on the T39 branches.
+  - T32's per-rule budget in thread CPU time needs `clock_gettime(CLOCK_THREAD_CPUTIME_ID)`, a
+    manifest change.
+  - T33a: completion in one 50,000-item statement.
+  - Diagnostics aging.
+  - The 50,000-statement worker-pass measures.

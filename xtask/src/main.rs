@@ -19,7 +19,7 @@ mod gen_pg_visitor;
 mod minicat;
 // ## m4b-demofix-4 (F19): the dev `.app` around a built binary.
 mod bundle_macos;
-// ## m5-t01a-seams: exit-2 stubs until their tasks (Task 3 `gen-syntax`, Task 43 `bench-ide`).
+// ## m5-t01a-seams: `gen-syntax` (Task 3) and `bench-ide` (## m5-t43-perf: the M5 perf gates).
 mod bench_ide;
 mod gen_syntax;
 
@@ -31,13 +31,6 @@ use std::process::ExitCode;
 pub fn workspace_root() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     manifest.parent().unwrap_or(manifest).to_path_buf()
-}
-
-// ## m3b-t01a-seams
-/// A command whose task has not landed: says which task fills it and exits 2.
-pub fn not_yet(command: &str, owner: &str) -> ExitCode {
-    eprintln!("xtask {command}: not implemented yet ({owner} fills it)");
-    ExitCode::from(2)
 }
 
 fn main() -> ExitCode {

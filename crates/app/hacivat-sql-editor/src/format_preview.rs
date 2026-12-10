@@ -6,7 +6,8 @@
 //! Splitting, parsing and formatting never run on the UI thread (R-M5-25): [`PreviewRunner`]
 //! runs each request on a big-stack thread of its own (`PARSER_STACK_BYTES`, as the parse
 //! pool's one-off fallback does; a request is one click, never a stream) and answers on a
-//! channel. It needs no pool or host, so the Settings page starts none.
+//! channel. It needs no pool or host, so the Settings page starts none. ## m5-t43-perf: when
+//! the app holds the analysis host, the request runs on its parse pool instead.
 //! [`format_options`] maps the `[format]` settings (`hacivat-settings`' `FormatSettings`: the
 //! preset, then each option the user set) onto `sql_fmt::FormatOptions`; Task 40's commands use
 //! the same mapping.
@@ -141,9 +142,22 @@ impl PreviewRunner {
         job: impl FnOnce() -> Preview + Send + 'static,
     ) -> oneshot::Receiver<Preview> {
         let (tx, rx) = oneshot::channel();
-        let _ = sql_text::stack::spawn_big_stack("hacivat-format-preview".into(), move || {
+        let job = move || {
             let _ = tx.send(job());
-        });
+        };
+        // ## m5-t43-perf (the `## m5-t42` deviation 5 carry): on the analysis host's parse pool
+        // when the app holds one (`AnalysisHost::current`, which never starts a host, so a
+        // Settings page alone still starts none); else a big-stack thread of its own. A job
+        // that panics drops `tx` either way (the pool's workers catch it): the receiver is
+        // cancelled.
+        match crate::host::AnalysisHost::current() {
+            Some(host) => {
+                let _ = host.pool().spawn(Box::new(job));
+            }
+            None => {
+                let _ = sql_text::stack::spawn_big_stack("hacivat-format-preview".into(), job);
+            }
+        }
         rx
     }
 }
@@ -307,5 +321,28 @@ mod tests {
         // cancelled), it never hangs.
         let rx = runner.run(|| panic!("a failing preview job"));
         assert!(futures::executor::block_on(rx).is_err());
+    }
+
+    // ## m5-t43-perf
+    /// With the app's host held, a preview runs on its parse pool (a `hacivat-parse-*`
+    /// thread), answers, and a panicking job still cancels the receiver and leaves the pool
+    /// working.
+    #[test]
+    fn the_runner_uses_the_hosts_pool_when_the_app_holds_one() {
+        let host = crate::host::AnalysisHost::shared();
+        let runner = PreviewRunner::new();
+        let rx = runner.run(|| Preview {
+            text: std::thread::current().name().unwrap_or("").to_owned(),
+            spans: Vec::new(),
+            skipped: 0,
+        });
+        let name = futures::executor::block_on(rx).expect("an answer").text;
+        assert!(name.starts_with("hacivat-parse-"), "{name}");
+        let rx = runner.run(|| panic!("a failing preview job"));
+        assert!(futures::executor::block_on(rx).is_err());
+        let p = futures::executor::block_on(runner.format(FormatOptions::default()))
+            .expect("the pool still answers");
+        assert!(p.text.starts_with("SELECT"));
+        drop(host);
     }
 }

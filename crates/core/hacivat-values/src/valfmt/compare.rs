@@ -396,6 +396,40 @@ impl Comparator {
             }
         }
     }
+
+    // ## m5-t43-perf (the Task 41 carry: an ICU sort cost about 24× a code-point sort)
+    /// Whether this column's text has precomputed sort keys ([`Comparator::write_text_key`]):
+    /// an ICU collation and no enum labels.
+    pub fn has_text_keys(&self) -> bool {
+        matches!(self.text, TextOrder::Icu(_)) && self.labels.is_none()
+    }
+
+    /// Appends `v`'s ICU sort key to `out` and answers `true` when `v` is text under a keyed
+    /// collation ([`Comparator::has_text_keys`]); otherwise writes nothing and answers `false`.
+    ///
+    /// For any two values `a`, `b` this answers `true` for, `cmp(a, b)` equals the bytewise
+    /// order of their keys (ICU4X's sort keys at the collator's strength, after the PAD SPACE
+    /// cut): a sort compares keys made once per row instead of collating each pair.
+    pub fn write_text_key(&self, v: ValueRef<'_>, out: &mut Vec<u8>) -> bool {
+        let TextOrder::Icu(c) = &self.text else {
+            return false;
+        };
+        if self.labels.is_some() {
+            return false;
+        }
+        let v = untruncated(v);
+        if self.kind(v) != Kind::Text {
+            return false;
+        }
+        let x = text_str(&v);
+        let end = if self.pad_space {
+            x.len() - x.bytes().rev().take_while(|c| *c == b' ').count()
+        } else {
+            x.len()
+        };
+        let Ok(()) = c.write_sort_key_to(&x[..end], out);
+        true
+    }
 }
 
 /// The kinds a column's values order by when they differ (module docs), NULL apart.

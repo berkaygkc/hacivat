@@ -30,6 +30,8 @@
 
 pub mod b1_real;
 pub mod b3;
+// ## m5-t43-perf (named line): the M5 modes of `b3` (the completion popup, P2 and P12).
+pub mod m5;
 // ## m4-t29-g1-bench (named line): G1, the cached catalog on screen at the 160k-column scale.
 pub mod catalog;
 

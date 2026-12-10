@@ -45,6 +45,8 @@ pub mod parser;
 mod probe;
 mod strict;
 pub mod token_set;
+// ## m5-t43-perf
+mod word_filter;
 // The dispatch tables (Task 4a) and the core grammar (Task 4b); some row fields and recovery
 // sets are read only by the dialect grammars of Tasks 13-17 and by tests.
 #[allow(dead_code)]

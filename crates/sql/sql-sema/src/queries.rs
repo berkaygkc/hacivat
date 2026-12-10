@@ -125,8 +125,7 @@ pub(crate) struct SplitOut {
 pub(crate) fn split(db: &dyn SemaDb, file: SourceFile) -> Arc<SplitOut> {
     ran(db, "split", || format!("{}", file.id(db).0));
     let text = file.text(db);
-    let doc = SqlDocument::new(String::from(&*text), file.dialect(db), file.flavor(db));
-    let snap = doc.snapshot();
+    let snap = document(db, file.id(db), &text, file.dialect(db), file.flavor(db));
     let split = snap.editor_split();
     let piece =
         |r: TextRange| Arc::<str>::from(&text[usize::from(r.start())..usize::from(r.end())]);
@@ -194,6 +193,105 @@ pub(crate) fn split(db: &dyn SemaDb, file: SourceFile) -> Arc<SplitOut> {
         segments,
         bytes: text.len(),
     })
+}
+
+// ## m5-t43-perf
+/// A file's last split document and the context it was split in.
+pub(crate) struct LastDoc {
+    ctx: DialectCtx,
+    flavor: ClientFlavor,
+    doc: SqlDocument,
+}
+
+/// The snapshot of `text` split in `ctx` and `flavor`: the file's last document with the change
+/// applied when there is one in the same context (`SqlDocument::apply` relexes from the nearest
+/// exact state and resplits a window around the change, answering what a document built from
+/// the new text does), else a new document. The change is the text between the common prefix
+/// and the common suffix of the two texts (on character boundaries). ADR 0010 `## m5-t43-perf`:
+/// a keystroke in a 1 MB file no longer lexes and splits the whole file.
+fn document(
+    db: &dyn SemaDb,
+    id: crate::FileId,
+    text: &str,
+    ctx: DialectCtx,
+    flavor: ClientFlavor,
+) -> sql_split::DocSnapshot {
+    let docs = &db.shared().docs;
+    let last = docs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&id);
+    let doc = match last {
+        Some(mut last) if last.ctx == ctx && last.flavor == flavor => {
+            let edit = change(last.doc.text(), text);
+            match edit {
+                None => Some(last.doc),
+                Some(edit) => last.doc.apply(&[edit]).ok().map(|_| last.doc),
+            }
+        }
+        _ => None,
+    };
+    let doc = doc
+        .filter(|d| d.text() == text)
+        .unwrap_or_else(|| SqlDocument::new(String::from(text), ctx, flavor));
+    let snap = doc.snapshot();
+    docs.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(id, LastDoc { ctx, flavor, doc });
+    snap
+}
+
+/// The single edit that turns `old` into `new`: the bytes between their common prefix and
+/// their common suffix (the suffix not overlapping the prefix), both ends on character
+/// boundaries of both texts; `None` when they are equal.
+pub(crate) fn change(old: &str, new: &str) -> Option<sql_text::TextEdit> {
+    if old == new {
+        return None;
+    }
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let mut p = common_prefix(a, b);
+    let room = a.len().min(b.len()) - p;
+    let mut s = common_prefix_rev(&a[a.len() - room..], &b[b.len() - room..]);
+    while !(old.is_char_boundary(p) && new.is_char_boundary(p)) {
+        p -= 1;
+    }
+    while !(old.is_char_boundary(a.len() - s) && new.is_char_boundary(b.len() - s)) {
+        s -= 1;
+    }
+    let size = |n: usize| sql_text::TextSize::from(u32::try_from(n).unwrap_or(u32::MAX));
+    Some(sql_text::TextEdit {
+        delete: TextRange::new(size(p), size(a.len() - s)),
+        insert: new[p..b.len() - s].to_owned(),
+    })
+}
+
+/// How many leading bytes `a` and `b` share (blocks compared with `memcmp` first).
+fn common_prefix(a: &[u8], b: &[u8]) -> usize {
+    const BLOCK: usize = 256;
+    let n = a.len().min(b.len());
+    let mut i = 0;
+    while i + BLOCK <= n && a[i..i + BLOCK] == b[i..i + BLOCK] {
+        i += BLOCK;
+    }
+    while i < n && a[i] == b[i] {
+        i += 1;
+    }
+    i
+}
+
+/// How many trailing bytes `a` and `b` share.
+fn common_prefix_rev(a: &[u8], b: &[u8]) -> usize {
+    const BLOCK: usize = 256;
+    let n = a.len().min(b.len());
+    let (la, lb) = (a.len(), b.len());
+    let mut i = 0;
+    while i + BLOCK <= n && a[la - i - BLOCK..la - i] == b[lb - i - BLOCK..lb - i] {
+        i += BLOCK;
+    }
+    while i < n && a[la - i - 1] == b[lb - i - 1] {
+        i += 1;
+    }
+    i
 }
 
 /// A file's split without ranges.
@@ -452,7 +550,7 @@ pub(crate) fn script_effects(db: &dyn SemaDb, file: SourceFile) -> Arc<EffectsOu
             UnitKind::Stmt => {
                 let s = StmtText::new(db, d, text.clone());
                 let e = stmt_effects(db, s, ident.clone());
-                let alt = if_not_exists(db, s, &e, ident.as_ref());
+                let alt = stmt_if_not_exists(db, s, ident.clone());
                 (e, alt)
             }
             UnitKind::Client => (Arc::new(client_command_effects(text, flavor)), None),
@@ -464,6 +562,21 @@ pub(crate) fn script_effects(db: &dyn SemaDb, file: SourceFile) -> Arc<EffectsOu
         }
     }
     Arc::new(out)
+}
+
+// ## m5-t43-perf
+/// [`if_not_exists`] of one statement, memoized like [`stmt_effects`] (same key): before, every
+/// run of [`script_effects`] (every edit that changes a statement's text, in Script mode)
+/// parsed each `CREATE TABLE … IF NOT EXISTS` of the file again and read its effects a second
+/// time.
+#[salsa::tracked(returns(clone))]
+pub(crate) fn stmt_if_not_exists<'db>(
+    db: &'db dyn SemaDb,
+    s: StmtText<'db>,
+    ident: Option<IdentCtx>,
+) -> Option<Arc<IfNotExists>> {
+    let e = stmt_effects(db, s, ident.clone());
+    if_not_exists(db, s, &e, ident.as_ref())
 }
 
 /// `CREATE TABLE [schema.]t IF NOT EXISTS (…)` (not temporary, no `ON COMMIT`), which the

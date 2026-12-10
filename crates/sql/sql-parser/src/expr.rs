@@ -36,6 +36,7 @@ use crate::grammar::core::{
 use crate::grammar::pg::expr as pg;
 use crate::marker::CompletedMarker;
 use crate::parser::Parser;
+use crate::word_filter::WordFilter;
 
 /// One expression, or `None` when none starts here (nothing consumed; the caller reports the
 /// missing expression).
@@ -45,7 +46,46 @@ pub(crate) fn expr(p: &mut Parser<'_>) -> Option<CompletedMarker> {
 
 /// Whether `word` is an operator word of the dialect (it never starts a name in an expression).
 pub(crate) fn is_operator_word(p: &Parser<'_>, word: &str) -> bool {
-    prec_table(p.ctx().id).is_some_and(|t| t.names_operator_word(word, p.ctx().modes))
+    may_start_op(p, word)
+        && prec_table(p.ctx().id).is_some_and(|t| t.names_operator_word(word, p.ctx().modes))
+}
+
+// ## m5-t43-perf (R-M5-93): every word after an operand (`AS`, `FROM`, `THEN`, `END`, …) asked
+// the precedence table, which compares it with every spelling of every row. The first words of
+// the table's own spellings (every row, every mode, every form) answer "no spelling starts with
+// this word" first (`WordFilter`), so `PrecTable::{infix, prefix, names_operator_word}` are asked
+// only when they might answer something else than `None` / `false`.
+
+/// The filter of `d`'s table: the same table `prec_table(d)` answers.
+fn op_words(d: sql_dialect::DialectId) -> Option<&'static WordFilter> {
+    use sql_dialect::DialectId as D;
+    use std::sync::OnceLock;
+    static PG: OnceLock<Option<WordFilter>> = OnceLock::new();
+    static MYSQL: OnceLock<Option<WordFilter>> = OnceLock::new();
+    static SQLITE: OnceLock<Option<WordFilter>> = OnceLock::new();
+    let cell = match d {
+        D::Postgres | D::PgWire(_) => &PG,
+        D::MySql | D::MariaDb => &MYSQL,
+        D::Sqlite => &SQLITE,
+        _ => return None,
+    };
+    cell.get_or_init(|| {
+        prec_table(d).map(|t| {
+            WordFilter::of(
+                t.rows
+                    .iter()
+                    .flat_map(|r| &r.ops)
+                    .map(|op| op.split(' ').next().unwrap_or(op)),
+            )
+        })
+    })
+    .as_ref()
+}
+
+/// Whether the dialect's table may spell an operator whose first word is `word` (`true` when
+/// the dialect has no filter: ask the table).
+fn may_start_op(p: &Parser<'_>, word: &str) -> bool {
+    op_words(p.ctx().id).is_none_or(|f| f.may(word))
 }
 
 /// An operator found at the current token.
@@ -129,6 +169,9 @@ fn peek_infix<'t>(p: &Parser<'_>, t: &'t PrecTable) -> Option<Op<'t>> {
                 return matches!(m.row.form, Form::In | Form::Between | Form::Like)
                     .then_some(Op { m, negated: true });
             }
+            if !may_start_op(p, w1) {
+                return None;
+            }
             let w2 = (p.nth(1) == K::WORD).then(|| p.nth_text(1));
             found(t.infix(w1, w2, modes)?)
         }
@@ -160,6 +203,9 @@ fn peek_prefix<'t>(p: &Parser<'_>, t: &'t PrecTable) -> Option<OpMatch<'t>> {
             })
         }
         K::WORD => {
+            if !may_start_op(p, p.current_text()) {
+                return None;
+            }
             let m = t.prefix(p.current_text(), None, modes)?;
             // MySQL `INTERVAL` needs an operand; `NOT` and `BINARY` too (a lone word is a name).
             let next = p.nth(1);
@@ -719,4 +765,50 @@ fn field(p: &mut Parser<'_>, lhs: CompletedMarker) -> CompletedMarker {
         atom::field_part(p);
     }
     m.complete(p, K::FIELD_EXPR)
+}
+
+#[cfg(test)]
+mod op_words_tests {
+    use sql_dialect::prec::prec_table;
+    use sql_dialect::{DialectId, LexModes};
+
+    use super::op_words;
+
+    /// ## m5-t43-perf: the filter never refuses a word some spelling starts with (any case, any
+    /// mode), so the table's answers are unchanged; and it refuses the common words after an
+    /// operand, so they skip the table.
+    #[test]
+    fn the_operator_word_filter_refuses_only_non_operator_words() {
+        for d in [
+            DialectId::Postgres,
+            DialectId::MySql,
+            DialectId::MariaDb,
+            DialectId::Sqlite,
+        ] {
+            let t = prec_table(d).unwrap();
+            let f = op_words(d).unwrap();
+            for op in t.rows.iter().flat_map(|r| &r.ops) {
+                let first = op.split(' ').next().unwrap();
+                for w in [
+                    first.to_string(),
+                    first.to_ascii_lowercase(),
+                    first.to_ascii_uppercase(),
+                ] {
+                    assert!(f.may(&w), "{d:?}: {op:?}");
+                }
+            }
+            let modes = LexModes::default_for(d);
+            let mut refused = 0;
+            for w in ["FROM", "then", "End", "WHEN", "else", "where", "x", "c12"] {
+                if !f.may(w) {
+                    refused += 1;
+                    // A refused word is no operator: the table says so too.
+                    assert!(!t.names_operator_word(w, modes), "{d:?} {w}");
+                    assert!(t.infix(w, None, modes).is_none(), "{d:?} {w}");
+                    assert!(t.prefix(w, None, modes).is_none(), "{d:?} {w}");
+                }
+            }
+            assert!(refused >= 5, "{d:?}: only {refused} refused");
+        }
+    }
 }

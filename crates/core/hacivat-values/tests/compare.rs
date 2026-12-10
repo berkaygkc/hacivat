@@ -876,3 +876,87 @@ fn trailing_spaces_follow_the_pad_attribute() {
         Ordering::Equal
     );
 }
+
+// ---- ## m5-t43-perf: precomputed ICU sort keys ------------------------------------------------
+
+mod sort_keys {
+    use super::*;
+    use hacivat_values::valfmt::compare::Comparator;
+    use proptest::prelude::*;
+
+    /// Keyed collations, one per strength and PAD SPACE: (engine, name).
+    const KEYED: &[(DbmsKind, &str)] = &[
+        (DbmsKind::Postgres, "tr-x-icu"),
+        (DbmsKind::Postgres, "und-u-ks-level2"),
+        (DbmsKind::Postgres, "tr_TR.utf8"),
+        (DbmsKind::MySql, "utf8mb4_tr_0900_ai_ci"),
+        (DbmsKind::MySql, "utf8mb4_turkish_ci"),
+        (DbmsKind::MariaDb, "utf8mb4_uca1400_turkish_ai_ci"),
+        (DbmsKind::MsSql, "Turkish_CI_AS"),
+    ];
+
+    fn key(cmp: &Comparator, v: ValueRef<'_>) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        cmp.write_text_key(v, &mut out).then_some(out)
+    }
+
+    /// Every keyed collation gives text keys; code point, fallbacks, no collation and enum
+    /// labels do not; a non-text value never has a key.
+    #[test]
+    fn keys_exist_only_for_icu_text() {
+        let t = text_type();
+        for &(engine, name) in KEYED {
+            let c = comparator_for(&facts(&t, engine), Some(name));
+            assert!(c.has_text_keys(), "{name}");
+            assert!(key(&c, ValueRef::Text("Irmak")).is_some(), "{name}");
+            assert!(key(&c, ValueRef::Int(1)).is_none(), "{name}");
+            assert!(key(&c, ValueRef::Null).is_none(), "{name}");
+        }
+        for (engine, name) in [
+            (DbmsKind::Postgres, None),
+            (DbmsKind::Postgres, Some("C")),
+            (DbmsKind::MySql, Some("utf8mb4_general_ci")),
+            (DbmsKind::Sqlite, Some("NOCASE")),
+        ] {
+            let c = comparator_for(&facts(&t, engine), name);
+            assert!(!c.has_text_keys(), "{name:?}");
+            assert!(key(&c, ValueRef::Text("Irmak")).is_none(), "{name:?}");
+        }
+        let labels: Arc<[Arc<str>]> = Arc::from([Arc::from("b"), Arc::from("a")]);
+        let e = LogicalType::Enum(labels);
+        let c = comparator_for(&facts(&e, DbmsKind::Postgres), Some("tr-x-icu"));
+        assert!(!c.has_text_keys());
+        assert!(key(&c, ValueRef::Text("a")).is_none());
+    }
+
+    /// Words over what a Turkish sort tells apart (dotted and dotless i in both cases, the
+    /// cedillas and breves, umlauts), accents precomposed and combining, spaces (PAD SPACE),
+    /// digits and punctuation.
+    fn word() -> impl Strategy<Value = String> {
+        proptest::collection::vec(
+            prop::sample::select(vec![
+                "a", "A", "c", "ç", "Ç", "g", "ğ", "Ğ", "i", "ı", "I", "İ", "o", "ö", "Ö", "s",
+                "ş", "Ş", "u", "ü", "Ü", "z", "é", "e\u{301}", "i\u{307}", " ", "1", "9", "-",
+                "ß", "æ",
+            ]),
+            0..8,
+        )
+        .prop_map(|parts| parts.concat())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(3_000))]
+
+        /// The keys order exactly as the comparator does, for every keyed collation.
+        #[test]
+        fn keys_order_as_the_comparator(a in word(), b in word()) {
+            let t = text_type();
+            for &(engine, name) in KEYED {
+                let c = comparator_for(&facts(&t, engine), Some(name));
+                let (va, vb) = (ValueRef::Text(&a), ValueRef::Text(&b));
+                let (ka, kb) = (key(&c, va).unwrap(), key(&c, vb).unwrap());
+                prop_assert_eq!(ka.cmp(&kb), c.cmp(va, vb), "{} {:?} {:?}", name, a, b);
+            }
+        }
+    }
+}

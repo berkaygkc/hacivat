@@ -159,6 +159,13 @@ pub enum Mode {
     TypingMultiCaret,
     TypingWithFolds,
     Typing19Mb,
+    // ## m5-t43-perf
+    /// P2 and P12: the explicit invoke → popup painted, and a refilter key → its frame
+    /// (`super::m5`).
+    CompletionPopup,
+    /// P3: `typing` with the M5 analysis on (the connected console's L2 passes, diagnostics,
+    /// and completion asked at each `.` of the phrase); graded as `typing`.
+    TypingWithAnalysis,
 }
 
 impl Mode {
@@ -174,6 +181,10 @@ impl Mode {
             "typing-multi-caret" => Mode::TypingMultiCaret,
             "typing-with-folds" => Mode::TypingWithFolds,
             "typing-19mb" => Mode::Typing19Mb,
+            // ## m5-t43-perf (`open-2mb`: the plan's name for `open`, P4).
+            "completion-popup" => Mode::CompletionPopup,
+            "typing-with-analysis" => Mode::TypingWithAnalysis,
+            "open-2mb" => Mode::Open,
             _ => return None,
         })
     }
@@ -189,6 +200,7 @@ impl Mode {
                 | Mode::TypingMultiCaret
                 | Mode::TypingWithFolds
                 | Mode::Typing19Mb
+                | Mode::TypingWithAnalysis
         )
     }
 
@@ -206,6 +218,9 @@ impl Mode {
             Mode::TypingMultiCaret => "b3-typing-multi-caret-app",
             Mode::TypingWithFolds => "b3-typing-with-folds-app",
             Mode::Typing19Mb => "b3-typing-19mb-app",
+            // ## m5-t43-perf
+            Mode::CompletionPopup => "b3-completion-popup-app",
+            Mode::TypingWithAnalysis => "b3-typing-with-analysis-app",
         }
     }
 
@@ -218,6 +233,8 @@ impl Mode {
             // ## m3c-t44: the 19 MiB file is over the full tier's 4 MB: Reduced is its truth.
             Mode::TypingMultiCaret | Mode::TypingWithFolds => Some(Tier::Full),
             Mode::Typing19Mb => Some(Tier::Reduced),
+            // ## m5-t43-perf
+            Mode::CompletionPopup | Mode::TypingWithAnalysis => Some(Tier::Full),
         }
     }
 }
@@ -407,8 +424,8 @@ pub struct Args {
     pub any_display: bool,
 }
 
-pub const USAGE: &str = "usage: b3 --file <fixture> --bench typing|typing-long-line|typing-with-results|typing-multi-caret|typing-with-folds|typing-19mb|scroll|open|ime-bounds [--lang tr] [--format tr-TR] [--any-display] [--allow-inactive]\n\
-  typing, typing-with-results, typing-multi-caret, typing-with-folds, open, scroll: --file target/fixtures/b3-50k-t0.sql (gen-sql --lines 50000)\n\
+pub const USAGE: &str = "usage: b3 --file <fixture> --bench typing|typing-long-line|typing-with-results|typing-multi-caret|typing-with-folds|typing-19mb|typing-with-analysis|completion-popup|scroll|open|open-2mb|ime-bounds [--lang tr] [--format tr-TR] [--any-display] [--allow-inactive]\n\
+  typing, typing-with-results, typing-multi-caret, typing-with-folds, typing-with-analysis, completion-popup, open (open-2mb), scroll: --file target/fixtures/b3-50k-t0.sql (gen-sql --lines 50000)\n\
   typing-long-line, ime-bounds: --file target/fixtures/b3-50k.sql (gen-sql --lines 50000 --long-line 100000)\n\
   typing-19mb: --file target/fixtures/b3-19mb.sql (gen-sql --lines 520000; 19-20 MiB, Reduced mode)\n\
   Graded only at >= 118 Hz (any scale) with the tr-TR format applied:\n\
@@ -851,6 +868,53 @@ async fn measure<C: AppContext>(
     if args.mode == Mode::ImeBounds {
         return ime_bounds(cx, ws, sleep, &editor, tier).await;
     }
+    // ## m5-t43-perf: the completion popup (P2, P12; `super::m5`), at the end of line 25,000.
+    if args.mode == Mode::CompletionPopup {
+        let line_end = ws.update(cx, |_, _, cx| {
+            let snap = editor.read(cx).snapshot();
+            (TYPING_LINE <= snap.buffer.len_lines())
+                .then(|| snap.buffer.line_range(TYPING_LINE - 1, false).end)
+        })?;
+        let Some(line_end) = line_end else {
+            bail!("the file has fewer than {TYPING_LINE} lines");
+        };
+        let run = super::m5::completion_popup(cx, ws, sleep, &editor, line_end, label).await?;
+        let outcome = super::m5::popup_outcome(&run);
+        let build = ws.update(cx, |_, window, cx| stamp_run(window, cx))?;
+        println!(
+            "{label}: tier={tier:?} invoke_to_popup samples={}/{} p50={:.2}ms p95={:.2}ms p99={:.2}ms max={:.2}ms budget_p95={}ms; refilter_to_frame samples={} p50={:.2}ms p95={:.2}ms p99={:.2}ms max={:.2}ms budget_p95={}ms; timeouts={} inactive_keys={} rows={} build={} display_hz={:?} display_scale={:?} result={}",
+            run.popup.n,
+            super::m5::SAMPLES,
+            run.popup.p50,
+            run.popup.p95,
+            run.popup.p99,
+            run.popup.max,
+            super::m5::POPUP_BUDGET_MS,
+            run.refilter.n,
+            run.refilter.p50,
+            run.refilter.p95,
+            run.refilter.p99,
+            run.refilter.max,
+            super::m5::REFILTER_BUDGET_MS,
+            run.timeouts,
+            run.inactive,
+            run.rows,
+            build.build,
+            build.display_hz,
+            build.display_scale,
+            outcome.text(),
+        );
+        if let Err(why) = held_through_run(
+            run.inactive,
+            args.allow_inactive,
+            graded,
+            display_ok(build.display_hz, build.display_scale),
+        ) {
+            println!("INVALID: {why}; no JSON written. {PENDING_PO}");
+            return Ok(Outcome::Invalid);
+        }
+        return Ok(outcome);
+    }
     let (script, expected) = place_caret(cx, ws, args.mode, &editor)?;
     // Let the caret's line paint.
     wait_until(
@@ -1105,7 +1169,8 @@ pub(crate) fn place_caret<C: AppContext>(
             Mode::Typing
             | Mode::TypingWithResults
             | Mode::TypingMultiCaret
-            | Mode::TypingWithFolds => {
+            | Mode::TypingWithFolds
+            | Mode::TypingWithAnalysis => {
                 // The fixture's line 25,000 (one line lower under the result's statement).
                 let line = TYPING_LINE - 1 + usize::from(mode == Mode::TypingWithResults);
                 if line >= buffer.len_lines() {
@@ -1135,7 +1200,9 @@ pub(crate) fn place_caret<C: AppContext>(
                 typing_script(TYPING_KEYSTROKES),
             ),
             Mode::Scroll => (0, scroll_script(SCROLL_KEYSTROKES)),
-            Mode::Open | Mode::ImeBounds => bail!("{mode:?} places no caret for typing"),
+            Mode::Open | Mode::ImeBounds | Mode::CompletionPopup => {
+                bail!("{mode:?} places no caret for typing")
+            }
         };
         editor.update(cx, |e, cx| e.select_range(at..at, cx));
         // ## m3c-t44: the carets under the first one, through the editor's own command.
@@ -1841,5 +1908,26 @@ mod tests {
         assert!(err.contains("999 of 1000 folds"), "{err}");
         // Other modes keep nothing in particular.
         assert_eq!(kept_through_run(Mode::Typing, 1, 0), Ok(()));
+    }
+
+    // ## m5-t43-perf
+    #[test]
+    fn the_m5_modes_parse_label_and_need_the_full_tier() {
+        assert_eq!(Mode::parse("completion-popup"), Some(Mode::CompletionPopup));
+        assert_eq!(
+            Mode::parse("typing-with-analysis"),
+            Some(Mode::TypingWithAnalysis)
+        );
+        assert_eq!(Mode::parse("open-2mb"), Some(Mode::Open));
+        assert_eq!(Mode::CompletionPopup.label(), "b3-completion-popup-app");
+        // A typing label: `hacivat-bench` grades it against 16 ms p95.
+        assert!(Mode::TypingWithAnalysis.label().starts_with("b3-typing"));
+        assert!(Mode::TypingWithAnalysis.is_typing());
+        assert!(!Mode::CompletionPopup.is_typing());
+        assert!(!Mode::CompletionPopup.label().starts_with("b3-typing"));
+        for mode in [Mode::CompletionPopup, Mode::TypingWithAnalysis] {
+            assert_eq!(mode.required_tier(), Some(Tier::Full), "{mode:?}");
+            assert!(USAGE.contains(&mode.label()["b3-".len()..mode.label().len() - "-app".len()]));
+        }
     }
 }

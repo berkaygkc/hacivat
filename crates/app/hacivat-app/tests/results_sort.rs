@@ -796,6 +796,81 @@ fn the_job_sorts_a_snapshot_and_stops_when_asked() {
     assert!(sort::sort_rows(&snapshot, &keys, &|| true).is_err());
 }
 
+// ## m5-t43-perf
+/// The ICU sort keys `sort_rows` precomputes order exactly as the collator does: rows of mixed
+/// Turkish words, NULLs, numbers in a text column and PAD SPACE trailing blanks, sorted by a
+/// keyed collation (ascending, descending, and as the second key after a tied first), equal a
+/// stable sort by the column's comparator itself, on one thread and in parallel.
+#[test]
+fn icu_sort_keys_order_as_the_collator() {
+    use hacivat_values::valfmt::compare::comparator_for;
+    use hacivat_values::valfmt::{BinaryDisplay, ColumnFacts};
+    let words = [
+        "İzmir", "izmir", "ılık", "Irmak", "ırmak", "istek", "çam", "Çam", "şeker", "Ömer",
+        "üzüm", "zeytin", "e\u{301}", "é", "a ", "a", "", "İ", "i\u{307}",
+    ];
+    let n = 70_000_usize;
+    let rows: Vec<Vec<Value>> = (0..n)
+        .map(|i| {
+            let name = match i % 23 {
+                0 => Value::Null,
+                1 => Value::Int(i as i64),
+                _ => Value::Text(format!("{}{}", words[(i * 7) % words.len()], i % 5).into()),
+            };
+            vec![Value::Int((i % 3) as i64), name]
+        })
+        .collect();
+    let store = ResultStore::from_rows(schema(), rows.clone(), Completeness::Complete);
+    let snapshot = store.snapshot();
+    let text = LogicalType::Text {
+        max_chars: None,
+        fixed: false,
+    };
+    for (engine, name) in [
+        (hacivat_proto::DbmsKind::Postgres, "tr-x-icu"),
+        (hacivat_proto::DbmsKind::MySql, "utf8mb4_turkish_ci"),
+        (hacivat_proto::DbmsKind::MySql, "utf8mb4_tr_0900_ai_ci"),
+    ] {
+        let reference = comparator_for(
+            &ColumnFacts {
+                logical: &text,
+                native_name: "",
+                id_like: false,
+                binary: BinaryDisplay::Detect,
+                engine,
+            },
+            Some(name),
+        );
+        assert!(reference.has_text_keys(), "{name}");
+        for desc in [false, true] {
+            let spec = SortSpec::by(ColId(1), desc);
+            let keys = sort::job_keys_with(&snapshot, &spec, engine, &[None, Some(name)]);
+            let got = sort::sort_rows(&snapshot, &keys, &|| false).unwrap();
+            let mut want: Vec<u64> = (0..n as u64).collect();
+            want.sort_by(|&a, &b| {
+                let o = reference.cmp(rows[a as usize][1].view(), rows[b as usize][1].view());
+                if desc { o.reverse() } else { o }
+            });
+            assert_eq!(got, want, "{name} desc={desc}");
+        }
+        // The keyed column as the second key.
+        let mut spec = SortSpec::by(ColId(0), false);
+        spec.keys.push(SortKey {
+            col: ColId(1),
+            desc: false,
+        });
+        let keys = sort::job_keys_with(&snapshot, &spec, engine, &[None, Some(name)]);
+        let got = sort::sort_rows(&snapshot, &keys, &|| false).unwrap();
+        let mut want: Vec<u64> = (0..n as u64).collect();
+        want.sort_by(|&a, &b| {
+            let (ra, rb) = (&rows[a as usize], &rows[b as usize]);
+            let first = (a % 3).cmp(&(b % 3));
+            first.then_with(|| reference.cmp(ra[1].view(), rb[1].view()))
+        });
+        assert_eq!(got, want, "{name} two keys");
+    }
+}
+
 /// The perf line (HACIVAT_PERF=1, release): 1,048,576 rows sorted by an integer and by a
 /// Turkish-collated text column, off the UI thread (the job function the executor runs).
 #[test]

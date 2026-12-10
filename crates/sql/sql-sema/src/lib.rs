@@ -431,6 +431,13 @@ impl SqlDb {
             return;
         };
         Arc::make_mut(&mut self.files).remove(&file);
+        // ## m5-t43-perf: the split's side cache forgets the file.
+        self.db
+            .shared()
+            .docs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&file);
         if !f.file.text(&self.db).is_empty() {
             f.file.set_text(&mut self.db).to(Arc::from(""));
             self.bump();

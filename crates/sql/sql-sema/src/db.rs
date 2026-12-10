@@ -13,6 +13,7 @@
 //! [`StmtText`] is interned by the whole `DialectCtx` (dialect, server version, lex modes) and
 //! the text, so the same text under two dialects or versions is two statements.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -34,6 +35,12 @@ pub(crate) struct Shared {
     pub(crate) trace: Mutex<Vec<QueryEvent>>,
     pub(crate) cache_hits: AtomicU64,
     pub(crate) parsed: AtomicU64,
+    // ## m5-t43-perf
+    /// Each open file's last split document (`queries::split`'s side cache): the next
+    /// revision's split applies the text's change to it (`SqlDocument::apply`, which answers
+    /// what a document built from the new text does) instead of lexing and splitting the whole
+    /// file again. Not an input: the answer is the same with or without it.
+    pub(crate) docs: Mutex<HashMap<FileId, crate::queries::LastDoc>>,
 }
 
 impl Shared {
@@ -105,6 +112,7 @@ impl Db {
             trace: Mutex::new(Vec::new()),
             cache_hits: AtomicU64::new(0),
             parsed: AtomicU64::new(0),
+            docs: Mutex::new(HashMap::new()),
         });
         let sink = shared.clone();
         let storage = salsa::Storage::new(Some(Box::new(move |e: Event| sink.on_event(&e))));

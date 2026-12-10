@@ -330,6 +330,7 @@ pub(crate) fn touched_in(
             explain_only: false,
             external: false,
         },
+        ranges: Default::default(),
     };
     if pinning == Pinning::Nothing {
         w.incomplete(IncompleteWhy::ContextChanged, None);
@@ -353,6 +354,11 @@ struct Walker<'a> {
     pinned: &'a PinnedSession,
     cat: Option<&'a dyn CatalogView>,
     out: TouchedObjects,
+    // ## m5-t43-perf
+    /// [`range_items`] of each query level asked for (the tree does not change during a walk):
+    /// every qualified column reference asks for its levels' items, and each ask walked the
+    /// whole level (its select list included), quadratic in a long select list.
+    ranges: std::cell::RefCell<std::collections::HashMap<SyntaxNode, std::rc::Rc<[SyntaxNode]>>>,
 }
 
 /// What a qualified name in a position denotes.
@@ -374,6 +380,19 @@ enum Role {
 impl Walker<'_> {
     fn dialect(&self) -> DialectId {
         self.d.id
+    }
+
+    // ## m5-t43-perf
+    /// [`range_items`] of `level`, computed once per walk.
+    fn range_items(&self, level: &SyntaxNode) -> std::rc::Rc<[SyntaxNode]> {
+        if let Some(items) = self.ranges.borrow().get(level) {
+            return items.clone();
+        }
+        let items: std::rc::Rc<[SyntaxNode]> = range_items(level).into();
+        self.ranges
+            .borrow_mut()
+            .insert(level.clone(), items.clone());
+        items
     }
 
     fn incomplete(&mut self, why: IncompleteWhy, range: Option<TextRange>) {
@@ -782,9 +801,10 @@ impl Walker<'_> {
     /// table's last part, or (qualified) by its table's whole name; MySQL compares the text
     /// exactly (a doubtful match is no match).
     fn reference_of(&self, level: &SyntaxNode, target: &[Ident]) -> Option<SyntaxNode> {
-        let items = range_items(level);
+        let items = self.range_items(level);
         let hits: Vec<SyntaxNode> = items
-            .into_iter()
+            .iter()
+            .cloned()
             .filter(|i| match target {
                 [one] => self.item_name(i).is_some_and(|n| self.cte_name_eq(&n, one)),
                 _ => {
@@ -1311,7 +1331,7 @@ impl Walker<'_> {
                 K::SELECT_CORE | K::UPDATE_STMT | K::DELETE_STMT | K::MERGE_STMT | K::INSERT_STMT
             )
         }) {
-            let items = range_items(&level);
+            let items = self.range_items(&level);
             let hits: Vec<&SyntaxNode> = items
                 .iter()
                 .filter(|i| self.item_name(i).is_some_and(|n| self.cte_name_eq(&n, q)))
@@ -2087,6 +2107,7 @@ pub fn cte_references(stmt: &Stmt, d: &DialectCtx) -> Vec<Ident> {
         pinned: &pinned,
         cat: None,
         out: TouchedObjects::unknown(),
+        ranges: Default::default(),
     };
     w.cte_refs(stmt.syntax())
 }

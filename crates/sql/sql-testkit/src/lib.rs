@@ -22,3 +22,8 @@ pub mod differential;
 /// The bucket arithmetic of the PostgreSQL accept/reject and kind differential (Task 19); its
 /// runner is `differential::accept` (feature `differential`).
 pub mod accept_rates;
+
+// ## m5-t43-perf
+/// The M5 perf gates' shared pieces: `HACIVAT_PERF`, percentiles, the `bench-ide:` result line,
+/// the seed-schema statement generator and the 160k-column catalog (Task 43).
+pub mod perf;
